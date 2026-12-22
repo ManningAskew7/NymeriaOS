@@ -10,7 +10,7 @@ A launch that cannot go on (a thread that does not resolve, a token from a flag 
 
 ## Rust client
 
-Exits 1 after printing `Error: <reason>` in every mode. A setting given for this run (a flag or the environment: the address, the token) is taken at its word, so its failure ends the launch, the environment token included. Only a saved or default setting starts disconnected and is retried. A thread whose history cannot be read at launch ends the launch the same way, with the reason (`Error: Cannot open thread '<ref>': ...`). Usage errors exit 2, as Python's argument parser does; that is not a difference.
+Exits 1 after printing `Error: <reason>` in every mode. A setting given for this run (a flag or the environment: the address, the token) is taken at its word, so its failure ends the launch, the environment token included. Only a saved or default setting starts disconnected and is retried. A thread whose history cannot be read at launch ends the launch the same way, with the reason (`Error: Could not open thread <id>: ...`). Usage errors exit 2, as Python's argument parser does; that is not a difference.
 
 ## Why
 

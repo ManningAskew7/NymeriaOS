@@ -219,8 +219,8 @@ async fn a_short_lived_token_is_swapped_for_a_proven_new_one_as_its_owner() {
     assert!(!warns);
     assert_eq!(
         note,
-        "The token you entered expires 2026-12-21 09:30 UTC, so a long-lived CLI token (label \
-         nymeria-cli box) was issued and saved instead."
+        "The token you entered expires 2026-12-21 09:30 UTC, so a long-lived one (label \
+         nymeria-cli box) was created and saved in its place."
     );
     let requests = backend.requests();
     let owner_calls: Vec<_> = requests
@@ -259,7 +259,7 @@ async fn an_unreadable_expiry_counts_as_short_lived() {
     let live = prove(&at, &typed()).await.unwrap();
     let (live, said) = durable(&at, live, "nymeria-cli box", NOW, true, kept).await;
     assert_eq!(live.token, fresh());
-    assert!(said[0].0.contains("has an expiry this CLI could not read"));
+    assert!(said[0].0.contains("has no expiry date nym can read"));
 }
 
 #[tokio::test]
@@ -354,7 +354,7 @@ async fn a_swapped_token_is_kept_or_revoked_never_left_live() {
         said,
         [(
             "The login could not be saved (disk full), so it lasts for this session. The \
-             long-lived token issued for it was revoked."
+             long-lived token created for it was revoked."
                 .to_owned(),
             true
         )]
@@ -382,7 +382,7 @@ async fn a_swapped_token_is_kept_or_revoked_never_left_live() {
     assert_eq!(
         said,
         [(
-            "Not saved. A long-lived token (label box) was issued for it and could not be \
+            "Not saved. A long-lived token (label box) was created for it and could not be \
              revoked: run /account tokens revoke 77aa."
                 .to_owned(),
             true
@@ -459,7 +459,7 @@ fn a_secret_never_shows_in_debug_output() {
 
 /// SC18: what a request of a running session says when the token has died.
 #[test]
-fn a_401_says_the_token_was_rejected_and_names_login_and_nothing_else_does() {
+fn a_401_says_the_token_was_refused_and_names_login_and_nothing_else_does() {
     let url = "http://localhost:8010";
     let failed = |status: u16, message: &str| {
         let rejection = nym_protocol::Rejection {
@@ -473,9 +473,9 @@ fn a_401_says_the_token_was_rejected_and_names_login_and_nothing_else_does() {
     // The backend's words are cleaned.
     assert_eq!(
         failed(401, "Invalid \u{1b}API key"),
-        "http://localhost:8010 rejected the token (HTTP 401: Invalid API key): it has probably \
-         expired or been revoked. Run /login in nym with a new one (mint one with `nymeria users \
-         issue-token <user-id>` on the host)."
+        "http://localhost:8010 refused the token (HTTP 401: Invalid API key): it has probably \
+         expired or been revoked. Run /login in nym with a new one (create one with `nymeria \
+         users issue-token <user-id>` on the host)."
     );
     // Only the token's own refusal blames the token.
     for status in [403, 404, 429, 500] {
@@ -484,29 +484,28 @@ fn a_401_says_the_token_was_rejected_and_names_login_and_nothing_else_does() {
 }
 
 #[test]
-fn the_saved_token_refusals_read_as_the_python_clients() {
+fn each_refusal_of_a_saved_token_has_its_sentence() {
     let url = "http://localhost:8010";
     assert_eq!(
         saved_token_refused(url, 401, "", "default"),
-        "The saved token was rejected by http://localhost:8010: it has probably expired or been \
-         revoked. Paste a new one (mint one on the host with `nymeria users issue-token \
-         default`)."
+        "http://localhost:8010 refused the saved token: it has probably expired or been revoked. \
+         Paste a new one (create one with `nymeria users issue-token default` on the host)."
     );
     assert_eq!(
         saved_token_refused(url, 404, "user not found", "robin"),
-        "http://localhost:8010 did not accept the saved token (HTTP 404: user not found)."
+        "http://localhost:8010 refused the saved token (HTTP 404: user not found)."
     );
     assert_eq!(
         saved_token_refused(url, 403, "", "default"),
-        "http://localhost:8010 did not accept the saved token (HTTP 403)."
+        "http://localhost:8010 refused the saved token (HTTP 403)."
     );
     assert_eq!(
         saved_token_cancel_note(url, 401, "default"),
-        "The saved token no longer works for http://localhost:8010; mint a new one on the host \
-         with `nymeria users issue-token default`."
+        "The saved token is refused by http://localhost:8010: create a new one with `nymeria \
+         users issue-token default` on the host."
     );
     assert_eq!(
         saved_token_cancel_note(url, 404, "robin"),
-        "The saved token was not accepted by http://localhost:8010 (HTTP 404)."
+        "The saved token is refused by http://localhost:8010 (HTTP 404)."
     );
 }

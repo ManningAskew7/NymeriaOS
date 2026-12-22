@@ -122,7 +122,7 @@ impl Chat {
         }
         if !self.screen_free() {
             self.say(
-                &format!("{}. It opens when this closes.", prompt.arrival()),
+                &format!("Next question: {}. Close this to answer it.", prompt.asks()),
                 now,
             );
         }

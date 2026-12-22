@@ -74,6 +74,9 @@ pub struct PanelView<'c> {
     pub selected: usize,
     /// The index in `rows` of the first row shown.
     pub first: usize,
+    /// Arguments are being typed: there is nothing to pick, and every key
+    /// but Escape is the composer's (Enter sends the line).
+    pub typing: bool,
 }
 
 impl<'c> PanelView<'c> {
@@ -98,7 +101,8 @@ impl SlashPanel {
     /// changed since.
     pub fn view<'c>(&mut self, draft: &str, catalog: &'c Catalog) -> Option<PanelView<'c>> {
         let mut rows = self.rows(draft, catalog)?;
-        if rows.is_empty() {
+        let typing = rows.is_empty();
+        if typing {
             rows.extend(commands_own_row(draft, catalog));
         }
         let first = if rows.len() <= MAX_ROWS {
@@ -112,6 +116,7 @@ impl SlashPanel {
             selected: self.selected,
             first,
             rows,
+            typing,
         })
     }
 

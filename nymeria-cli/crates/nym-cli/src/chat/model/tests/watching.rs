@@ -665,8 +665,8 @@ fn w11_ctrl_c_during_a_watched_turn_asks_one_stop_and_leaving_never_asks() {
     assert_eq!(
         lines,
         [
-            "The turn started elsewhere is still running on the server; its reply will be in the \
-          thread."
+            "The turn started elsewhere is still running on the backend; its reply will be in the \
+             thread."
         ]
     );
 }
@@ -678,14 +678,9 @@ fn w11_retry_undo_and_login_wait_for_a_watched_turn_as_for_an_own_one() {
         chat.composer.load("");
         run(&mut chat, line, at(10));
         let name = line.split_whitespace().next().unwrap_or_default();
-        let why = if name == "/login" {
-            "a reply is streaming"
-        } else {
-            "a turn is running"
-        };
         assert_eq!(
             notice_text(&chat, at(11)),
-            format!("{name} has to wait: {why}.")
+            format!("{name} has to wait: a turn is running.")
         );
         assert_eq!(chat.composer.text(), line, "the line is kept");
     }
@@ -1208,7 +1203,7 @@ fn n1_a_notice_of_a_turn_said_not_drawn_is_drawn_once() {
     assert!(
         notices(&chat)
             .iter()
-            .any(|line| line.contains("keeps no copy of it")),
+            .any(|line| line.contains("It cannot be shown live; its reply will be in the thread.")),
         "said: {:?}",
         notices(&chat)
     );

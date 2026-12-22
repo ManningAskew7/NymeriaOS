@@ -12,13 +12,10 @@ use nym_protocol::{Client, Resolution, ThreadStatus, TurnState};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::loader;
-use super::model::{Heard, WatchEffect};
+use super::model::{Heard, NOT_CONNECTED, WatchEffect};
 use super::stream_io::Streams;
 use crate::threads::ThreadRef;
 use crate::turn_io;
-
-/// What a request reads without a connection.
-const NOT_CONNECTED: &str = "Not connected to the backend.";
 
 /// Carries out `effect`.
 pub fn carry(

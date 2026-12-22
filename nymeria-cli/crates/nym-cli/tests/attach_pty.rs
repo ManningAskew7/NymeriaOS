@@ -279,7 +279,10 @@ fn retry_after_a_background_turn_takes_nothing_back() {
     session.send(b"hello\r");
     turn_over(&session, "First.");
     session.send(b"/retry\r");
-    session.wait_for_text("The thread changed since that message", WAIT);
+    session.wait_for_text(
+        "Nothing was removed: something ran in the thread after that message.",
+        WAIT,
+    );
     assert!(requests(&backend, "POST", REWIND).is_empty());
     assert_eq!(chats(&backend).len(), 1, "nothing sent again");
     leave(session);

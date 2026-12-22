@@ -10,7 +10,7 @@ A prompt for a thread other than the open one shows nothing.
 
 ## Rust client
 
-A status notice names the prompt, its thread and how to answer it (`Approval needed: web_fetch (thread thread-9). Switch to it to answer, or use /hooks approvals.`), once per record; no form opens. Another that arrives while that notice is still showing joins it, and the notice counts them all in one line (`2 prompts wait on other threads (web_fetch on thread thread-9, a model swap on thread thread-7). Switch to one to answer, or use /hooks approvals or /fallback approvals.`), so none is replaced unseen. Its end, on the feed, is not this screen's and prints nothing.
+A status notice says how to answer it, then what waits and where (`/hooks approvals: web_fetch waits on thread thread-9.`), once per record; no form opens. The command comes first because the bar cuts a long notice at its end (one that is cut is in the transcript too, D197). Another that arrives while that notice is still showing joins it, and the notice counts them all in one line that fits the bar (`/hooks approvals or /fallback approvals: 2 prompts wait on other threads.`), so none is replaced unseen; the commands list them with their threads. Its end, on the feed, is not this screen's and prints nothing.
 
 ## Why
 

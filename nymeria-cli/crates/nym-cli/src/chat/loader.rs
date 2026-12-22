@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use nym_core::text::sanitize;
+use nym_core::text::{sanitize, sentence};
 use nym_protocol::{Client, History};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -149,13 +149,19 @@ pub async fn settle(live: Live, address: Source, asked: Option<&Args>) -> Settle
 async fn open_target(client: &Client, args: &Args) -> Result<Option<Opened>, String> {
     match app::target(client, args).await? {
         Target::New => Ok(None),
-        Target::Existing(thread) => open(client, thread).await.map(Some),
+        Target::Existing(thread) => {
+            let id = sanitize(&thread.id).into_owned();
+            open(client, thread)
+                .await
+                .map(Some)
+                .map_err(|error| sentence(&format!("Could not open thread {id}: {error}")))
+        }
     }
 }
 
 /// Reads `thread`: its history with the hidden anchors, its status (the
 /// watcher's look at a turn running on it) and its overview, side by side.
-/// A history that cannot be read fails the whole; a status that cannot is
+/// A history that cannot be read fails the whole, with why; a status that cannot is
 /// none; an overview that cannot is carried as its reason (the welcome
 /// panel says so).
 pub async fn open(client: &Client, thread: ThreadRef) -> Result<Opened, String> {
@@ -164,8 +170,7 @@ pub async fn open(client: &Client, thread: ThreadRef) -> Result<Opened, String> 
         watch_io::read_status(client, &thread.id),
         client.overview(&thread.id)
     );
-    let history = history
-        .map_err(|error| format!("Cannot open thread '{}': {error}", sanitize(&thread.id)))?;
+    let history = history.map_err(|error| error.to_string())?;
     Ok(Opened {
         thread,
         history: messages(&history),

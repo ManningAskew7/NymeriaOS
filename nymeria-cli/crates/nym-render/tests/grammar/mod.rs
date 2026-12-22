@@ -601,6 +601,7 @@ pub fn case() -> impl Strategy<Value = Case> {
                 caps: RenderCaps {
                     unicode,
                     hyperlinks,
+                    color: true,
                 },
                 ready_at,
             }

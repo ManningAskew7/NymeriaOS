@@ -186,6 +186,7 @@ impl Look {
             caps: RenderCaps {
                 unicode: info.unicode,
                 hyperlinks: info.hyperlinks,
+                color: info.color != ColorDepth::None,
             },
             animation: info.animation && !args.no_animation,
             info,

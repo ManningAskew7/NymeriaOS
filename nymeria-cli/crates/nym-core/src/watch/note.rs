@@ -4,7 +4,7 @@
 use serde_json::Value;
 
 use crate::event::{Event, JsonMap, Parsed};
-use crate::text::one_line;
+use crate::text::{one_line, sentence};
 
 /// Why a running turn is said rather than drawn (plan decision 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,9 +38,14 @@ pub enum Note {
 }
 
 impl Note {
-    /// The line, server text cleaned and folded onto it (D54).
+    /// The line, server text cleaned and folded onto it (D54). `thread_id`:
+    /// the thread it is about, for the command that opens it again.
     #[must_use]
-    pub fn line(&self) -> String {
+    pub fn line(&self, thread_id: &str) -> String {
+        let again = format!(
+            "/thread switch {} opens the thread again and shows it.",
+            one_line(thread_id)
+        );
         match self {
             Self::NotShown { why, source } => {
                 let source = one_line(source);
@@ -50,30 +55,29 @@ impl Note {
                     format!(" ({source})")
                 };
                 let why = match why {
-                    Why::NoAnchor => "it carries on an earlier turn",
-                    Why::Truncated => "it is too long to replay",
-                    Why::AnchorMissing => "its message is not in the thread's history",
-                    Why::NoBuffer => "the backend keeps no copy of it to replay",
-                    Why::TooLong => "too much of it arrived before its start could be placed",
+                    Why::NoAnchor => " (it carries on an earlier turn)",
+                    Why::Truncated => " (it is too long to replay)",
+                    Why::AnchorMissing => " (its message is not in the thread's history)",
+                    // Nothing a reader could act on.
+                    Why::NoBuffer | Why::TooLong => "",
                 };
                 format!(
-                    "A turn{source} is running on this thread and cannot be shown live: {why}. \
-                     Its reply will be in the thread's history."
+                    "A turn{source} is running on this thread. It cannot be shown live{why}; its \
+                     reply will be in the thread."
                 )
             }
             Self::Ended { error: None } => {
-                "The turn that was not shown has ended. Reopen the thread to read it.".to_owned()
+                format!("The turn that was not shown has ended. {again}")
             }
             Self::Ended { error: Some(error) } => match one_line(error) {
                 error if error.is_empty() => "The turn that was not shown failed.".to_owned(),
-                error => format!("The turn that was not shown failed: {error}"),
+                error => sentence(&format!("The turn that was not shown failed: {error}")),
             },
-            Self::LostTrack => "This client can no longer tell when the turn that was not shown \
-                                ends; its reply will be in the thread's history."
+            Self::LostTrack => "nym can no longer tell when the turn that was not shown ends; its \
+                                reply will be in the thread."
                 .to_owned(),
             Self::RanUnseen => {
-                "A turn ran on this thread that was not shown here. Reopen the thread to read it."
-                    .to_owned()
+                format!("A turn ran on this thread and was not shown here. {again}")
             }
         }
     }
@@ -97,12 +101,10 @@ pub enum Cut {
 pub fn cut(thread_id: &str, why: Cut) -> Parsed {
     let content = match why {
         Cut::FeedLost => {
-            "The event feed dropped while this turn was showing; the rest of its reply is in \
-             the thread's history."
+            "Live updates stopped during this turn; the rest of its reply will be in the thread."
         }
         Cut::Superseded => {
-            "This turn is no longer followed here; the rest of its reply is in the thread's \
-             history."
+            "This turn is no longer followed here; the rest of its reply will be in the thread."
         }
     };
     let mut details = JsonMap::new();

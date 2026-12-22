@@ -2,7 +2,7 @@
 
 - **Area:** Input
 - **Status:** implemented
-- **State:** Milestone 7 review fixes. `nym-cli` `chat/model/away.rs`, `chat/model.rs` (`edited`, `hand_back`, `set_notice`). Tests: `chat/model/tests/refused.rs` (`a_message_refused_while_the_editor_has_the_draft_goes_below_the_edited_text`, `what_a_stop_hands_back_while_the_editor_has_the_draft_goes_below_the_edited_text`, `what_was_said_while_the_editor_had_the_terminal_is_said_when_it_is_back`, `only_the_newest_notices_are_said_after_a_long_absence_and_the_editors_failure_first`).
+- **State:** Milestone 7 review fixes. `nym-cli` `chat/model/away.rs`, `chat/model.rs` (`edited`, `hand_back`, `show_notice`). Tests: `chat/model/tests/refused.rs` (`a_message_refused_while_the_editor_has_the_draft_goes_below_the_edited_text`, `what_a_stop_hands_back_while_the_editor_has_the_draft_goes_below_the_edited_text`, `what_was_said_while_the_editor_had_the_terminal_is_said_when_it_is_back`, `only_the_newest_notices_are_said_after_a_long_absence_and_the_editors_failure_first`).
 
 ## Python client
 

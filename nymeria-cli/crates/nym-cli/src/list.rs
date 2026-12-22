@@ -5,9 +5,10 @@
 //! under an optional heading line, so it is printed line for line: a
 //! markdown renderer would join the lines and collapse the columns.
 
-use nym_core::text::sanitize;
+use nym_core::text::{sanitize, sentence};
 
 use crate::app::{self, CLOSED_PIPE, FAILED, Settings};
+use crate::files::io_reason;
 use crate::signals::Signals;
 use crate::stdio;
 
@@ -17,14 +18,14 @@ const COMMAND: &str = "/thread list";
 pub async fn run(settings: &Settings) -> u8 {
     let mut signals = match Signals::install() {
         Ok(signals) => signals,
-        Err(error) => return app::fail(&format!("could not start: {error}")),
+        Err(error) => return app::cannot_start(&error),
     };
     let work = async {
         let live = app::connect(settings).await?;
         live.client
             .execute_command(COMMAND, None, false)
             .await
-            .map_err(|error| format!("Cannot list threads: {error}"))
+            .map_err(|error| sentence(&format!("Could not list the threads: {error}")))
     };
     let outcome = match app::unless_signalled(&mut signals, work).await {
         Err(number) => return 128 + number,
@@ -39,7 +40,7 @@ pub async fn run(settings: &Settings) -> u8 {
     match stdio::out(&text) {
         Ok(()) => 0,
         Err(error) if stdio::is_closed_pipe(&error) => CLOSED_PIPE,
-        Err(error) => app::fail(&format!("could not write the list: {error}")),
+        Err(error) => app::fail(&format!("Could not print the list: {}.", io_reason(&error))),
     }
 }
 

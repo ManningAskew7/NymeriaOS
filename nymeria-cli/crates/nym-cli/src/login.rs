@@ -5,7 +5,7 @@
 //! Also [`Secret`], the type a token travels in: its `Debug` never shows it,
 //! and it has no `Display`, so no notice, error or log line can carry one.
 
-use nym_core::text::sanitize;
+use nym_core::text::{sanitize, sentence};
 use nym_protocol::{Client, ClientConfig, Error, IssuedToken, Rejection, TokenInfo};
 use sha2::{Digest, Sha256};
 
@@ -96,7 +96,7 @@ pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refus
     let health = stranger
         .health()
         .await
-        .map_err(|error| Refusal::Unreachable(format!("Cannot reach {url}: {error}")))?;
+        .map_err(|error| Refusal::Unreachable(no_answer(&url, &error)))?;
     let latency_ms = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
     if !health.is_ok() {
         return Err(Refusal::Unreachable(if health.status.trim().is_empty() {
@@ -126,7 +126,8 @@ pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refus
         }
         Err(error) => {
             return Err(Refusal::Unreachable(format!(
-                "{url} refused the sign-in check: {error}"
+                "Could not check the token at {url}: {}",
+                sentence(&error.to_string())
             )));
         }
     };
@@ -147,8 +148,9 @@ pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refus
 /// refused the same. `api_url` and `user` are clean.
 pub fn may_not_act_as(api_url: &str, user: &str, rejection: &Rejection) -> String {
     format!(
-        "{api_url} does not let this token act as {user}: {rejection}. Acting as somebody else \
-         takes an admin's token."
+        "{api_url} does not let this token act as {user}: {} Acting as somebody else takes an \
+         admin's token.",
+        sentence(&rejection.to_string())
     )
 }
 
@@ -216,10 +218,10 @@ pub async fn durable(
                 Ok(()) => (durable, vec![(note, false)]),
                 Err(why) => {
                     let after = if owner.revoke_token(&prefix).await.is_ok() {
-                        "The long-lived token issued for it was revoked.".to_owned()
+                        "The long-lived token created for it was revoked.".to_owned()
                     } else {
                         format!(
-                            "A long-lived token (label {label}) was issued for it and could not \
+                            "A long-lived token (label {label}) was created for it and could not \
                              be revoked: run /account tokens revoke {prefix}."
                         )
                     };
@@ -283,7 +285,7 @@ async fn exchange(place: &Place, live: &Live, label: &str, now: i64) -> Exchange
         match prove(place, &raw).await {
             Ok(durable) => {
                 let when = expires.map_or_else(
-                    || "has an expiry this CLI could not read".to_owned(),
+                    || "has no expiry date nym can read".to_owned(),
                     |at| {
                         let at = Civil::from_unix(at);
                         format!(
@@ -295,8 +297,8 @@ async fn exchange(place: &Place, live: &Live, label: &str, now: i64) -> Exchange
                     },
                 );
                 let note = format!(
-                    "The token you entered {when}, so a long-lived CLI token (label {label}) was \
-                     issued and saved instead."
+                    "The token you entered {when}, so a long-lived one (label {label}) was \
+                     created and saved in its place."
                 );
                 return Exchanged::Issued(Box::new(Issued {
                     durable,
@@ -365,19 +367,33 @@ fn issued_prefix(issued: &IssuedToken) -> String {
     }
 }
 
-/// Why a request of a connected session failed. A 401 says that the token
-/// is what the backend did not take, and what to do about it (Python's
-/// `token_rejected_message`); anything else is the error's own words. Never
-/// the token.
+/// Why a request of a connected session failed, to follow a colon. A 401
+/// says that the token is what the backend refused, and what to do about it
+/// (Python's `token_rejected_message`); no connection names the address;
+/// anything else is the error's own words. Never the token.
 pub fn request_failed(api_url: &str, error: &Error) -> String {
+    let api_url = sanitize(api_url);
     match error {
         Error::Rejected(rejection) if rejection.status == 401 => format!(
-            "{} rejected the token ({rejection}): it has probably expired or been revoked. Run \
-             /login in nym with a new one (mint one with `nymeria users issue-token <user-id>` on \
-             the host).",
-            sanitize(api_url)
+            "{api_url} refused the token ({rejection}): it has probably expired or been revoked. \
+             Run /login in nym with a new one (create one with `nymeria users issue-token \
+             <user-id>` on the host)."
         ),
+        Error::Unreachable(reason) => {
+            format!("nothing answers at {api_url} ({})", sanitize(reason))
+        }
         _ => error.to_string(),
+    }
+}
+
+/// The sentence for an address whose health check got no answer. `place`:
+/// the address as shown, with what set it where that helps.
+pub fn no_answer(place: &str, error: &Error) -> String {
+    match error {
+        Error::Unreachable(reason) => {
+            sentence(&format!("Nothing answers at {place}: {}", sanitize(reason)))
+        }
+        _ => sentence(&format!("Could not connect to {place}: {error}")),
     }
 }
 
@@ -391,14 +407,13 @@ pub fn saved_token_refused(api_url: &str, status: u16, detail: &str, user_id: &s
     };
     match status {
         401 => format!(
-            "The saved token was rejected by {api_url}{reason}: it has probably expired or been \
-             revoked. Paste a new one (mint one on the host with `nymeria users issue-token \
-             {user_id}`)."
+            "{api_url} refused the saved token{reason}: it has probably expired or been revoked. \
+             Paste a new one (create one with `nymeria users issue-token {user_id}` on the host)."
         ),
         _ if detail.is_empty() => {
-            format!("{api_url} did not accept the saved token (HTTP {status}).")
+            format!("{api_url} refused the saved token (HTTP {status}).")
         }
-        _ => format!("{api_url} did not accept the saved token (HTTP {status}: {detail})."),
+        _ => format!("{api_url} refused the saved token (HTTP {status}: {detail})."),
     }
 }
 
@@ -407,11 +422,11 @@ pub fn saved_token_refused(api_url: &str, status: u16, detail: &str, user_id: &s
 pub fn saved_token_cancel_note(api_url: &str, status: u16, user_id: &str) -> String {
     if status == 401 {
         format!(
-            "The saved token no longer works for {api_url}; mint a new one on the host with \
-             `nymeria users issue-token {user_id}`."
+            "The saved token is refused by {api_url}: create a new one with `nymeria users \
+             issue-token {user_id}` on the host."
         )
     } else {
-        format!("The saved token was not accepted by {api_url} (HTTP {status}).")
+        format!("The saved token is refused by {api_url} (HTTP {status}).")
     }
 }
 

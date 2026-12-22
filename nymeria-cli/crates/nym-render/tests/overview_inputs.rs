@@ -133,7 +133,7 @@ fn panel_lines(info: &WelcomeInfo) -> Vec<String> {
 }
 
 #[test]
-fn the_fixture_overview_fills_the_panel_as_the_python_client_does() {
+fn the_fixture_overview_fills_the_panel_in_the_python_clients_order() {
     let overview = Overview::parse(&fixture());
     let info = WelcomeInfo::from_overview(&overview.sections(), ID, BACKEND, HEALTHY);
     assert_eq!(
@@ -188,8 +188,9 @@ fn the_fixture_overview_fills_the_panel_as_the_python_client_does() {
             failures: owned(&["mcp"]),
         }
     );
-    // The Python panel's lines at 80 columns (body width 75), then its
-    // footers: the flags that fit in 60 cells, and the failed section.
+    // The Python panel's lines at 80 columns (body width 75), its footers
+    // (the flags that fit in 60 cells, and the failed section), then how
+    // to begin.
     assert_eq!(
         panel_lines(&info),
         [
@@ -197,16 +198,18 @@ fn the_fixture_overview_fills_the_panel_as_the_python_client_does() {
             "  Provider   cliproxy Claude (messages/v1)",
             "  Model      claude-opus-5-5 (Adaptive High)",
             "  Context    181,234 / 400,000 (45%) · 2 compactions",
-            "  Tools      23 tools · 4 mcp · 2 callable",
-            "  Skills     3 skills · 1 kits",
+            "  Tools      23 tools · 4 MCP tools · 2 callable",
+            "  Skills     3 skills · 1 kit",
             "  Todos      Chase the Q3 invoices, Draft supplier scorecard, +2 more",
             "  Triggers   Morning brief",
             "  Team       Ops",
             "  User       Ada · admin",
             "  Backend    https://api.test · api ok 24ms",
             &"─".repeat(75),
-            "  CONFIG     instructions  TODOs  callable Analyst  team Ops",
-            "  WARNING    fetch incomplete: mcp",
+            "  Config     instructions  TODOs  callable Analyst  team Ops",
+            "  Warning    could not read mcp",
+            &"─".repeat(75),
+            "        Type a message. / lists the commands, help lists the keys.",
         ]
     );
 }
@@ -245,7 +248,12 @@ fn an_empty_overview_leaves_every_fact_out() {
     );
     assert_eq!(
         panel_lines(&info),
-        ["  Thread     c0ffee12", "  Backend    local · local"]
+        [
+            "  Thread     c0ffee12",
+            "  Backend    local · local",
+            &"─".repeat(75),
+            "        Type a message. / lists the commands, help lists the keys.",
+        ]
     );
     assert_eq!(
         StatusInput::from_overview(&overview.sections()),

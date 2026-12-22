@@ -183,25 +183,25 @@ impl SegmentRef {
     /// One ref of the layout grammar, as the Python client's
     /// `normalize_segment_ref` reads it: surrounding whitespace ignored, a
     /// segment or group name in any case, `text:` and `script:` refs with
-    /// something after the prefix. The error is the Python client's message.
+    /// something after the prefix.
     ///
     /// # Errors
     /// An empty ref, a prefix with nothing after it, or an unknown name.
     pub fn parse(raw: &str) -> Result<Self, String> {
         let trimmed = py_strip(raw);
         if trimmed.is_empty() {
-            return Err("Empty segment ref.".to_owned());
+            return Err("A segment name is missing.".to_owned());
         }
         if let Some(literal) = trimmed.strip_prefix(TEXT_PREFIX) {
             return if py_strip(literal).is_empty() {
-                Err("text: ref needs a literal, e.g. text:hello".to_owned())
+                Err("text: needs some text, e.g. text:hello".to_owned())
             } else {
                 Ok(Self::Text(literal.to_owned()))
             };
         }
         if let Some(command) = trimmed.strip_prefix(SCRIPT_PREFIX) {
             return if py_strip(command).is_empty() {
-                Err("script: ref needs a command, e.g. script:~/bin/statusline.sh".to_owned())
+                Err("script: needs a command, e.g. script:~/bin/statusline.sh".to_owned())
             } else {
                 Ok(Self::Script(command.to_owned()))
             };
@@ -214,8 +214,8 @@ impl SegmentRef {
             return Ok(Self::Group(SegmentGroup::Context));
         }
         Err(format!(
-            "Unknown segment: {raw}. Built-in segments: {}; custom refs: text:<literal>, \
-             script:<command>",
+            "Unknown segment: {raw}. The segments are {}. text:<words> shows words of your own, \
+             script:<command> the first line it prints.",
             all_ref_names().join(", ")
         ))
     }
@@ -288,13 +288,13 @@ impl Bar {
         }
     }
 
-    /// How a message names it: `top bar`, `under bar`, `turn summary line`.
+    /// How a message names it: `top bar`, `under bar`, `turn line`.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Top => "top bar",
             Self::Under => "under bar",
-            Self::Turn => "turn summary line",
+            Self::Turn => "turn line",
         }
     }
 }
@@ -417,27 +417,23 @@ impl StatusBarLayout {
         };
         let group = SegmentGroup::Context;
         [
-            "Status Bars".to_owned(),
+            "Status bars".to_owned(),
             format!("  top    {top}"),
             format!("  under  {under}"),
-            format!("  turn   {turn}  (end-of-turn summary line)"),
+            format!("  turn   {turn}  (after each turn)"),
             String::new(),
-            "Order is priority: leftmost matters most, and a narrow terminal".to_owned(),
-            "drops whole segments from the right first.".to_owned(),
+            "The first segment matters most: a narrow terminal drops them from the right."
+                .to_owned(),
             format!("Default segments: {}", names(&DEFAULT_TOP).join(", ")),
+            format!("More segments: {}", names(&EXTRA_SEGMENTS).join(", ")),
             format!(
-                "Extra segments (pinned layouts only): {}",
-                names(&EXTRA_SEGMENTS).join(", ")
-            ),
-            format!(
-                "Groups (expand in place): {} = {}",
+                "{} = all four context figures ({})",
                 group.name(),
                 names(group.members()).join(" ")
             ),
-            "Custom refs: text:<literal>, script:<command> (statusline contract:".to_owned(),
-            "JSON snapshot on stdin, first stdout line shown)".to_owned(),
-            "Hide the under or turn bar: /statusbar set <under|turn> off; reset any: \
-             /statusbar reset <bar>"
+            "text:<words> shows words of your own".to_owned(),
+            "script:<command> shows the first line it prints".to_owned(),
+            "/statusbar set <under|turn> off hides that bar; /statusbar reset <bar> restores one."
                 .to_owned(),
         ]
         .join("\n")
@@ -506,7 +502,7 @@ pub fn cli_config_command(
 /// The result body for an accepted set that could not be saved.
 #[must_use]
 pub fn cli_config_save_failed(error: &impl fmt::Display) -> Value {
-    failure(&format!("Could not persist the layout: {error}"))
+    failure(&format!("Could not save the layout: {error}"))
 }
 
 fn statusbar_set(args: &JsonMap, current: &StatusBarLayout) -> Result<LayoutChange, String> {
@@ -618,7 +614,7 @@ pub enum Activity {
         phase: ActivityPhase,
         /// Time since the turn started, in every phase (D186).
         elapsed: Duration,
-        /// Extra words after the time (`thread lock: holder` while queued).
+        /// Extra words after the time (`for holder` while queued).
         detail: String,
     },
 }
@@ -994,14 +990,11 @@ fn segment(key: SegmentKey, input: &StatusInput, ctx: &BarCtx<'_>) -> Option<Seg
         }
         SegmentKey::Notice => {
             let notice = input.notice.as_ref()?;
-            let message = collapse(&notice.text);
-            if message.is_empty() {
-                return None;
-            }
-            let (text, look) = match notice.level {
-                NoticeLevel::Error => (format!("Error: {message}"), Look::Error),
-                NoticeLevel::Warning => (format!("Warning: {message}"), Look::Warning),
-                NoticeLevel::Info => (message, Look::Accent),
+            let text = notice_text(notice)?;
+            let look = match notice.level {
+                NoticeLevel::Error => Look::Error,
+                NoticeLevel::Warning => Look::Warning,
+                NoticeLevel::Info => Look::Accent,
             };
             Some(Segment {
                 text: truncate(&text, NOTICE_MAX_CELLS),
@@ -1066,6 +1059,23 @@ fn segment(key: SegmentKey, input: &StatusInput, ctx: &BarCtx<'_>) -> Option<Seg
         }
         SegmentKey::Brand => Segment::new("Nymeria".to_owned(), Look::Accent),
     }
+}
+
+/// A notice as the bar words it, whole; `None` with nothing to say.
+fn notice_text(notice: &StatusNotice) -> Option<String> {
+    let message = collapse(&notice.text);
+    let lead = match notice.level {
+        NoticeLevel::Error => "Error: ",
+        NoticeLevel::Warning => "Warning: ",
+        NoticeLevel::Info => "",
+    };
+    (!message.is_empty()).then(|| format!("{lead}{message}"))
+}
+
+/// Whether the bar cuts this notice on any terminal, however wide.
+#[must_use]
+pub fn notice_is_cut(notice: &StatusNotice) -> bool {
+    notice_text(notice).is_some_and(|text| text::width(&text) > NOTICE_MAX_CELLS)
 }
 
 fn activity_text(activity: &Activity, ctx: &BarCtx<'_>) -> String {
@@ -1409,6 +1419,7 @@ mod tests {
             caps: RenderCaps {
                 unicode: true,
                 hyperlinks: false,
+                color: true,
             },
             spinner: None,
         };

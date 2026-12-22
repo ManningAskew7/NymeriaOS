@@ -20,6 +20,7 @@ use std::time::SystemTime;
 use nym_render::StatusBarLayout;
 use serde_json::{Map, Value};
 
+use crate::files::io_reason;
 use crate::look::{Appearance, AppearanceEdit, STATUS_BAR_KEY};
 use crate::utc::Civil;
 
@@ -419,10 +420,17 @@ impl fmt::Display for SaveError {
         match self {
             Self::UnknownFormat(path) => write!(
                 f,
-                "{} is not in a format this client knows, so it was left unchanged",
+                "{} is not in a format nym knows, so it was left unchanged",
                 path.display()
             ),
-            Self::Io(path, error) => write!(f, "could not write {}: {error}", path.display()),
+            Self::Io(path, error) => {
+                write!(
+                    f,
+                    "could not write {}: {}",
+                    path.display(),
+                    io_reason(error)
+                )
+            }
         }
     }
 }

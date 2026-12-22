@@ -518,7 +518,7 @@ fn welcome(chat: &Chat) -> WelcomeInfo {
             thread_id: thread.id.clone(),
             backend_url,
             connection,
-            failures: vec![format!("overview: {reason}")],
+            failures: vec![format!("this thread's details: {reason}")],
             ..WelcomeInfo::default()
         },
         _ => WelcomeInfo {
@@ -592,6 +592,7 @@ mod tests {
             caps: nym_render::RenderCaps {
                 unicode: true,
                 hyperlinks: false,
+                color: true,
             },
             info: info.clone(),
             animation,
@@ -1566,7 +1567,7 @@ mod tests {
         assert_eq!(emu.clipboard_writes(), ["Copy *this* reply."]);
         assert_eq!(emu.count("52;c"), 0);
         assert_eq!(
-            emu.count("Sent response to the terminal's clipboard (18 chars)."),
+            emu.count("Sent the reply to the terminal's clipboard (18 characters)."),
             1
         );
         emu.feed(&screen.frame(&mut chat, Duration::from_secs(61)).bytes);
@@ -1581,6 +1582,7 @@ mod tests {
             caps: nym_render::RenderCaps {
                 unicode: true,
                 hyperlinks: true,
+                color: true,
             },
             info: info.clone(),
             animation: true,

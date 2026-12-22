@@ -10,7 +10,7 @@ Quitting never asks, whatever runs (D16), and prints nothing about a background 
 
 ## Rust client
 
-Ctrl+D, `/exit` or a bare `exit`, `quit` or `q` while a turn this client did not start is drawn leaves at once, without the question of D16 (which is about the session's own turns), and nothing is stopped. The first line on the way out says "The turn started elsewhere is still running on the server; its reply will be in the thread."; the lines about messages still queued on the server follow as usual (D76).
+Ctrl+D, `/exit` or a bare `exit`, `quit` or `q` while a turn this client did not start is drawn leaves at once, without the question of D16 (which is about the session's own turns), and nothing is stopped. The first line on the way out says "The turn started elsewhere is still running on the backend; its reply will be in the thread."; the lines about messages still queued on the backend follow as usual (D76).
 
 ## Why
 

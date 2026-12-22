@@ -15,6 +15,8 @@
 //! Up and Down use [`wrap`], [`caret_cell`] and [`pos_at_column`] too, so
 //! the rows the caret moves through are the rows on screen.
 
+use std::borrow::Cow;
+
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::buffer;
@@ -53,9 +55,10 @@ pub struct LayoutRequest<'a> {
     pub top: usize,
     /// Mask the text for a secret field.
     pub mask: bool,
-    /// The history suggestion, drawn after the end of the text and clipped
-    /// to the row. Pass it only when the caret is at the end of the text.
-    /// Never drawn when `mask` is set.
+    /// The history suggestion or a command's usage, drawn after the end of
+    /// the text; one the row cannot hold is cut and ends in `...`. Pass it
+    /// only when the caret is at the end of the text. Never drawn when
+    /// `mask` is set.
     pub ghost: Option<&'a str>,
     pub style: Style,
     pub ghost_style: Style,
@@ -167,9 +170,9 @@ pub fn layout(req: &LayoutRequest<'_>) -> Layout {
                 && !req.mask
                 && let Some(ghost) = req.ghost
             {
-                let (fits, _) = text::prefix_fitting(ghost, width.saturating_sub(used));
-                if !fits.is_empty() {
-                    spans.push(Span::styled(fits, req.ghost_style));
+                let shown = cut_ghost(ghost, width.saturating_sub(used));
+                if !shown.is_empty() {
+                    spans.push(Span::styled(shown, req.ghost_style));
                 }
             }
             Row {
@@ -183,6 +186,19 @@ pub fn layout(req: &LayoutRequest<'_>) -> Layout {
         caret: (caret_row - top, caret_col.min(width - 1)),
         top,
         total_rows,
+    }
+}
+
+/// `ghost` in at most `room` columns: whole, or cut with `...`, or nothing
+/// when not even the mark fits.
+fn cut_ghost(ghost: &str, room: usize) -> Cow<'_, str> {
+    const MARK: &str = "...";
+    if text::width(ghost) <= room {
+        return Cow::Borrowed(ghost);
+    }
+    match room.checked_sub(MARK.len()) {
+        Some(room) => Cow::Owned(format!("{}{MARK}", text::prefix_fitting(ghost, room).0)),
+        None => Cow::Borrowed(""),
     }
 }
 
@@ -432,16 +448,27 @@ mod tests {
     }
 
     #[test]
-    fn the_ghost_follows_the_text_dimmed_and_clipped_to_the_row() {
+    fn the_ghost_follows_the_text_dimmed_and_cut_with_a_mark_to_the_row() {
         let l = layout(&LayoutRequest {
             ghost: Some(" status --short"),
             ..LayoutRequest::new("git", 3, 10)
         });
         assert_eq!(l.rows[0].spans.len(), 2);
-        assert_eq!(l.rows[0].spans[1].text, " status");
+        assert_eq!(l.rows[0].spans[1].text, " sta...");
         assert!(l.rows[0].spans[1].style.attrs.contains(Attrs::DIM));
         assert_eq!(l.rows[0].width(), 10);
         assert_eq!(l.caret, (0, 3), "the caret stays before the ghost");
+
+        let shown = |ghost: &str, width: usize| {
+            texts(&layout(&LayoutRequest {
+                ghost: Some(ghost),
+                ..LayoutRequest::new("git", 3, width)
+            }))
+            .concat()
+        };
+        assert_eq!(shown(" status", 10), "git status", "one that fits is whole");
+        assert_eq!(shown(" status", 6), "git...", "room for the mark alone");
+        assert_eq!(shown(" status", 5), "git", "no room for the mark, no ghost");
     }
 
     #[test]

@@ -261,7 +261,7 @@ fn an_escape_sequence_in_the_address_is_not_written_to_the_terminal() {
     assert_eq!((run.status, run.stdout.as_str()), (1, ""));
     assert!(
         run.stderr
-            .starts_with("Error: Cannot reach http://127.0.0.1:1/red (set by --api-url): "),
+            .starts_with("Error: Nothing answers at http://127.0.0.1:1/red (set by --api-url): "),
         "{:?}",
         run.stderr
     );
@@ -337,8 +337,8 @@ fn a_mode_that_reaches_nobody_names_a_backend_that_answers_elsewhere_on_this_mac
         assert_eq!(lines.len(), 2, "{arguments:?}: {}", run.stderr);
         assert!(
             lines[0].starts_with(
-                "Error: Cannot reach http://127.0.0.1:1 (set by NYMERIA_API_URL): backend \
-                 unreachable"
+                "Error: Nothing answers at http://127.0.0.1:1 (set by NYMERIA_API_URL): \
+                 connection refused."
             ),
             "{}",
             run.stderr
@@ -446,7 +446,7 @@ fn list_says_so_when_nothing_answers_and_when_the_command_fails() {
     assert_eq!((run.status, run.stdout.as_str()), (1, ""));
     assert!(
         run.stderr
-            .starts_with("Error: Cannot reach http://127.0.0.1:"),
+            .starts_with("Error: Nothing answers at http://127.0.0.1:"),
         "{}",
         run.stderr
     );
@@ -707,7 +707,8 @@ fn a_new_thread_that_cannot_be_claimed_is_never_sent_to() {
     let run = run("new-thread-refused", &backend, &["-m", "hello"]);
     assert_eq!((run.status, run.stdout.as_str()), (1, ""));
     assert!(
-        run.stderr.starts_with("Error: Cannot start a new thread: "),
+        run.stderr
+            .starts_with("Error: Could not start a new thread: "),
         "{}",
         run.stderr
     );
@@ -724,7 +725,7 @@ fn an_empty_message_is_an_error_and_nothing_is_asked() {
     ] {
         let run = start(name, &backend, &arguments, stdin).finish();
         assert_eq!((run.status, run.stdout.as_str()), (1, ""), "{name}");
-        assert_eq!(run.stderr, "Error: empty message\n", "{name}");
+        assert_eq!(run.stderr, "Error: The message is empty.\n", "{name}");
     }
     assert!(backend.requests().is_empty(), "{:?}", backend.requests());
 }
@@ -779,7 +780,10 @@ fn a_thread_that_does_not_resolve_ends_the_run_before_anything_is_sent() {
     one_thread(&backend);
     let run = run("no-match", &backend, &["-r", "zzz", "-m", "hi"]);
     assert_eq!((run.status, run.stdout.as_str()), (1, ""));
-    assert_eq!(run.stderr, "Error: No thread matching 'zzz'.\n");
+    assert_eq!(
+        run.stderr,
+        "Error: No thread matching \"zzz\". `nym list` shows them.\n"
+    );
     assert!(sent(&backend, "POST", "/chat").is_empty());
 }
 
@@ -978,8 +982,9 @@ fn a_stream_lost_before_the_turn_was_named_says_where_the_reply_will_be() {
     assert_eq!((run.status, run.stdout.as_str()), (1, ""));
     assert!(
         run.stderr.starts_with(
-            "Error: The connection dropped before the backend named the turn it started for this message, \
-             so the reply cannot be followed here. The backend took the message: check the thread's history"
+            "Error: The backend took the message, but the connection dropped before it named the \
+             turn, so the reply cannot be shown here. Look for it in the thread before sending \
+             the message again."
         ),
         "{}",
         run.stderr
@@ -1195,9 +1200,9 @@ fn a_stop_the_backend_refuses_is_said_on_stderr() {
     let run = running.finish();
     assert_eq!(run.status, 130);
     assert!(
-        run.stderr
-            .contains("could not ask the backend to stop the turn")
-            && run.stderr.contains("stop failed"),
+        run.stderr.contains(
+            "Warning: the turn may still be running: could not ask the backend to stop it ("
+        ) && run.stderr.contains("stop failed"),
         "{}",
         run.stderr
     );
@@ -1279,8 +1284,8 @@ fn a_second_ctrl_c_while_the_message_waits_for_its_stream_leaves_at_once() {
     // when the stream had begun (one path since milestone 2).
     assert_eq!(
         run.stderr,
-        "Warning: the backend did not confirm the stop in time; the turn may still be running.\n\
-         Error: Interrupted.\n"
+        "Warning: the turn may still be running: the backend did not confirm the stop in \
+         time.\nError: Interrupted.\n"
     );
 }
 
@@ -1498,8 +1503,8 @@ fn a_stop_that_found_nothing_to_stop_is_not_taken_for_a_stopped_turn() {
     assert_eq!(run.stdout, "");
     assert_eq!(
         run.stderr,
-        "Warning: the backend did not confirm the stop in time; the turn may still be running.\n\
-         Error: Interrupted.\n"
+        "Warning: the turn may still be running: the backend did not confirm the stop in \
+         time.\nError: Interrupted.\n"
     );
     assert_eq!(sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(), 1);
 }
@@ -1776,12 +1781,10 @@ fn a_withdrawal_that_failed_warns_that_the_message_may_still_run() {
     assert!(sent(&backend, "POST", STOP).is_empty());
     assert!(run.took < Duration::from_secs(4), "{:?}", run.took);
     assert!(
-        run.stderr
-            .starts_with("Warning: could not take the message back out of the queue (")
-            && run.stderr.contains("queue unavailable")
-            && run
-                .stderr
-                .ends_with("); it may still run.\nError: Interrupted.\n"),
+        run.stderr.starts_with(
+            "Warning: the message may still run: could not take it back out of the queue ("
+        ) && run.stderr.contains("queue unavailable")
+            && run.stderr.ends_with(").\nError: Interrupted.\n"),
         "{}",
         run.stderr
     );

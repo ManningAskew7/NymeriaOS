@@ -332,6 +332,7 @@ fn slash_view(count: usize, selected: usize) -> SlashPanelView {
             })
             .collect(),
         selected,
+        keys: String::new(),
     }
 }
 

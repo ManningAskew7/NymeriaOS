@@ -11,9 +11,9 @@
 //! Model  (2/3)
 //!  Provider    Model    Effort
 //! Filter: claude
-//!   ◉ claude-opus-5    deep
-//! › ○ claude-sonnet-5  fast
-//!   ○ claude-haiku-5   quick
+//!   ◉ claude-opus-5    deep   the largest one
+//! › ○ claude-sonnet-5  fast   for most work
+//!   ○ claude-haiku-5   quick  for short answers
 //! ↑↓ move · Enter set · Esc close
 //! ```
 //!
@@ -32,6 +32,10 @@ use crate::theme::Theme;
 const MAX_OPTION_ROWS: usize = 10;
 const NAME_MIN_WIDTH: usize = 14;
 const NAME_MAX_WIDTH: usize = 48;
+/// The widest column kept for the metas when the descriptions are drawn
+/// beside them, and the least room a description is worth.
+const META_MAX_WIDTH: usize = 24;
+const DESCRIPTION_MIN_WIDTH: usize = 16;
 const GUTTER: usize = 2;
 
 /// An open form, as the panel draws it. All text is the server's; it is
@@ -100,8 +104,10 @@ pub struct FormFilter {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FormOptionView {
     pub label: String,
-    /// Drawn after the label; `description` when this is empty.
+    /// Drawn after the label.
     pub meta: String,
+    /// Drawn after `meta` when the row has room for both, and in its place
+    /// when it is empty.
     pub description: String,
     /// The value set now: a radio row's mark (`◉`).
     pub current: bool,
@@ -116,6 +122,10 @@ pub struct FormText {
     /// (`PromptState::Form`), not in this panel.
     pub label: String,
     pub placeholder: String,
+    /// The row's words while nothing is typed, for a question of this
+    /// client's own. Empty: what to do in general, and the placeholder as
+    /// an example.
+    pub instruction: String,
     /// The composer masks what is typed.
     pub secret: bool,
     /// Characters typed so far (Unicode scalar values, as Python's `len`).
@@ -130,7 +140,8 @@ pub struct FormText {
 /// the title go. What is left last is the cursor's row (or `No matches`),
 /// a text field's instruction or an action's line. Each row is one
 /// terminal row no wider than the width; only the active tab's label may
-/// end in a space, which shows (it has a background).
+/// end in a space, which shows (it has a background, or brackets where the
+/// terminal has no color or only ASCII).
 ///
 /// ```ignore
 /// let room = footer::panel_room(capacity, composer.text_rows(), below.len());
@@ -143,6 +154,7 @@ pub fn form_panel_rows(view: &FormView, max_rows: usize, ctx: &FooterCtx<'_>) ->
         panel: ctx.width.max(8),
         theme: ctx.theme,
         glyphs: if ctx.caps.unicode { &UNICODE } else { &ASCII },
+        brackets: !(ctx.caps.color && ctx.caps.unicode),
     };
     let mut parts = vec![Part::new(Drop::Title, vec![draw.title(view)])];
     if view.tabs.len() > 1 {
@@ -283,6 +295,8 @@ struct Draw<'a> {
     panel: usize,
     theme: &'a Theme,
     glyphs: &'static Glyphs,
+    /// The active tab is marked with brackets, since its color may not show.
+    brackets: bool,
 }
 
 impl Draw<'_> {
@@ -318,7 +332,8 @@ impl Draw<'_> {
     }
 
     /// The tabs as ` label ` pills two columns apart, the active one on the
-    /// selection color; each cut to the room left, none drawn past it.
+    /// selection color (`[label]` where the color may not show); each cut to
+    /// the room left, none drawn past it.
     fn rail(&self, view: &FormView) -> Row {
         let active = view.active_tab.min(view.tabs.len().saturating_sub(1));
         let mut spans = Vec::new();
@@ -327,7 +342,13 @@ impl Draw<'_> {
             if used >= self.panel {
                 break;
             }
-            let label = truncate(&format!(" {} ", collapse(label)), self.panel - used);
+            let label = collapse(label);
+            let label = if index == active && self.brackets {
+                format!("[{label}]")
+            } else {
+                format!(" {label} ")
+            };
+            let label = truncate(&label, self.panel - used);
             let style = if index == active {
                 Style::fg(self.theme.status_accent)
                     .on(self.theme.input_border)
@@ -345,21 +366,18 @@ impl Draw<'_> {
         live_row(spans, self.width)
     }
 
+    /// The placeholder alone while nothing is typed: it says "Filter" itself.
     fn filter(&self, filter: &FormFilter) -> Row {
-        let prefix = "Filter: ";
         let text = collapse(&filter.text);
-        let (body, style) = if text.is_empty() {
-            let placeholder = collapse(&filter.placeholder);
-            let shown = if placeholder.is_empty() {
-                "type to filter".to_owned()
-            } else {
-                placeholder
-            };
-            (shown, Style::fg(self.theme.separator))
+        if !text.is_empty() {
+            return self.prefixed("Filter: ", &text, Style::fg(self.theme.status_fg));
+        }
+        let placeholder = collapse(&filter.placeholder);
+        self.quiet(if placeholder.is_empty() {
+            "Type to filter"
         } else {
-            (text, Style::fg(self.theme.status_fg))
-        };
-        self.prefixed(prefix, &body, style)
+            &placeholder
+        })
     }
 
     /// A text step's row: an instruction pointing up at the composer, never
@@ -377,19 +395,23 @@ impl Draw<'_> {
             } else {
                 format!("{summary}{}", g.dot)
             };
-            format!("{lead}submitted, working{}", g.ellipsis)
-        } else if count == 0 {
-            let placeholder = collapse(&text.placeholder);
-            if placeholder.is_empty() {
-                "type or paste in the prompt above".to_owned()
+            format!("{lead}sent, working{}", g.ellipsis)
+        } else if count > 0 {
+            summary
+        } else if !text.instruction.is_empty() {
+            let instruction = collapse(&text.instruction);
+            if g.dot.is_ascii() {
+                ascii_keys(&instruction)
             } else {
-                format!(
-                    "type or paste in the prompt above{}e.g. {placeholder}",
-                    g.dot
-                )
+                instruction
             }
         } else {
-            format!("{summary}{}Enter to submit", g.dot)
+            let placeholder = collapse(&text.placeholder);
+            if placeholder.is_empty() {
+                "type or paste above".to_owned()
+            } else {
+                format!("type or paste above{}e.g. {placeholder}", g.dot)
+            }
         };
         self.prefixed(
             &format!("{} ", g.up),
@@ -401,7 +423,7 @@ impl Draw<'_> {
     fn action(&self, description: &str, busy: bool) -> Row {
         let description = collapse(description);
         let body = if busy {
-            format!("submitted, working{}", self.glyphs.ellipsis)
+            format!("sent, working{}", self.glyphs.ellipsis)
         } else if description.is_empty() {
             "Press Enter to run".to_owned()
         } else {
@@ -452,6 +474,25 @@ impl Draw<'_> {
         let name_width = longest.max(NAME_MIN_WIDTH).min(cap).max(1);
         let desc_width = self.panel.saturating_sub(name_width + GUTTER).max(1);
 
+        let metas: Vec<String> = list
+            .options
+            .iter()
+            .map(|option| collapse(&option.meta))
+            .collect();
+        // The descriptions get a column of their own beside the metas when
+        // a row has both and there is room; it starts where the longest meta
+        // ends, up to a limit.
+        let meta_width = list
+            .options
+            .iter()
+            .zip(&metas)
+            .filter(|(option, _)| !collapse(&option.description).is_empty())
+            .map(|(_, meta)| nym_core::text::width(meta))
+            .max()
+            .unwrap_or(0)
+            .min(META_MAX_WIDTH);
+        let both = meta_width > 0 && desc_width >= meta_width + GUTTER + DESCRIPTION_MIN_WIDTH;
+
         let cursor = list.cursor.min(total - 1);
         let start = window_start(total, shown, cursor);
         let theme = self.theme;
@@ -469,15 +510,24 @@ impl Draw<'_> {
                 let caret = if selected { g.caret } else { "  " };
                 let name = truncate(&format!("{caret}{}", names[index]), name_width);
                 let pad = name_width.saturating_sub(nym_core::text::width(&name));
-                let meta = collapse(if option.meta.trim().is_empty() {
-                    &option.description
+                let meta = metas[index].as_str();
+                let description = collapse(&option.description);
+                let mut about = if meta.is_empty() && !both {
+                    description.clone()
                 } else {
-                    &option.meta
-                });
+                    meta.to_owned()
+                };
+                if both && !description.is_empty() {
+                    let start = nym_core::text::width(meta).max(meta_width) + GUTTER;
+                    if start + DESCRIPTION_MIN_WIDTH <= desc_width {
+                        let gap = start - nym_core::text::width(meta);
+                        about = format!("{meta}{}{description}", " ".repeat(gap));
+                    }
+                }
                 self.row([
                     Span::styled(name, on(Style::fg(theme.status_accent).attr(Attrs::BOLD))),
                     Span::styled(" ".repeat(pad + GUTTER), on(Style::fg(theme.status_fg))),
-                    Span::styled(truncate(&meta, desc_width), on(Style::fg(theme.status_fg))),
+                    Span::styled(truncate(&about, desc_width), on(Style::fg(theme.status_fg))),
                 ])
             })
             .collect();
@@ -501,7 +551,12 @@ impl Draw<'_> {
         let single = view.tabs.len() <= 1;
         let hint = collapse(&view.footer_hint);
         let text = if view.busy {
-            format!("Working{}{dot}Esc dismiss", g.ellipsis)
+            // The text and action rows say it is working; a list has none.
+            let hide = "Esc hide (it still finishes)";
+            match &view.body {
+                FormBody::List(_) => format!("Working{}{dot}{hide}", g.ellipsis),
+                FormBody::Text(_) | FormBody::Action { .. } => hide.to_owned(),
+            }
         } else if !hint.is_empty() {
             if dot.is_ascii() {
                 ascii_keys(&hint)
@@ -535,7 +590,7 @@ impl Draw<'_> {
 /// A footer's words for an ASCII terminal: the glyphs this panel draws keys
 /// with spelled as its own ASCII footers spell them, `?` for any other
 /// character outside ASCII.
-fn ascii_keys(hint: &str) -> String {
+pub(crate) fn ascii_keys(hint: &str) -> String {
     let mut out = hint.to_owned();
     for (glyph, word) in [
         (UNICODE.up_down, ASCII.up_down),

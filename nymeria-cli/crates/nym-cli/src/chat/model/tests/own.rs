@@ -104,7 +104,7 @@ fn the_theme_lists_every_slot_its_color_and_where_it_is_kept() {
         let (output, level, _) = answered(&mut chat, line);
         assert_eq!(level, CommandLevel::Info);
         let lines: Vec<&str> = output.lines().collect();
-        assert_eq!(lines[0], "CLI Theme");
+        assert_eq!(lines[0], "Theme");
         assert_eq!(lines[1], "  status_fg         #E8EAED  default");
         assert!(
             lines.contains(&"  prompt            #FF0000  custom"),
@@ -184,10 +184,7 @@ fn a_bad_theme_argument_changes_nothing_and_says_what_is_valid() {
             "Usage: /theme show | /theme preset default | /theme set <slot> <#RRGGBB> | \
              /theme reset [slot]",
         ),
-        (
-            "/theme set prompt 'unclosed",
-            "Could not parse command: No closing quotation",
-        ),
+        ("/theme set prompt 'unclosed", "A quote is not closed."),
     ] {
         assert_eq!(refused(&mut chat, line), said, "{line}");
     }
@@ -364,14 +361,14 @@ fn the_status_bars_are_set_as_the_python_client_sets_them() {
                 bar: Bar::Turn,
                 refs: Vec::new()
             },
-            "Hid the turn summary line.".to_owned()
+            "Hid the turn line.".to_owned()
         )
     );
     assert_eq!(
         customize(&mut chat, "/statusbar reset under"),
         (
             AppearanceEdit::ResetBar(Bar::Under),
-            "Hid the under-prompt bar.".to_owned()
+            "Hid the under bar.".to_owned()
         )
     );
     assert_eq!(
@@ -416,10 +413,7 @@ fn a_bad_status_bar_argument_changes_nothing() {
             "/statusbar set side model",
             "Unknown bar: side. Use one of: top, under, turn",
         ),
-        (
-            "/statusbar set under \"text:open",
-            "Could not parse command: No closing quotation",
-        ),
+        ("/statusbar set under \"text:open", "A quote is not closed."),
         (
             "/statusbar reset top under",
             "Usage: /statusbar reset [top|under|turn]",
@@ -430,7 +424,7 @@ fn a_bad_status_bar_argument_changes_nothing() {
     }
     let unknown = refused(&mut chat, "/statusbar set under bogus");
     assert!(
-        unknown.starts_with("Unknown segment: bogus. Built-in segments: activity, notice,"),
+        unknown.starts_with("Unknown segment: bogus. The segments are activity, notice,"),
         "{unknown}"
     );
     let usage = refused(&mut chat, "/statusbar set top");
@@ -464,7 +458,7 @@ fn a_typed_script_segment_is_saved_with_the_whole_rest_as_its_command() {
     );
     assert_eq!(
         refused(&mut chat, "/statusbar set under script:"),
-        "script: ref needs a command, e.g. script:~/bin/statusline.sh"
+        "script: needs a command, e.g. script:~/bin/statusline.sh"
     );
 }
 
@@ -478,7 +472,7 @@ fn a_script_or_text_segment_split_at_its_spaces_is_shown_quoted() {
     );
     let (first, hint) = said.split_once('\n').expect("two lines");
     assert!(
-        first.starts_with("Unknown segment: +%H:%M:%S. Built-in"),
+        first.starts_with("Unknown segment: +%H:%M:%S. The segments are"),
         "{said}"
     );
     assert_eq!(
@@ -503,15 +497,12 @@ fn the_status_bar_listing_says_what_a_script_segment_is() {
     let (output, level, _) = answered(&mut chat, "/statusbar");
     assert_eq!(level, CommandLevel::Info);
     let lines: Vec<&str> = output.lines().collect();
-    assert_eq!(lines[0], "Status Bars");
+    assert_eq!(lines[0], "Status bars");
     assert!(lines[1].starts_with("  top    (default) activity notice context_percent"));
     assert_eq!(lines[2], "  under  (hidden)");
-    assert_eq!(lines[3], "  turn   (hidden)  (end-of-turn summary line)");
+    assert_eq!(lines[3], "  turn   (hidden)  (after each turn)");
     assert!(
-        output.contains(
-            "Custom refs: text:<literal>, script:<command> (statusline contract:\nJSON \
-             snapshot on stdin, first stdout line shown)"
-        ),
+        output.contains("\nscript:<command> shows the first line it prints\n"),
         "{output}"
     );
     assert_eq!(lines.last(), Some(&format!("Config: {CONFIG}").as_str()));
@@ -593,7 +584,7 @@ fn details_shows_the_newest_hidden_part_by_default() {
     let output = details_of(&mut chat, "/details");
     assert_eq!(
         output,
-        "Tool Details: `bash` (success)\n````\n  ID         call_b2\n  Name       bash\n  \
+        "Tool details: `bash` (success)\n````\n  ID         call_b2\n  Name       bash\n  \
          Status     success\n  Arguments  {\n               \"command\": \"ls\"\n             \
          }\n  Result     # not a heading\n             **not bold** ```\n````"
     );
@@ -607,8 +598,8 @@ fn details_shows_the_newest_hidden_part_by_default() {
     });
     assert_eq!(
         details_of(&mut chat, "/details"),
-        "Artifact Details\n```\n  Name  report.pdf\n  Path  out/report.pdf\n  MIME  \
-         application/pdf\n  Size  1.5KB\n```"
+        "Artifact details\n```\n  Name  report.pdf\n  Path  out/report.pdf\n  MIME  \
+         application/pdf\n  Size  2 KB\n```"
     );
     chat.session.errors.push(ErrorNotice {
         code: "rate_limited".to_owned(),
@@ -617,8 +608,8 @@ fn details_shows_the_newest_hidden_part_by_default() {
     });
     assert_eq!(
         details_of(&mut chat, "/details recent"),
-        "Error Details\n```\n{\n  \"code\": \"rate_limited\",\n  \"content\": \"Slow \
-         down.\",\n  \"details\": {\n    \"retry\": 3\n  }\n}\n```"
+        "Error details\n```\n{\n  \"code\": \"rate_limited\",\n  \"content\": \"Slow down.\",\n  \
+         \"details\": {\n    \"retry\": 3\n  }\n}\n```"
     );
 }
 
@@ -628,18 +619,18 @@ fn details_finds_a_tool_call_by_index_or_by_name() {
     let mut chat = inspected();
     let heading = |output: String| output.lines().next().unwrap_or_default().to_owned();
     for (line, expected) in [
-        ("/details tool 1", "Tool Details: `read_file` (success)"),
-        ("/details tools -1", "Tool Details: `bash` (success)"),
+        ("/details tool 1", "Tool details: `read_file` (success)"),
+        ("/details tools -1", "Tool details: `bash` (success)"),
         (
             "/details tool_call -2",
-            "Tool Details: `read_file` (success)",
+            "Tool details: `read_file` (success)",
         ),
         (
             "/details tool CALL_A",
-            "Tool Details: `read_file` (success)",
+            "Tool details: `read_file` (success)",
         ),
         // By its id when it has one, as the Python client finds it.
-        ("/details tool B2", "Tool Details: `bash` (success)"),
+        ("/details tool B2", "Tool details: `bash` (success)"),
     ] {
         assert_eq!(heading(details_of(&mut chat, line)), expected, "{line}");
     }
@@ -674,15 +665,15 @@ fn a_tool_name_that_reads_like_markdown_is_shown_as_written() {
     let heading = |output: String| output.lines().next().unwrap_or_default().to_owned();
     assert_eq!(
         heading(details_of(&mut chat, "/details tool 1")),
-        "Tool Details: `[read](https://x)` (success)"
+        "Tool details: `[read](https://x)` (success)"
     );
     assert_eq!(
         heading(details_of(&mut chat, "/details tool 2")),
-        "Tool Details: `**x**` (success)"
+        "Tool details: `**x**` (success)"
     );
     assert_eq!(
         heading(details_of(&mut chat, "/details tool 3")),
-        "Tool Details: `ab` (success)",
+        "Tool details: `ab` (success)",
         "a backtick would end the span early"
     );
 }
@@ -693,7 +684,7 @@ fn details_shows_thinking_errors_artifacts_and_unknown_events() {
     let mut chat = inspected();
     assert_eq!(
         details_of(&mut chat, "/details thinking"),
-        "Thinking Details\n```\nFirst   I look\nat the files.\n```"
+        "Thinking details\n```\nFirst   I look\nat the files.\n```"
     );
     assert_eq!(
         details_of(&mut chat, "/details thought \"first i look\""),
@@ -715,7 +706,7 @@ fn details_shows_thinking_errors_artifacts_and_unknown_events() {
     });
     assert_eq!(
         details_of(&mut chat, "/details diagnostic brand"),
-        "Diagnostic Details\n```\n{\n  \"message\": \"Unknown event type\",\n  \"payload\": \
+        "Diagnostic details\n```\n{\n  \"message\": \"Unknown event type\",\n  \"payload\": \
          {\n    \"x\": 1\n  },\n  \"source_type\": \"brand_new_event\"\n}\n```"
     );
     let (usage, level, _) = answered(&mut chat, "/details everything");
@@ -736,7 +727,7 @@ fn details_are_bounded_unless_asked_for_in_full() {
         .push(reply_of(vec![Step::Thinking(long.clone())]));
     let body = |output: &str| {
         let inner = output
-            .strip_prefix("Thinking Details\n```\n")
+            .strip_prefix("Thinking details\n```\n")
             .and_then(|rest| rest.strip_suffix("\n```"))
             .expect("a fenced body");
         inner.to_owned()
@@ -849,7 +840,7 @@ fn copy_sends_the_newest_reply_through_the_terminal_and_says_how_much() {
     assert_eq!(
         output,
         format!(
-            "Copied response to clipboard ({} chars)",
+            "Copied the reply to the clipboard ({} characters).",
             expected.chars().count()
         )
     );
@@ -869,19 +860,22 @@ fn copy_picks_a_reply_by_number_or_its_code_blocks() {
         "The older reply."
     );
     let (output, _, _) = answered(&mut chat, "/copy CODE");
-    assert_eq!(output, "Copied code blocks to clipboard (13 chars)");
+    assert_eq!(
+        output,
+        "Copied the code blocks to the clipboard (13 characters)."
+    );
     assert_eq!(
         carried(&chat.take_clipboard().expect("a write")),
         "ls -la\n\ncat x"
     );
     for (line, said) in [
-        ("/copy 3", "Only 2 assistant response(s) available."),
-        ("/copy 0", "Only 2 assistant response(s) available."),
+        ("/copy 3", "There are only 2 replies to copy."),
+        ("/copy 0", "There are only 2 replies to copy."),
         (
             "/copy 99999999999999999999999",
-            "Only 2 assistant response(s) available.",
+            "There are only 2 replies to copy.",
         ),
-        ("/copy last", "Usage: /copy [N | code]"),
+        ("/copy last", "Usage: /copy [N|code]"),
     ] {
         let (output, level, _) = answered(&mut chat, line);
         assert_eq!(
@@ -917,7 +911,7 @@ fn copy_takes_a_reply_a_notice_came_in_the_middle_of_whole_and_counts_it_once() 
     answered(&mut chat, "/copy 2");
     assert!(carried(&chat.take_clipboard().expect("a write")).contains("ls -la"));
     let (output, _, _) = answered(&mut chat, "/copy 4");
-    assert_eq!(output, "Only 3 assistant response(s) available.");
+    assert_eq!(output, "There are only 3 replies to copy.");
 }
 
 #[test]
@@ -927,24 +921,18 @@ fn copy_has_nothing_to_send_without_a_reply_or_its_text() {
     let (output, level, _) = answered(&mut chat, "/copy");
     assert_eq!(
         (output.as_str(), level),
-        (
-            "No assistant responses in this thread yet.",
-            CommandLevel::Error
-        )
+        ("There is no reply in this thread yet.", CommandLevel::Error)
     );
     chat.session
         .transcript
         .push(reply_of(vec![Step::Text("   ".to_owned())]));
-    assert_eq!(
-        answered(&mut chat, "/copy").0,
-        "Selected response is empty."
-    );
+    assert_eq!(answered(&mut chat, "/copy").0, "That reply has no text.");
     chat.session
         .transcript
         .push(reply_of(vec![Step::Text("no code here".to_owned())]));
     assert_eq!(
         answered(&mut chat, "/copy code").0,
-        "No fenced code blocks found in the response."
+        "There is no code block in the reply."
     );
     assert_eq!(chat.take_clipboard(), None);
 }
@@ -992,8 +980,8 @@ fn copy_follows_the_route_the_environment_named() {
     assert_eq!(level, CommandLevel::Error);
     assert_eq!(
         output,
-        "The response is 75002 bytes, more than the 75000 a terminal clipboard write carries \
-         here, so nothing was copied."
+        "Nothing was copied: the reply is 75,002 bytes, and a terminal takes 75,000 bytes at most \
+         this way."
     );
     assert_eq!(chat.take_clipboard(), None);
 }
@@ -1009,7 +997,7 @@ fn copy_sends_exactly_the_limit_and_refuses_one_byte_more() {
     assert_eq!(
         (output.as_str(), level),
         (
-            "Copied response to clipboard (75000 chars)",
+            "Copied the reply to the clipboard (75,000 characters).",
             CommandLevel::Success
         )
     );
@@ -1024,7 +1012,7 @@ fn copy_sends_exactly_the_limit_and_refuses_one_byte_more() {
     let (output, level, _) = answered(&mut chat, "/copy");
     assert_eq!(level, CommandLevel::Error);
     assert!(
-        output.starts_with("The response is 75001 bytes"),
+        output.starts_with("Nothing was copied: the reply is 75,001 bytes"),
         "{output}"
     );
     assert_eq!(chat.take_clipboard(), None);
@@ -1036,7 +1024,7 @@ fn a_refused_copy_names_the_setting_that_sends_it_anyway() {
     let mut chat = copyable(Clipboard::Refused("GNU screen drops clipboard writes"));
     let (output, _, _) = answered(&mut chat, "/copy");
     assert!(
-        output.ends_with("NYM_CLIPBOARD=osc52 sends them anyway."),
+        output.ends_with("NYM_CLIPBOARD=osc52 sends it anyway."),
         "{output}"
     );
 }
@@ -1099,7 +1087,7 @@ fn copy_goes_to_a_clipboard_program_where_the_terminal_is_not_known_to_take_it()
             last_answer(&chat),
             (
                 format!(
-                    "Copied response to the clipboard with xsel ({} chars)",
+                    "Copied the reply to the clipboard with xsel ({} characters).",
                     expected.chars().count()
                 ),
                 CommandLevel::Success
@@ -1124,7 +1112,7 @@ fn a_terminal_that_takes_clipboard_writes_and_a_session_over_ssh_keep_the_termin
     let (output, _, effects) = answered(&mut chat, "/copy");
     assert!(programs_asked(&effects).is_empty());
     assert!(
-        output.starts_with("Sent response to the terminal's clipboard"),
+        output.starts_with("Sent the reply to the terminal's clipboard"),
         "{output}"
     );
     assert!(chat.take_clipboard().is_some(), "OSC 52, the route home");
@@ -1169,7 +1157,8 @@ fn nym_clipboard_native_tries_the_program_before_a_terminal_that_takes_writes() 
     assert_eq!(level, CommandLevel::Warning);
     assert_eq!(
         output,
-        "xclip could not copy: it ended with status 1. Copied response to clipboard (16 chars)"
+        "xclip could not copy: it ended with status 1. Copied the reply to the clipboard (16 \
+         characters)."
     );
     assert_eq!(
         carried(&chat.take_clipboard().expect("a write")),
@@ -1194,7 +1183,7 @@ fn nym_clipboard_terminal_and_gnu_screen_never_start_a_program() {
         let (output, _, effects) = answered(&mut chat, "/copy");
         assert!(programs_asked(&effects).is_empty(), "{vars:?}");
         assert!(
-            output.starts_with("Sent response to the terminal's clipboard"),
+            output.starts_with("Sent the reply to the terminal's clipboard"),
             "{output}"
         );
         assert!(chat.take_clipboard().is_some());
@@ -1248,7 +1237,7 @@ fn when_no_program_copies_the_terminal_route_is_taken_and_said() {
     assert_eq!(level, CommandLevel::Warning);
     assert!(
         output.starts_with(
-            "No clipboard program was found (looked for xclip or xsel). Sent response to the \
+            "No clipboard program was found (looked for xclip or xsel). Sent the reply to the \
              terminal's clipboard"
         ),
         "{output}"
@@ -1289,7 +1278,10 @@ fn a_program_takes_more_than_a_terminal_write_carries() {
     chat.copy_done(Copied::NoTool);
     let (output, level) = last_answer(&chat);
     assert_eq!(level, CommandLevel::Error);
-    assert!(output.contains("so nothing was copied"), "{output}");
+    assert!(
+        output.contains("Nothing was copied: the reply is 75,001 bytes"),
+        "{output}"
+    );
     assert_eq!(chat.take_clipboard(), None);
 }
 

@@ -16,7 +16,7 @@ pub use client::{
     DEFAULT_REQUEST_DEADLINE, DEFAULT_REQUEST_IDLE, DEFAULT_STREAM_IDLE, Download, Resolution,
     Withdrawal, check_base_url, client_id, is_loopback_url, shown_address,
 };
-pub use error::{Delivery, Error, Rejection};
+pub use error::{Delivery, Error, Rejection, without_os_code};
 pub use stream::{EventStream, Payload, StreamItem};
 pub use version::{MIN_BACKEND_VERSION, VersionWarning, version_warning};
 pub use wire::{

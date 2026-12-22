@@ -549,7 +549,7 @@ fn a_switch_to_the_thread_already_open_changes_nothing_while_a_turn_runs() {
     );
     assert_eq!(
         notice_text(&chat, at(5)),
-        "/login has to wait: a reply is streaming."
+        "/login has to wait: a turn is running."
     );
     // A message typed now goes into the turn and settles as usual.
     chat.composer.load("");
@@ -620,7 +620,7 @@ fn each_answer_to_the_question_is_honored() {
     assert_eq!(choose(&mut chat, 0, at(20)), vec![Effect::Quit]);
     assert_eq!(
         chat.farewell(),
-        ["The turn is still running on the server; its reply will be in the thread."]
+        ["The turn is still running on the backend; its reply will be in the thread."]
     );
     // Stay.
     let mut chat = holding();
@@ -764,8 +764,8 @@ fn the_leaving_lines_say_what_is_still_queued_and_what_was_saved() {
     assert_eq!(
         chat.farewell(),
         [
-            "The turn is still running on the server; its reply will be in the thread.",
-            "1 sent message is still queued on the server; the turn will pick it up.",
+            "The turn is still running on the backend; its reply will be in the thread.",
+            "1 sent message is still queued on the backend; the turn will pick it up.",
             "1 queued message was not sent. Up recalls it in the next session.",
             "Saved in cli.json: leaving during a turn now leaves it running.",
         ]
@@ -811,7 +811,7 @@ fn stop_and_leave_through_a_withdrawal_leaves_once_it_is_answered() {
     assert_eq!(effects, vec![Effect::Quit]);
     assert_eq!(
         chat.farewell(),
-        ["Could not take the message back; it is still queued on the server."]
+        ["Could not take the message back; it is still queued on the backend."]
     );
 }
 
@@ -842,8 +842,7 @@ fn stop_and_leave_sends_the_stop_a_request_that_left_the_queue_still_needs() {
 
 #[test]
 fn stop_and_leave_goes_when_the_stop_it_waits_for_can_no_longer_be_sent() {
-    let left_the_queue = "The message had left the queue before it could be taken back; its reply will be in the \
-         thread.";
+    let left_the_queue = "The message was already picked up; its reply will be in the thread.";
     // The turn ahead picked the request up: no stop goes into that turn.
     let (mut chat, first) = queued_behind_another_turn();
     let ticket = withdrawal_of(&choose(&mut chat, 1, at(13)));

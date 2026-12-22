@@ -238,13 +238,7 @@ fn client_owned_commands_sit_inside_their_server_families() {
     // The client's own root and the words it reads first.
     assert_eq!(
         rows("/theme ", &ADMIN),
-        [
-            "/theme",
-            "/theme preset",
-            "/theme reset",
-            "/theme set",
-            "/theme show"
-        ]
+        ["/theme", "/theme reset", "/theme set", "/theme show"]
     );
     // The server's /help is the client's own.
     let mut panel = SlashPanel::default();
@@ -431,7 +425,7 @@ fn the_usage_hint_follows_an_exact_spelling() {
     assert_eq!(usage_hint("thread rename", &ADMIN), "");
     // A usage that names a default subcommand is not a hint.
     assert_eq!(usage_hint("/theme", &ADMIN), "");
-    assert_eq!(usage_hint("/toolicon", &ADMIN), " <glyph>");
+    assert_eq!(usage_hint("/import", &ADMIN), " <file>");
 }
 
 #[test]
@@ -478,13 +472,7 @@ fn with_no_catalog_the_panel_offers_the_clients_own_commands() {
     assert_eq!(rows("/", &none)[0], "/help");
     assert_eq!(
         rows("/th", &none),
-        [
-            "/theme",
-            "/theme preset",
-            "/theme reset",
-            "/theme set",
-            "/theme show"
-        ]
+        ["/theme", "/theme reset", "/theme set", "/theme show"]
     );
     assert_eq!(rows("/account ", &none), ["/account switch"]);
 }

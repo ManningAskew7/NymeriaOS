@@ -142,7 +142,7 @@ fn p1_an_approval_opens_a_form_whose_enter_sends_the_row_and_one_line_tells_the_
         },
         at(1100),
     );
-    assert_eq!(lines_about(&chat, "Approved"), ["Approved bash_execute"]);
+    assert_eq!(lines_about(&chat, "Approved"), ["Approved bash_execute."]);
     // The feed's end, after: no second line.
     feed(
         &mut chat,
@@ -240,7 +240,7 @@ fn p5_a_prompt_ended_elsewhere_closes_its_form_and_says_who() {
     assert_eq!(chat.composer.text(), "my draft");
     assert_eq!(
         lines_about(&chat, "Denied"),
-        ["Denied bash_execute (desktop)"]
+        ["Denied bash_execute (desktop)."]
     );
 }
 
@@ -251,7 +251,10 @@ fn p6_a_second_prompt_waits_for_the_first_form_and_none_is_lost() {
     let mut chat = ready();
     feed(&mut chat, feed_event(approval("rec-1", THREAD)));
     feed(&mut chat, feed_event(swap("fb-1")));
-    assert!(notice_text(&chat, at(1)).contains("It opens when this closes"));
+    assert_eq!(
+        notice_text(&chat, at(1)),
+        "Next question: swap models. Close this to answer it."
+    );
     let effects = enter(&mut chat, at(1000));
     assert_eq!(answers(&effects)[0].0, "rec-1");
     // The second is up now, its guard counted from its own opening.
@@ -279,7 +282,7 @@ fn p7_a_prompt_waiting_when_the_thread_opens_is_asked_and_one_elsewhere_is_a_not
     chat.heard(Heard::Prompts(vec![there, here]), at(5));
     assert!(chat.form().is_some(), "this thread's opens");
     assert!(
-        notice_text(&chat, at(6)).contains("(thread thread-2)"),
+        notice_text(&chat, at(6)).contains("waits on thread thread-2"),
         "{}",
         notice_text(&chat, at(6))
     );
@@ -356,7 +359,7 @@ fn the_arrival_note_carries_every_argument_and_the_row_only_their_start() {
         panic!("a list");
     };
     assert!(
-        list.options[0].meta.ends_with("...") && list.options[0].meta.len() <= 60,
+        list.options[0].meta.ends_with("..") && list.options[0].meta.len() <= 60,
         "{}",
         list.options[0].meta
     );
@@ -538,7 +541,7 @@ fn an_end_told_while_the_answer_was_out_waits_for_it_and_names_who_unless_this_a
         },
         at(1020),
     );
-    assert_eq!(ends(&chat), ["Approved bash_execute (desktop)"]);
+    assert_eq!(ends(&chat), ["Approved bash_execute (desktop)."]);
 
     // The call took: this answer is the one that took effect, whatever the
     // event that came first says about who.
@@ -557,7 +560,7 @@ fn an_end_told_while_the_answer_was_out_waits_for_it_and_names_who_unless_this_a
         },
         at(1020),
     );
-    assert_eq!(ends(&chat), ["Approved bash_execute"]);
+    assert_eq!(ends(&chat), ["Approved bash_execute."]);
 }
 
 #[test]
@@ -585,7 +588,7 @@ fn a_failed_answer_is_not_asked_again_and_its_later_end_names_who() {
         [
             "Could not answer the approval for bash_execute: the backend did not answer. If it \
              still waits, /hooks approvals lists it.",
-            "Denied bash_execute (desktop)"
+            "Denied bash_execute (desktop)."
         ]
     );
 }
@@ -673,8 +676,7 @@ fn prompts_on_other_threads_in_a_burst_are_counted_in_one_notice_and_each_is_tol
     );
     assert_eq!(
         notice_text(&chat, at(6)),
-        "2 prompts wait on other threads (bash_execute on thread thread-2, bash_execute on \
-         thread thread-3). Switch to one to answer, or use /hooks approvals."
+        "/hooks approvals: 2 prompts wait on other threads."
     );
     // One more while that shows joins it.
     let mut elsewhere = swap("fb-4");
@@ -682,9 +684,7 @@ fn prompts_on_other_threads_in_a_burst_are_counted_in_one_notice_and_each_is_tol
     chat.feed(feed_event(elsewhere), at(1000));
     assert_eq!(
         notice_text(&chat, at(1001)),
-        "3 prompts wait on other threads (bash_execute on thread thread-2, bash_execute on \
-         thread thread-3, a model swap on thread thread-4). Switch to one to answer, or use \
-         /hooks approvals or /fallback approvals."
+        "/hooks approvals or /fallback approvals: 3 prompts wait on other threads."
     );
     // Once it is gone, one already told says nothing; a new one is told
     // alone.
@@ -696,8 +696,7 @@ fn prompts_on_other_threads_in_a_burst_are_counted_in_one_notice_and_each_is_tol
     chat.feed(feed_event(approval("rec-5", "thread-5")), at(10_002));
     assert_eq!(
         notice_text(&chat, at(10_003)),
-        "Approval needed: bash_execute (Deploy now?) (thread thread-5). Switch to it to answer, \
-         or use /hooks approvals."
+        "/hooks approvals: bash_execute waits on thread thread-5."
     );
 }
 
@@ -723,7 +722,7 @@ fn an_answer_whose_result_arrives_after_a_switch_names_its_thread() {
     );
     assert_eq!(
         lines_about(&chat, "Approved"),
-        ["Thread thread-1: Approved bash_execute"]
+        ["Thread thread-1: Approved bash_execute."]
     );
 }
 

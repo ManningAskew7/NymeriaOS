@@ -503,7 +503,7 @@ fn a_retry_the_server_refuses_to_rewind_says_why_and_sends_nothing() {
     );
     // Its own commands work: this one toggles and says so.
     session.send(b"\x15/verbose on\r");
-    session.wait_for_text("Verbose on", WAIT);
+    session.wait_for_text("Verbose is on: thinking is shown in full.", WAIT);
     leave(session);
 }
 
@@ -650,7 +650,7 @@ fn with_no_editor_to_be_found_the_draft_stays_and_the_bar_says_so() {
     backend.respond("POST", CHAT, turn("The reply."));
     let home = fresh_home("editor-none");
     let mut session = editor_from("editor-none", &backend, &home);
-    session.wait_for_text("Editor: none found; set EDITOR to the one to use", WAIT);
+    session.wait_for_text("No editor was found. Set EDITOR to the one to use.", WAIT);
     session.send(b" stays\r");
     session.wait_for_text("The reply.", WAIT);
     assert_eq!(chat_messages(&backend), ["the draft stays"]);
@@ -888,7 +888,7 @@ fn a_signal_during_a_turn_leaves_without_asking_and_the_turn_goes_on() {
             .unwrap_or_else(|| panic!("no resume hint in {lines:#?}"));
         assert_eq!(lines[hint + 1], status, "{lines:#?}");
         assert!(
-            lines[hint - 1].starts_with("The turn is still running on the server"),
+            lines[hint - 1].starts_with("The turn is still running on the backend"),
             "{lines:#?}"
         );
         assert!(
@@ -1132,7 +1132,7 @@ fn sent_messages_and_commands_are_remembered_for_the_next_session() {
     session.send(b"remember this line\r");
     session.wait_for_text("Noted.", WAIT);
     session.send(b"/verbose on\r");
-    session.wait_for_text("Verbose on", WAIT);
+    session.wait_for_text("Verbose is on: thinking is shown in full.", WAIT);
     leave(session);
 
     let file = home("history").join("nym_history");
@@ -1250,7 +1250,7 @@ fn a_session_waiting_for_its_backend_writes_nothing_between_retries() {
     )
     .expect("write the saved login");
     let mut session = support::start(test, "-r thread-1", &[], 90, 30);
-    session.wait_for_text("Waiting for it.", WAIT);
+    session.wait_for_text("Trying again; you can type meanwhile.", WAIT);
     std::thread::sleep(Duration::from_millis(700));
     let before = session.emu().raw().len();
     // More than two retries.
@@ -1334,8 +1334,8 @@ fn leaving_says_what_is_still_queued_on_the_server_and_what_was_not_sent() {
     assert_eq!(
         lines[hint - 3..hint],
         [
-            "The turn is still running on the server; its reply will be in the thread.",
-            "1 sent message is still queued on the server; the turn will pick it up.",
+            "The turn is still running on the backend; its reply will be in the thread.",
+            "1 sent message is still queued on the backend; the turn will pick it up.",
             "1 queued message was not sent. Up recalls it in the next session.",
         ],
         "{lines:#?}"

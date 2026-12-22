@@ -31,7 +31,7 @@ use nym_core::state::{OnServer, Outcome};
 use nym_core::watch::{self, FeedEvent, FollowEnd, Showing, StandIn, Status, Ticket};
 use serde_json::Value;
 
-use super::{Chat, Effect, Opened, local_done};
+use super::{Chat, Effect, Opened, TOO_LARGE, local_done};
 use crate::turn_io::TurnUpdate;
 
 /// What the loop does for the watcher and the prompts.
@@ -259,7 +259,10 @@ impl Chat {
                     out.push(Effect::Watch(WatchEffect::Unread(ticket)));
                 }
                 watch::Effect::Draw(parsed) => out.extend(self.watched_event(&parsed, now)),
-                watch::Effect::Say(note) => self.note_in_transcript(&note.line()),
+                watch::Effect::Say(note) => {
+                    let thread_id = self.watched_thread().unwrap_or_default();
+                    self.note_in_transcript(&note.line(&thread_id));
+                }
                 watch::Effect::Reopen => {
                     if let Some(thread_id) = self.watched_thread() {
                         self.reopening = Some(self.session.transcript.len());
@@ -452,10 +455,7 @@ impl Chat {
         let effects = match update {
             TurnUpdate::Event(parsed) => self.watched_event(&parsed, now),
             TurnUpdate::Oversized => {
-                self.warn(
-                    "The backend sent a message too large to read; it was skipped.",
-                    now,
-                );
+                self.warn(TOO_LARGE, now);
                 Vec::new()
             }
             TurnUpdate::Rejoining { .. } => {

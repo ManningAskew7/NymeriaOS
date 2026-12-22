@@ -26,6 +26,8 @@ use std::time::Duration;
 use nym_core::attach::{self, Accepted, OnDisk};
 use nym_protocol::Attachment;
 
+use crate::files::io_reason;
+
 /// Directory entries read for one completion at most, and candidates
 /// offered: a huge directory costs a bounded walk and a short menu.
 const MAX_SCANNED: usize = 10_000;
@@ -247,11 +249,11 @@ fn open(path: &Path, shown: &str, asking: &Asking) -> Result<(File, String, Acce
         _ if fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) => {
             attach::not_a_file(shown)
         }
-        _ => attach::unreadable(shown, &reason(&error)),
+        _ => attach::unreadable(shown, &io_reason(&error)),
     })?;
     let metadata = file
         .metadata()
-        .map_err(|error| attach::unreadable(shown, &reason(&error)))?;
+        .map_err(|error| attach::unreadable(shown, &io_reason(&error)))?;
     if !metadata.is_file() {
         return Err(attach::not_a_file(shown));
     }
@@ -283,7 +285,7 @@ fn read(path: &Path, asking: &Asking) -> Result<Attachment, String> {
     let (file, name, accepted) = open(path, &shown, asking)?;
     #[cfg(unix)]
     rustix::io::ioctl_fionbio(&file, false)
-        .map_err(|error| attach::unreadable(&shown, &reason(&error.into())))?;
+        .map_err(|error| attach::unreadable(&shown, &io_reason(&error.into())))?;
     let bytes = read_bounded(file, &name, &shown, &accepted, asking)?;
     Ok(Attachment::new(
         accepted.kind.wire(),
@@ -315,21 +317,11 @@ fn read_bounded(
                 asking.answered();
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(attach::unreadable(shown, &reason(&error))),
+            Err(error) => return Err(attach::unreadable(shown, &io_reason(&error))),
         }
     }
     attach::check(None, name, bytes.len() as u64)?;
     Ok(bytes)
-}
-
-/// The system's reason, without the error number this client's I/O
-/// library appends (`Permission denied`, as Python says it).
-fn reason(error: &io::Error) -> String {
-    let text = error.to_string();
-    match text.rfind(" (os error ") {
-        Some(at) if text.ends_with(')') => text[..at].to_owned(),
-        _ => text,
-    }
 }
 
 #[cfg(test)]

@@ -27,15 +27,12 @@ impl fmt::Display for VersionWarning {
         match self {
             Self::Older { backend, minimum } => write!(
                 f,
-                "the backend is version {backend}; this client expects {minimum} or later"
+                "the backend is version {backend}; nym expects {minimum} or later"
             ),
             Self::Unreadable {
                 reported: Some(text),
             } => {
-                write!(
-                    f,
-                    "the backend reports a version this client cannot read: {text}"
-                )
+                write!(f, "the backend reports a version nym cannot read: {text}")
             }
             Self::Unreadable { reported: None } => {
                 f.write_str("the backend does not report its version")

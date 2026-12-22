@@ -5,6 +5,7 @@ use std::io::{IsTerminal as _, Read as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use nym_core::text::sentence;
 use nym_protocol::Client;
 use nym_term::caps::{Platform, Unusable, unusable};
 
@@ -13,6 +14,7 @@ use crate::config::{
     Ambient, CliConfig, Connection, EnvFiles, cli_config_path, install_root, resolve,
 };
 use crate::connect::{self, Live};
+use crate::files::io_reason;
 use crate::local_signin::LocalSignIn;
 use crate::nearby::{self, Nearby};
 use crate::signals::Signals;
@@ -97,6 +99,11 @@ pub fn fail(reason: &str) -> u8 {
     FAILED
 }
 
+/// The process could not set itself up; the failure status.
+pub fn cannot_start(error: &std::io::Error) -> u8 {
+    fail(&format!("nym could not start: {}.", io_reason(error)))
+}
+
 /// Whether a session can be drawn here, asked before anything is. When not,
 /// the reason is said and `Err` carries the exit status.
 ///
@@ -107,8 +114,8 @@ pub fn fail(reason: &str) -> u8 {
 pub fn check_terminal() -> Result<(), u8> {
     if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
         return Err(fail(
-            "the interactive session needs a terminal on standard input and output; use -m to \
-             send one message",
+            "The interactive session needs a terminal on standard input and output. `nym -m TEXT` \
+             sends one message without one.",
         ));
     }
     // One that takes no escape sequences would show every frame as text
@@ -116,12 +123,12 @@ pub fn check_terminal() -> Result<(), u8> {
     let reason = match unusable(Platform::CURRENT, |name| std::env::var(name).ok()) {
         None => return Ok(()),
         Some(Unusable::Dumb) => {
-            "TERM is dumb, so the interactive session cannot be drawn here; nym -m TEXT sends one \
-             message and nym list lists the threads."
+            "TERM is dumb, so the interactive session cannot be drawn here. `nym -m TEXT` sends \
+             one message and `nym list` lists the threads."
         }
         Some(Unusable::Unset) => {
-            "TERM is not set, so the interactive session cannot be drawn here; try \
-             TERM=xterm-256color nym, or nym -m TEXT to send one message."
+            "TERM is not set, so the interactive session cannot be drawn here. Try \
+             `TERM=xterm-256color nym`, or `nym -m TEXT` to send one message."
         }
     };
     fail(reason);
@@ -135,14 +142,19 @@ fn read_message(argument: &str) -> Result<String, String> {
         let mut text = String::new();
         std::io::stdin()
             .read_to_string(&mut text)
-            .map_err(|error| format!("could not read the message from standard input: {error}"))?;
+            .map_err(|error| {
+                format!(
+                    "Could not read the message from standard input: {}.",
+                    io_reason(&error)
+                )
+            })?;
         text
     } else {
         argument.to_owned()
     };
     let text = text.trim();
     if text.is_empty() {
-        return Err("empty message".to_owned());
+        return Err("The message is empty.".to_owned());
     }
     Ok(text.to_owned())
 }
@@ -161,7 +173,7 @@ fn block_on(mode: impl Future<Output = u8>) -> u8 {
             runtime.shutdown_background();
             status
         }
-        Err(error) => fail(&format!("could not start: {error}")),
+        Err(error) => cannot_start(&error),
     }
 }
 
@@ -207,8 +219,8 @@ pub enum Target {
 /// sentence to show.
 pub async fn target(client: &Client, args: &Args) -> Result<Target, String> {
     let found = match (&args.resume, args.continue_last) {
-        (Some(reference), _) => named(client, reference, "open").await?,
-        (None, true) => threads::most_recent(&account_threads(client, "continue").await?)
+        (Some(reference), _) => named(client, reference).await?,
+        (None, true) => threads::most_recent(&account_threads(client).await?)
             .map_err(|error| error.to_string())?
             .clone(),
         (None, false) => return Ok(Target::New),
@@ -216,20 +228,19 @@ pub async fn target(client: &Client, args: &Args) -> Result<Target, String> {
     Ok(Target::Existing(found))
 }
 
-/// The thread `reference` names among the account's. `verb`: what for, as
-/// the error says it.
-pub async fn named(client: &Client, reference: &str, verb: &str) -> Result<ThreadRef, String> {
-    let listed = account_threads(client, &format!("{verb} thread '{reference}'")).await?;
+/// The thread `reference` names among the account's.
+pub async fn named(client: &Client, reference: &str) -> Result<ThreadRef, String> {
+    let listed = account_threads(client).await?;
     threads::resolve(&listed, reference)
         .cloned()
         .map_err(|error| error.to_string())
 }
 
-async fn account_threads(client: &Client, doing: &str) -> Result<Vec<ThreadRef>, String> {
+async fn account_threads(client: &Client) -> Result<Vec<ThreadRef>, String> {
     let listed = client
         .threads()
         .await
-        .map_err(|error| format!("Cannot {doing}: {error}"))?;
+        .map_err(|error| sentence(&format!("Could not list the threads: {error}")))?;
     Ok(listed
         .into_iter()
         .map(|thread| ThreadRef {

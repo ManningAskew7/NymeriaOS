@@ -10,7 +10,7 @@ When the `POST /chat` connection drops before the `turn_started` frame arrived, 
 
 ## Rust client
 
-No rejoin is attempted. The turn ends with one `turn_lost` error saying the connection dropped before the backend named the turn, that the backend took the message (it starts the turn before it answers the request), and to check the thread's history for the reply before sending it again. No status check, no attach.
+No rejoin is attempted. The turn ends with one `turn_lost` error saying that the backend took the message (it starts the turn before it answers the request), that the connection dropped before it named the turn, and to look in the thread for the reply before sending the message again. No status check, no attach.
 
 A message the server only queued behind another turn (`prompt_queued`, no turn of its own) is a different case: the server keeps it whatever becomes of the connection, so a dropped stream just ends the request, with the session's usual line that the message is queued (`turn_protocol.rs` `a_queued_request_whose_stream_drops_is_over_and_is_not_called_lost`).
 

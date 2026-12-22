@@ -11,27 +11,32 @@
 //! `tag_args`); the other kinds are dim. As the width shrinks the
 //! description gives way first, then the name column, and the tag last.
 //! At most ten rows show, in a window that keeps the selected row in view,
-//! and a last row counts the rest.
+//! then a row that counts the rest and one that names the keys.
 //!
 //! ```text
 //! /help                    shows  Show help for a command
-//! /model                 ◉ menu   Model settings
-//! /m                     ◉ menu   → /model  Model settings
-//! /model set <model-id>  ✎ input  Set the model
+//! /model                 ◉ form   Model settings
+//! /m                     ◉ form   → /model  Model settings
+//! /model set <model-id>  ✎ args   Set the model
 //! /clear                   runs   Clear the screen
 //! +12 more, keep typing to filter
+//! ↑↓ move · Tab complete · Enter show · Esc close
 //! ```
 
 use nym_core::row::{Attrs, Row, Span, Style};
 
 use crate::footer::FooterCtx;
-use crate::plain::{collapse, fit_row, one_line, truncate};
+use crate::form_panel::ascii_keys;
+use crate::plain::{ELLIPSIS, collapse, fit_row, one_line, truncate};
 use crate::theme::Theme;
 
-/// Rows that show at most, the count row aside.
+/// Rows that show at most, the count row and the keys aside.
 const MAX_ROWS: usize = 10;
 const NAME_MIN_WIDTH: usize = 14;
+/// The widest name column of a narrow terminal, the Python client's. A
+/// wider one may give the names [`NAME_SHARE`] percent of its width (D92).
 const NAME_MAX_WIDTH: usize = 32;
+const NAME_SHARE: usize = 45;
 const GUTTER: usize = 2;
 /// The widest marker word drawn whole.
 const MAX_WORD: usize = 8;
@@ -133,15 +138,19 @@ pub struct SlashRow {
 pub struct SlashPanelView {
     pub rows: Vec<SlashRow>,
     pub selected: usize,
+    /// The last row: the keys and what they do now, in the session's words.
+    /// They may use the Unicode key glyphs, spelled out here for an ASCII
+    /// terminal. Empty: no such row.
+    pub keys: String,
 }
 
 /// The panel at most `max_rows` rows tall (from `footer::panel_room`):
 /// one row per spelling, ten at most in a window that keeps the selected
 /// row in view, then `+N more, keep typing to filter` when rows are left
-/// out; `No matching commands` when nothing matches. With less room the
-/// window narrows around the selected row, and with a single row only the
-/// selected row shows. Each row is one terminal row no wider than the
-/// width, with no trailing space.
+/// out, then the keys; `No matching commands` when nothing matches. With
+/// less room the keys go first, then the window narrows around the
+/// selected row, and with a single row only the selected row shows. Each
+/// row is one terminal row no wider than the width, with no trailing space.
 ///
 /// ```ignore
 /// let room = footer::panel_room(capacity, composer.text_rows(), below.len());
@@ -186,15 +195,21 @@ pub fn slash_panel_rows(view: &SlashPanelView, max_rows: usize, ctx: &FooterCtx<
             )
         })
         .collect();
+    let quiet = |text: &str| {
+        let text = truncate(text, width);
+        fit_row([Span::styled(text, Style::fg(theme.separator))], width)
+    };
     if more {
         let hidden = total - shown;
-        rows.push(fit_row(
-            [Span::styled(
-                truncate(&format!("+{hidden} more, keep typing to filter"), width),
-                Style::fg(theme.separator),
-            )],
-            width,
-        ));
+        rows.push(quiet(&format!("+{hidden} more, keep typing to filter")));
+    }
+    if !view.keys.is_empty() && rows.len() < max_rows {
+        let keys = collapse(&view.keys);
+        rows.push(quiet(&if ctx.caps.unicode {
+            keys
+        } else {
+            ascii_keys(&keys)
+        }));
     }
     rows
 }
@@ -215,11 +230,11 @@ struct Columns {
 }
 
 impl Columns {
-    /// The name column fits the longest spelling and hint (14 to 32
-    /// columns, the Python client's `_column_widths`), the tag column the
-    /// longest tag. What the width cannot hold comes out of the
-    /// description first, then the name column (down to one column); the
-    /// tag keeps its width.
+    /// The name column fits the longest spelling and hint, 14 columns at
+    /// least and at most 32 or [`NAME_SHARE`] percent of the width,
+    /// whichever is more; the tag column the longest tag. What the width
+    /// cannot hold comes out of the description first, then the name column
+    /// (down to one column); the tag keeps its width.
     fn of(rows: &[SlashRow], width: usize) -> Self {
         let longest = rows
             .iter()
@@ -244,7 +259,10 @@ impl Columns {
         };
         let tag_cost = if tag > 0 { GUTTER + tag } else { 0 };
         let name = longest
-            .clamp(NAME_MIN_WIDTH, NAME_MAX_WIDTH)
+            .clamp(
+                NAME_MIN_WIDTH,
+                (width * NAME_SHARE / 100).max(NAME_MAX_WIDTH),
+            )
             .min(width.saturating_sub(tag_cost))
             .max(1);
         Self {
@@ -272,13 +290,16 @@ fn draw_row(
     };
     let base = on(Style::fg(theme.status_fg));
     let gutter = Span::styled(" ".repeat(GUTTER), base);
+    let command = collapse(&row.command);
+    let hint_room = columns.name.saturating_sub(nym_core::text::width(&command));
+    let hint = whole_arguments(&one_line(&row.hint), hint_room);
     let mut spans = fitted(
         [
             Span::styled(
-                collapse(&row.command),
+                command,
                 on(Style::fg(theme.status_accent).attr(Attrs::BOLD)),
             ),
-            Span::styled(one_line(&row.hint), on(Style::fg(theme.diagnostic))),
+            Span::styled(hint, on(Style::fg(theme.diagnostic))),
         ],
         columns.name,
         base,
@@ -318,6 +339,35 @@ fn draw_row(
         ));
     }
     fit_row(spans, width)
+}
+
+/// `hint` when it fits in `room` columns, else as many whole arguments of it
+/// as fit before ` ...` (`<name ...>` is one argument, its brackets kept
+/// together), or nothing when not even the mark fits.
+fn whole_arguments(hint: &str, room: usize) -> String {
+    if nym_core::text::width(hint) <= room {
+        return hint.to_owned();
+    }
+    let mark = format!(" {ELLIPSIS}");
+    let Some(room) = room.checked_sub(mark.len()) else {
+        return String::new();
+    };
+    let mut depth = 0_usize;
+    let mut end = 0;
+    for (at, character) in hint.char_indices() {
+        match character {
+            '[' | '<' | '(' => depth += 1,
+            ']' | '>' | ')' => depth = depth.saturating_sub(1),
+            ' ' if depth == 0 => {
+                if nym_core::text::width(&hint[..at]) > room {
+                    break;
+                }
+                end = at;
+            }
+            _ => {}
+        }
+    }
+    format!("{}{mark}", hint[..end].trim_end())
 }
 
 /// Spans laid into exactly `width` columns: each cut with `...` to the room

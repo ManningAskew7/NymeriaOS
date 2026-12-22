@@ -74,7 +74,7 @@ impl Chat {
     /// so it stays in the composer, and the bar says why.
     pub(super) fn checking_or_rewinding(&mut self, now: Duration) -> bool {
         let what = match (&self.checking, &self.rewinding) {
-            (Some(Checking::Message(_)), _) => "the files of the message before are being checked",
+            (Some(Checking::Message(_)), _) => "the last message is being checked",
             (Some(Checking::Retry { .. }), _) => "/retry is checking its files",
             (None, Some(rewinding)) => rewinding.under_way(),
             (None, None) => return false,
@@ -163,6 +163,7 @@ impl Chat {
         Some(SlashPanelView {
             rows,
             selected: menu.selected(),
+            keys: String::new(),
         })
     }
 }

@@ -102,6 +102,7 @@ fn text_step(typed_chars: usize, busy: bool, steps: usize) -> FormView {
         body: FormBody::Text(FormText {
             label: "Callback URL".to_owned(),
             placeholder: "http://localhost/cb?code=...".to_owned(),
+            instruction: String::new(),
             secret: false,
             typed_chars,
         }),
@@ -179,6 +180,71 @@ fn checkbox_rows_show_their_toggles_and_the_space_key() {
     );
 }
 
+/// A menu's rows as the server sends them: how a row is typed, and what it
+/// does.
+fn menu() -> FormView {
+    let row = |label: &str, meta: &str, description: &str| FormOptionView {
+        description: description.to_owned(),
+        ..option(label, meta)
+    };
+    FormView {
+        title: "/hooks".to_owned(),
+        body: FormBody::List(FormList {
+            options: vec![
+                row("enable", "<id>", "Turn a hook on"),
+                row("log", "[id] [--limit N]", "Show what the hooks did"),
+                row("templates", "", "List the bundled templates"),
+                row(
+                    "edit",
+                    "<id> [--matcher A|B] [--event EVENT]",
+                    "Change a hook",
+                ),
+            ],
+            ..FormList::default()
+        }),
+        footer_hint: "keys".to_owned(),
+        ..FormView::default()
+    }
+}
+
+#[test]
+fn a_row_says_how_it_is_typed_and_what_it_does_when_there_is_room_for_both() {
+    assert_eq!(
+        texts(&draw(&menu(), 90, 20)),
+        [
+            "/hooks  (1/4)",
+            "› ○ enable      <id>                      Turn a hook on",
+            "  ○ log         [id] [--limit N]          Show what the hooks did",
+            "  ○ templates                             List the bundled templates",
+            "  ○ edit        <id> [--matcher A|B] [--event EVENT]  Change a hook",
+            "keys"
+        ],
+        "one column for each; a longer usage pushes its own description only"
+    );
+    assert_eq!(
+        texts(&draw(&menu(), 50, 20))[1..5],
+        [
+            "› ○ enable      <id>",
+            "  ○ log         [id] [--limit N]",
+            "  ○ templates   List the bundled templates",
+            "  ○ edit        <id> [--matcher A|B] [--event E...",
+        ],
+        "no room for both: the usage, else the description"
+    );
+}
+
+#[test]
+fn the_active_tab_has_brackets_where_its_color_may_not_show() {
+    let rail = |caps| draw_with(&model_form(), 60, 20, caps).remove(1).text();
+    assert_eq!(rail(UNICODE), " Provider    Model    Effort");
+    let no_color = RenderCaps {
+        color: false,
+        ..UNICODE
+    };
+    assert_eq!(rail(no_color), " Provider   [Model]   Effort");
+    assert_eq!(rail(ASCII), " Provider   [Model]   Effort");
+}
+
 #[test]
 fn a_search_field_shows_its_placeholder_until_something_is_typed() {
     let mut view = numbered(2, 0);
@@ -187,11 +253,23 @@ fn a_search_field_shows_its_placeholder_until_something_is_typed() {
     };
     list.filter = Some(FormFilter {
         text: String::new(),
-        placeholder: "Search models".to_owned(),
+        placeholder: "Filter models…".to_owned(),
     });
     assert_eq!(
         annotate(&draw(&view, 40, 20)[2..3]),
-        "|[status:Filter: ][sep:Search models]\n"
+        "|[sep:Filter models…]\n",
+        "alone: it says what the row is for itself"
+    );
+    let FormBody::List(list) = &mut view.body else {
+        unreachable!()
+    };
+    list.filter = Some(FormFilter {
+        text: "son".to_owned(),
+        placeholder: "Filter models…".to_owned(),
+    });
+    assert_eq!(
+        annotate(&draw(&view, 40, 20)[2..3]),
+        "|[status:Filter: ][status:son]\n"
     );
     let FormBody::List(list) = &mut view.body else {
         unreachable!()
@@ -199,7 +277,7 @@ fn a_search_field_shows_its_placeholder_until_something_is_typed() {
     list.filter = Some(FormFilter::default());
     assert_eq!(
         annotate(&draw(&view, 40, 20)[2..3]),
-        "|[status:Filter: ][sep:type to filter]\n"
+        "|[sep:Type to filter]\n"
     );
 }
 
@@ -210,22 +288,32 @@ fn a_text_step_points_up_at_the_composer_and_says_only_how_much_was_typed() {
         concat!(
             "|[accent,b:Log in]\n",
             "|[status: Start ]  [accent,b,on border: Callback ]\n",
-            "|[status:↑ ][sep:type or paste in the prompt above · e.g. http://localho...]\n",
+            "|[status:↑ ][sep:type or paste above · e.g. http://localhost/cb?code=...]\n",
             "|[sep:←→ move · Tab step · Enter submit · Esc close]\n",
         )
     );
     assert_eq!(
         texts(&draw(&text_step(1, false, 1), 60, 20)),
-        [
-            "Log in",
-            "↑ 1 char entered · Enter to submit",
-            "Enter submit · Esc close"
-        ],
+        ["Log in", "↑ 1 char entered", "Enter submit · Esc close"],
         "one step: nothing to step between"
     );
     assert_eq!(
         texts(&draw(&text_step(412, false, 1), 60, 20))[1],
-        "↑ 412 chars entered · Enter to submit"
+        "↑ 412 chars entered"
+    );
+    // A question of this client's own says what is asked for.
+    let mut own = text_step(0, false, 1);
+    let FormBody::Text(text) = &mut own.body else {
+        unreachable!()
+    };
+    text.instruction = "type or paste the address above · Enter alone keeps it".to_owned();
+    assert_eq!(
+        texts(&draw(&own, 60, 20))[1],
+        "↑ type or paste the address above · Enter alone keeps it"
+    );
+    assert_eq!(
+        texts(&draw_with(&own, 60, 20, ASCII))[1],
+        "^ type or paste the address above - Enter alone keeps it"
     );
 }
 
@@ -236,20 +324,20 @@ fn a_submitted_step_is_frozen_and_says_it_is_working() {
         [
             "Log in",
             " Start    Callback ",
-            "↑ 12 chars entered · submitted, working…",
-            "Working… · Esc dismiss"
+            "↑ 12 chars entered · sent, working…",
+            "Esc hide (it still finishes)"
         ]
     );
     assert_eq!(
         texts(&draw(&text_step(0, true, 2), 60, 20))[2],
-        "↑ submitted, working…"
+        "↑ sent, working…"
     );
     let mut list = model_form();
     list.busy = true;
     list.footer_hint = "Server keys".to_owned();
     assert_eq!(
         texts(&draw(&list, 60, 20)).last().map(String::as_str),
-        Some("Working… · Esc dismiss"),
+        Some("Working… · Esc hide (it still finishes)"),
         "the busy footer wins over the server's"
     );
 }
@@ -271,7 +359,7 @@ fn an_action_step_says_what_enter_runs() {
     );
     assert_eq!(
         texts(&draw(&action("Revoke", true, 1), 60, 20))[1],
-        "▸ submitted, working…"
+        "▸ sent, working…"
     );
 }
 
@@ -315,7 +403,7 @@ fn a_filter_that_leaves_nothing_says_no_matches() {
         concat!(
             "|[accent,b:Pick  (0/0)]\n",
             "|[accent,b,on border: One ]  [status: Two]\n",
-            "|[status:Filter: ][sep:type to filter]\n",
+            "|[sep:Type to filter]\n",
             "|[sep:No matches]\n",
             "|[sep:↑↓ move · Enter set · Esc close]\n",
         )
@@ -335,7 +423,7 @@ fn with_less_room_the_panel_gives_way_in_its_order() {
         [
             "Pick  (8/15)",
             " One    Two",
-            "Filter: type to filter",
+            "Type to filter",
             "  ○ item 03",
             "  ○ item 04",
             "  ○ item 05",
@@ -350,7 +438,7 @@ fn with_less_room_the_panel_gives_way_in_its_order() {
         [
             "Pick  (8/15)",
             " One    Two",
-            "Filter: type to filter",
+            "Type to filter",
             "› ○ item 07",
             "↑ 7 more above · ↓ 7 more below",
             "↑↓ move · Enter set · Esc close",
@@ -361,7 +449,7 @@ fn with_less_room_the_panel_gives_way_in_its_order() {
         [
             "Pick  (8/15)",
             " One    Two",
-            "Filter: type to filter",
+            "Type to filter",
             "› ○ item 07",
             "↑ 7 more above · ↓ 7 more below",
         ],
@@ -371,7 +459,7 @@ fn with_less_room_the_panel_gives_way_in_its_order() {
         at(4),
         [
             "Pick  (8/15)",
-            "Filter: type to filter",
+            "Type to filter",
             "› ○ item 07",
             "↑ 7 more above · ↓ 7 more below",
         ],
@@ -379,7 +467,7 @@ fn with_less_room_the_panel_gives_way_in_its_order() {
     );
     assert_eq!(
         at(3),
-        ["Pick  (8/15)", "Filter: type to filter", "› ○ item 07"],
+        ["Pick  (8/15)", "Type to filter", "› ○ item 07"],
         "then the counts"
     );
     assert_eq!(at(2), ["Pick  (8/15)", "› ○ item 07"], "then the filter");
@@ -389,7 +477,7 @@ fn with_less_room_the_panel_gives_way_in_its_order() {
     let text = text_step(3, false, 2);
     assert_eq!(
         texts(&draw(&text, 60, 1)),
-        ["↑ 3 chars entered · Enter to submit"],
+        ["↑ 3 chars entered"],
         "a text step's instruction goes last"
     );
     let run = action("Revoke", false, 2);
@@ -408,7 +496,7 @@ fn ascii_terminals_get_ascii_marks_arrows_and_keys() {
     let rows = texts(&draw_with(&text_step(0, false, 2), 60, 20, ASCII));
     assert_eq!(
         rows[2],
-        "^ type or paste in the prompt above - e.g. http://localho..."
+        "^ type or paste above - e.g. http://localhost/cb?code=..."
     );
     assert_eq!(
         rows[3],
@@ -417,7 +505,7 @@ fn ascii_terminals_get_ascii_marks_arrows_and_keys() {
     let rows = texts(&draw_with(&action("", true, 2), 60, 20, ASCII));
     assert_eq!(
         rows[2..],
-        ["> submitted, working...", "Working... - Esc dismiss"]
+        ["> sent, working...", "Esc hide (it still finishes)"]
     );
 }
 
@@ -477,7 +565,7 @@ fn server_text_in_the_form_is_cleaned_before_it_is_drawn() {
             "Title  (1/1)",
             " Tab    B C",
             "Filter: find",
-            "› ◉ label       meta",
+            "› ◉ label       meta  desc",
             "keys"
         ]
     );
@@ -581,11 +669,13 @@ fn any_view() -> impl Strategy<Value = FormView> {
                 cursor,
             })
         });
-    let text = (any_text(), any_text(), any::<bool>(), 0usize..5000).prop_map(
-        |(label, placeholder, secret, typed_chars)| {
+    let words = (any_text(), any_text(), any_text());
+    let text = (words, any::<bool>(), prop_oneof![Just(0), 0usize..5000]).prop_map(
+        |((label, placeholder, instruction), secret, typed_chars)| {
             FormBody::Text(FormText {
                 label,
                 placeholder,
+                instruction,
                 secret,
                 typed_chars,
             })

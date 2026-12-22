@@ -22,9 +22,11 @@ const TABLE_RULE: &str = "| --- | --- | --- |";
 const SUBCOMMAND_HEADER: &str = "| Subcommand | Usage | Description |";
 const LISTING_TITLE: &str = "## Nymeria Slash Commands";
 const CATEGORY_TITLE: &str = "## Nymeria Slash Commands: ";
+/// Where the keys are, which no listing of commands says.
+const KEYS_LINE: &str = "The word `help` without a slash lists the keys.";
 
-/// The server's `/help` listing with the client's own commands added: a
-/// category's listing gets that category's only.
+/// The server's `/help` listing with the client's own commands added (a
+/// category's listing gets that category's only), and where the keys are.
 pub fn merge(markdown: &str) -> String {
     let mut lines: Vec<String> = markdown.lines().map(str::to_owned).collect();
     let mut listed: Vec<&OwnedCommand> = listed_own().collect();
@@ -53,6 +55,14 @@ pub fn merge(markdown: &str) -> String {
         lines.push(TABLE_RULE.to_owned());
         lines.extend(listed.iter().map(|owned| table_row(owned)));
     }
+    // At its top: under its title, where it has one.
+    let top = usize::from(lines.first().is_some_and(|line| line.starts_with("## ")));
+    let keys = if top == 0 {
+        [KEYS_LINE, ""]
+    } else {
+        ["", KEYS_LINE]
+    };
+    lines.splice(top..top, keys.map(str::to_owned));
     lines.join("\n")
 }
 
@@ -248,7 +258,7 @@ pub fn card(command: Owned) -> String {
         }
     }
     lines.push(String::new());
-    lines.push("This terminal client runs it itself.".to_owned());
+    lines.push("nym runs this one itself.".to_owned());
     lines.join("\n")
 }
 
@@ -444,7 +454,11 @@ mod tests {
     fn the_index_gets_the_clients_roots_in_their_category_lines() {
         let merged = merge(INDEX);
         let lines: Vec<&str> = merged.lines().collect();
-        assert_eq!(lines[0], "## Nymeria Slash Commands");
+        assert_eq!(
+            lines[..4],
+            ["## Nymeria Slash Commands", "", KEYS_LINE, ""],
+            "where the keys are, at the top"
+        );
         let thread = lines
             .iter()
             .find(|line| line.starts_with("**Thread:**"))
@@ -501,7 +515,7 @@ mod tests {
         assert!(at("### Personal") < at("### System"));
         assert!(at("### System") < at("### Thread"));
         assert!(at("### System") < at("| `/cls` |") && at("| `/cls` |") < at("### Thread"));
-        assert!(lines[at("| `/cls` |")].ends_with("| Clear the screen |"));
+        assert!(lines[at("| `/cls` |")].ends_with("| Clear the screen and the scrollback |"));
         assert!(
             lines[at("| `/undo` |")].ends_with("| Remove the last exchange |"),
             "{merged}"
@@ -547,7 +561,10 @@ mod tests {
     #[test]
     fn a_listing_of_an_unknown_shape_is_kept_and_gets_a_table_at_the_end() {
         let merged = merge("Something else entirely.");
-        assert!(merged.starts_with("Something else entirely.\n"));
+        assert!(
+            merged.starts_with(&format!("{KEYS_LINE}\n\nSomething else entirely.\n")),
+            "{merged}"
+        );
         assert!(merged.contains("### This terminal"));
         assert!(merged.contains("| `/cls` |"));
     }
@@ -603,7 +620,10 @@ mod tests {
 
         let one = from_catalog(&kept(), "ALL thread");
         assert!(
-            one.starts_with("## Nymeria Slash Commands: Thread\n\n| Command |"),
+            one.starts_with(
+                "## Nymeria Slash Commands: Thread\n\nThe word `help` without a slash \
+                             lists the keys.\n\n| Command |"
+            ),
             "{one}"
         );
         assert!(
@@ -620,7 +640,10 @@ mod tests {
         // lists it, so it can be asked for.
         let system = from_catalog(&kept(), "all system");
         assert!(
-            system.starts_with("## Nymeria Slash Commands: System\n\n| Command |"),
+            system.starts_with(
+                "## Nymeria Slash Commands: System\n\nThe word `help` without a \
+                                slash lists the keys.\n\n| Command |"
+            ),
             "{system}"
         );
         assert!(
@@ -667,12 +690,12 @@ mod tests {
         assert!(theme.starts_with("## /theme\n\nCustomize this terminal's colors"));
         assert!(theme.contains("Usage: `/theme show`"));
         assert!(theme.contains("| set | `/theme set <slot> <#RRGGBB>` | Set one color |"));
-        assert!(theme.ends_with("runs it itself."), "{theme}");
+        assert!(theme.ends_with("runs this one itself."), "{theme}");
         let exit = card(Owned::Exit);
         assert!(exit.contains("Also: `/quit`, `/q`"), "{exit}");
         let retry = card(Owned::Retry);
         assert!(retry.contains("Usage: `/retry [new prompt]`"), "{retry}");
-        assert!(retry.ends_with("runs it itself."), "{retry}");
+        assert!(retry.ends_with("runs this one itself."), "{retry}");
         let switch = card(Owned::AccountSwitch);
         assert!(switch.contains("Also: `/account su`"), "{switch}");
     }

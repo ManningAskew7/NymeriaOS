@@ -85,10 +85,12 @@ async fn an_export_writes_the_thread_and_never_over_a_file_unasked() {
     )
     .await
     .expect("exported");
-    assert!(said.starts_with("Exported 2 messages to "), "{said}");
+    // The path has a row of its own, so that nothing breaks it.
+    let (first, path) = said.split_once('\n').expect("two rows");
+    assert_eq!(path, dest.display().to_string());
     assert!(
-        said.contains(&dest.display().to_string()) && said.contains("(json, "),
-        "{said}"
+        first.starts_with("Exported 2 messages (JSON, ") && first.ends_with(" bytes) to"),
+        "{first}"
     );
     let written: Value = serde_json::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
     assert_eq!(written["title"], "Trip");
@@ -185,7 +187,7 @@ async fn an_import_reads_the_named_file_and_claims_a_thread_under_its_title() {
         (thread_id.as_str(), name.as_str()),
         ("0000abcd", "trip.json")
     );
-    assert_eq!((imported.messages, imported.from_user), (2, 1));
+    assert_eq!(imported.messages, 2);
     let requests = backend.requests();
     assert_eq!(requests.len(), 1, "one request");
     assert_eq!(requests[0].path, "/threads/0000abcd/claim");
@@ -205,7 +207,10 @@ async fn an_import_reads_the_named_file_and_claims_a_thread_under_its_title() {
     )
     .await
     .unwrap_err();
-    assert_eq!(refused, format!("File not found: {}", missing.display()));
+    assert_eq!(
+        refused,
+        format!("There is no file at {}.", missing.display())
+    );
     // `~` is the home directory.
     let found = import(
         client(&backend),
@@ -251,9 +256,13 @@ async fn a_download_is_saved_under_a_safe_name_in_the_place_asked() {
         std::fs::read(scratch.0.join("profile")).unwrap(),
         b"%PDF-1.7 tiny"
     );
-    assert!(
-        said.starts_with("Downloaded artifact: profile (13 bytes, application/pdf) to "),
-        "{said}"
+    let saved = scratch.0.join("profile");
+    assert_eq!(
+        said,
+        format!(
+            "Downloaded profile (13 bytes, application/pdf) to\n{}",
+            saved.display()
+        )
     );
     let request = backend.requests().pop().unwrap();
     assert_eq!(
@@ -298,7 +307,7 @@ async fn a_refused_or_oversized_download_leaves_nothing_behind() {
     .await
     .unwrap_err();
     assert!(
-        refused.starts_with("Could not download artifact /workspace/out/report.pdf: "),
+        refused.starts_with("Could not download /workspace/out/report.pdf: "),
         "{refused}"
     );
     assert!(refused.contains("404"), "{refused}");
@@ -319,7 +328,7 @@ async fn a_refused_or_oversized_download_leaves_nothing_behind() {
     )
     .await
     .unwrap_err();
-    assert!(refused.contains("larger than 50 MiB"), "{refused}");
+    assert!(refused.contains("larger than 50 MB"), "{refused}");
     assert_eq!(
         scratch.names(),
         Vec::<String>::new(),

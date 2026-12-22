@@ -58,7 +58,7 @@ use self::history_file::HistoryFile;
 use self::link_io::Here;
 use self::loader::Update;
 pub use self::model::ExportRequest;
-use self::model::{Chat, Checked, Effect, FeedItem, Heard, LinkOutcome, Opened};
+use self::model::{Chat, Checked, Effect, FeedItem, Heard, LinkOutcome, NOT_CONNECTED, Opened};
 use self::screen::Screen;
 use self::script_io::{Scripts, Timing};
 use self::stream_io::Streams;
@@ -69,6 +69,7 @@ use crate::catalog_cache::{self, CatalogCache};
 use crate::config::{self, Ambient, Sourced};
 use crate::connect::Backend;
 use crate::export::Imported;
+use crate::files::io_reason;
 use crate::login::{self, Place, Secret};
 use crate::look::{Appearance, AppearanceEdit, Look};
 use crate::pump::{Paint, Pump, resize_policy};
@@ -109,14 +110,14 @@ pub fn run(args: &Args, settings: Settings) -> ExitCode {
     };
     let mut signals = match Guarded::install(clean_up) {
         Ok(signals) => signals,
-        Err(error) => return ExitCode::from(app::fail(&format!("could not start: {error}"))),
+        Err(error) => return ExitCode::from(app::cannot_start(&error)),
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => runtime,
-        Err(error) => return ExitCode::from(app::fail(&format!("could not start: {error}"))),
+        Err(error) => return ExitCode::from(app::cannot_start(&error)),
     };
     let outcome = runtime.block_on(session(args, settings, &mut signals));
     // Tasks still at work end with the runtime, before anything is printed
@@ -223,7 +224,10 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
         let _ = written_sender.send(ok);
     })
     .map_err(|error| {
-        format!("the interactive session needs a terminal ({error}); use -m to send one message")
+        let why = io_reason(&error);
+        format!(
+            "The interactive session needs a terminal ({why}). `nym -m TEXT` sends one message."
+        )
     })?;
     // After the terminal's own hook, so a panic removes a handoff's file
     // before that hook ends the process.
@@ -394,7 +398,7 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                 Program::Editor(command) => editor::run(&path, &command),
                 Program::Pager(chosen) => pager::run(&chosen, &path, &asked),
             });
-            let lost = || Ran::failed("the program could not be run".to_owned());
+            let lost = || Ran::failed("The program could not be run.".to_owned());
             let ran = loop {
                 tokio::select! {
                     done = &mut work => break done.unwrap_or_else(|_| lost()),
@@ -471,7 +475,8 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                 terminal.reclaim();
             }
             if let Err(error) = terminal.resume() {
-                break Err(format!("could not take the terminal back: {error}"));
+                let why = io_reason(&error);
+                break Err(format!("nym could not take the terminal back: {why}."));
             }
             screen.engine.resume_after_handoff();
             inputs = Some(InputStream::new());
@@ -508,7 +513,7 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                 number = signals.next() => break Ok(Ending::Signal(number)),
                 ok = written.recv() => {
                     if ok != Some(true) {
-                        break Err("the terminal went away".to_owned());
+                        break Err("The terminal went away.".to_owned());
                     }
                     pump.written();
                 },
@@ -988,10 +993,10 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                     match client.clone() {
                         Some(client) => {
                             tokio::spawn(async move {
-                                let answer = client
-                                    .rewind_to(&thread_id, &message_id)
-                                    .await
-                                    .map_err(|error| model::rewind_failed(&error));
+                                let answer =
+                                    client.rewind_to(&thread_id, &message_id).await.map_err(
+                                        |error| model::rewind_failed(client.base_url(), &error),
+                                    );
                                 let _ = reports.send(Report::Rewound(answer));
                             });
                         }
@@ -1055,9 +1060,6 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
         lines: chat.farewell(),
     })
 }
-
-/// What a command that needs the backend says when there is none.
-const NOT_CONNECTED: &str = "Not connected to the backend.";
 
 /// Tells the model the window's size and the composer's width.
 fn measure(chat: &mut Chat, screen: &Screen) {

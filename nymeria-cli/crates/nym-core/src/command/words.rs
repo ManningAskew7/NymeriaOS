@@ -12,8 +12,7 @@
 /// The words of `args`.
 ///
 /// # Errors
-/// An unclosed quote or a backslash at the end, with Python's message
-/// (`No closing quotation`, `No escaped character`).
+/// An unclosed quote or a backslash at the end, as a sentence.
 ///
 /// ```
 /// use nym_core::command::split_words;
@@ -21,7 +20,7 @@
 ///     split_words(r#"set under "text:hi there" tps"#).unwrap(),
 ///     ["set", "under", "text:hi there", "tps"]
 /// );
-/// assert_eq!(split_words("a 'b").unwrap_err(), "No closing quotation");
+/// assert_eq!(split_words("a 'b").unwrap_err(), "A quote is not closed.");
 /// ```
 pub fn split_words(args: &str) -> Result<Vec<String>, String> {
     let mut words = Vec::new();
@@ -84,8 +83,8 @@ pub fn split_words(args: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-const UNCLOSED: &str = "No closing quotation";
-const NO_ESCAPED: &str = "No escaped character";
+const UNCLOSED: &str = "A quote is not closed.";
+const NO_ESCAPED: &str = "The line ends in a backslash with nothing after it.";
 
 #[cfg(test)]
 mod tests {
@@ -134,9 +133,18 @@ mod tests {
 
     #[test]
     fn unclosed_quotes_and_a_trailing_backslash_are_errors() {
-        assert_eq!(split_words("a 'b").unwrap_err(), "No closing quotation");
-        assert_eq!(split_words(r#"a "b"#).unwrap_err(), "No closing quotation");
-        assert_eq!(split_words(r#"a "b\"#).unwrap_err(), "No escaped character");
-        assert_eq!(split_words(r"a b\").unwrap_err(), "No escaped character");
+        assert_eq!(split_words("a 'b").unwrap_err(), "A quote is not closed.");
+        assert_eq!(
+            split_words(r#"a "b"#).unwrap_err(),
+            "A quote is not closed."
+        );
+        assert_eq!(
+            split_words(r#"a "b\"#).unwrap_err(),
+            "The line ends in a backslash with nothing after it."
+        );
+        assert_eq!(
+            split_words(r"a b\").unwrap_err(),
+            "The line ends in a backslash with nothing after it."
+        );
     }
 }

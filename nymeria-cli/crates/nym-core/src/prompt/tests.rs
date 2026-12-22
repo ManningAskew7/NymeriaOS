@@ -218,7 +218,7 @@ fn p2_a_swap_lists_a_row_per_hold_with_the_default_marked() {
         ]
     );
     assert_eq!(opens_on(&prompt), "3600");
-    assert_eq!(prompt.arrival(), "Model swap consent: model-a is failing");
+    assert_eq!(prompt.arrival(), "Swap models? model-a is failing");
 }
 
 #[test]
@@ -266,7 +266,7 @@ fn p2_until_reverted_only_when_allowed_and_the_decline_by_kind() {
     );
     assert_eq!(
         prompt.arrival(),
-        "Model swap consent: model-a refused this turn (safety classifier, often a false positive)"
+        "Swap models? model-a refused this turn (a safety filter, often a false positive)"
     );
     // Missing: allowed, as Python defaults it.
     let mut payload = json!({"type": "fallback_prompt", "record_id": "s-2"});
@@ -365,12 +365,11 @@ fn p7_a_prompt_on_another_thread_is_a_notice_naming_it() {
     let prompt = hook_event(&json!({"thread_id": "t-9\n"}));
     assert_eq!(
         prompt.elsewhere(),
-        "Approval needed: bash (thread t-9). Switch to it to answer, or use /hooks approvals."
+        "/hooks approvals: bash waits on thread t-9."
     );
     assert_eq!(
         swap_event(&json!({"thread_id": "t-9"})).elsewhere(),
-        "Model swap consent: model-a is failing (thread t-9). Switch to it to answer, or use \
-         /fallback approvals."
+        "/fallback approvals: a model swap waits on thread t-9."
     );
 }
 
@@ -385,16 +384,16 @@ fn p5_every_hook_outcome_is_one_line() {
         )
         .line()
     };
-    assert_eq!(line("approved", "default"), "Approved bash (default)");
-    assert_eq!(line("approved", ""), "Approved bash");
-    assert_eq!(line("denied", "phone"), "Denied bash (phone)");
-    assert_eq!(line("declined", ""), "Denied bash");
+    assert_eq!(line("approved", "default"), "Approved bash (default).");
+    assert_eq!(line("approved", ""), "Approved bash.");
+    assert_eq!(line("denied", "phone"), "Denied bash (phone).");
+    assert_eq!(line("declined", ""), "Denied bash.");
     assert_eq!(line("timeout", "x"), "Approval timed out; bash was denied.");
     assert_eq!(line("aborted", ""), "Turn cancelled; bash was denied.");
     assert_eq!(line("stale", ""), "Approval for bash is no longer pending.");
     assert_eq!(line("weird", ""), "Approval for bash is no longer pending.");
     let nameless = resolved(&json!({"type": "hook_approval_resolved", "outcome": "approved"}));
-    assert_eq!(nameless.line(), "Approved tool call");
+    assert_eq!(nameless.line(), "Approved tool call.");
     assert_eq!(nameless.record_id, "");
     assert_eq!(nameless.outcome, Outcome::Approved);
 }
@@ -437,7 +436,7 @@ fn p5_every_swap_outcome_is_one_line() {
     );
     assert_eq!(
         line(json!({"outcome": "timeout"})),
-        "No answer in time; auto-swapped to the fallback."
+        "No answer in time; swapped to the fallback model."
     );
     assert_eq!(
         line(json!({"outcome": "aborted"})),
@@ -464,7 +463,7 @@ fn only_resolved_events_are_outcomes() {
         &json!({"type": "hook_approval_resolved", "tool_name": "rm\n-rf\u{1b}[2J",
         "outcome": "approved", "resolved_by": "a\tb"}),
     );
-    assert_eq!(cleaned.line(), "Approved rm -rf (a b)");
+    assert_eq!(cleaned.line(), "Approved rm -rf (a b).");
 }
 
 // The resolve call's own answer (P1, P2, P8).
@@ -475,12 +474,12 @@ fn p8_the_resolve_calls_answer_is_one_line_for_each_way_it_ends() {
     let yes = Answer::Hook { approved: true };
     assert_eq!(
         hook.sent(yes, &Sent::Taken),
-        "Approved bash",
+        "Approved bash.",
         "as the event, without who"
     );
     assert_eq!(
         hook.sent(Answer::Hook { approved: false }, &Sent::Taken),
-        "Denied bash"
+        "Denied bash."
     );
     assert_eq!(
         hook.sent(yes, &Sent::Stale),
@@ -594,14 +593,11 @@ fn prompts_told_on_other_threads_together_are_counted_in_one_line() {
     let two = hook_event(&json!({"record_id": "r-2", "thread_id": "t-3", "tool_name": ""}));
     assert_eq!(
         told_elsewhere(&[one.clone(), two.clone()]),
-        "2 prompts wait on other threads (web_fetch on thread t-2, a tool call on thread t-3). \
-         Switch to one to answer, or use /hooks approvals."
+        "/hooks approvals: 2 prompts wait on other threads."
     );
     let swap = swap_event(&json!({"thread_id": "t-4\n"}));
     assert_eq!(
         told_elsewhere(&[swap, one, two]),
-        "3 prompts wait on other threads (a model swap on thread t-4, web_fetch on thread t-2, a \
-         tool call on thread t-3). Switch to one to answer, or use /fallback approvals or /hooks \
-         approvals."
+        "/fallback approvals or /hooks approvals: 3 prompts wait on other threads."
     );
 }

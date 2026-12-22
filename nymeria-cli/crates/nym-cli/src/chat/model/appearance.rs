@@ -1,10 +1,10 @@
 //! The look commands, `/theme`, `/toolicon` and `/statusbar`, as the Python
 //! client runs them (`commands/theme.py`, `toolicon.py`, `statusbar.py`):
-//! the same subcommands, arguments, checks and messages. A change is
-//! checked here and saved by the loop ([`Effect::Customize`]): `cli.json`
-//! is read again, only the changed section is rewritten, and the change
-//! applies once it is saved ([`Chat::customized`]). A refused write changes
-//! nothing.
+//! the same subcommands, arguments and checks, in this client's own words
+//! (D197). A change is checked here and saved by the loop
+//! ([`Effect::Customize`]): `cli.json` is read again, only the changed
+//! section is rewritten, and the change applies once it is saved
+//! ([`Chat::customized`]). A refused write changes nothing.
 //!
 //! One difference (D98): `show` lists what the session uses, which is what
 //! the file held at launch plus the changes made here. A `script:` segment
@@ -30,7 +30,7 @@ const STATUSBAR_USAGE: &str = "Usage: /statusbar show | /statusbar set <top|unde
                                <segment...> | /statusbar reset [top|under|turn]";
 const STATUSBAR_SET_USAGE: &str = "Usage: /statusbar set <top|under|turn> <segment...> \
                                    (e.g. /statusbar set under context tps \"text:hi\"; \
-                                   /statusbar set turn off hides the summary line)";
+                                   /statusbar set turn off hides that line)";
 
 /// A subcommand's checked change, or the error that answers it.
 type Checked = Result<(AppearanceEdit, String), String>;
@@ -115,8 +115,8 @@ impl Chat {
             Some(("reset", [bar])) => Bar::parse(bar).map(|bar| {
                 let done = match bar {
                     Bar::Top => "Reset the top bar to the default segments.",
-                    Bar::Turn => "Reset the turn summary line to the default segments.",
-                    Bar::Under => "Hid the under-prompt bar.",
+                    Bar::Turn => "Reset the turn line to the default segments.",
+                    Bar::Under => "Hid the under bar.",
                 };
                 (AppearanceEdit::ResetBar(bar), done.to_owned())
             }),
@@ -174,7 +174,7 @@ impl Chat {
     }
 
     fn show_theme(&mut self, text: &str) -> Vec<Effect> {
-        let mut rows = vec!["CLI Theme".to_owned()];
+        let mut rows = vec!["Theme".to_owned()];
         for (slot, default) in THEME_SLOTS {
             let (color, marker) = match self.colors.get(slot) {
                 Some(color) => (color.as_str(), "custom"),

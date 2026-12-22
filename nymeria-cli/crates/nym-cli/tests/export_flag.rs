@@ -135,9 +135,16 @@ fn an_export_writes_the_thread_under_the_default_name_and_says_where() {
         name.starts_with("nymeria-export-1a2b3c4d-") && name.ends_with(".json"),
         "{name}"
     );
-    assert_eq!(run.stdout.lines().count(), 1, "{}", run.stdout);
+    // The path is a line of its own, whole: it can be taken as it is.
+    let said: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(said.len(), 2, "{}", run.stdout);
+    let size = std::fs::metadata(path).expect("metadata").len();
+    assert_eq!(
+        said[0],
+        format!("Exported 2 messages (JSON, {size} bytes) to")
+    );
     assert!(
-        run.stdout.starts_with("Exported 2 messages to ") && run.stdout.contains(name),
+        said[1].starts_with('/') && said[1].ends_with(name),
         "{} for {path}",
         run.stdout
     );
@@ -181,7 +188,7 @@ fn the_file_named_gives_the_format_and_a_format_named_wins() {
     assert!(text.starts_with("# Trip notes"), "{text}");
     assert!(text.contains("Lisbon."), "{text}");
     assert!(
-        run.stdout.contains("trip.md") && run.stdout.contains("(md, "),
+        run.stdout.ends_with("/trip.md\n") && run.stdout.contains(" (Markdown, "),
         "{}",
         run.stdout
     );
@@ -245,14 +252,18 @@ fn a_failure_is_one_line_and_status_1_and_leaves_no_file() {
     fails(
         &url,
         &["--export", "nonesuch"],
-        "No thread matching 'nonesuch'.",
+        "No thread matching \"nonesuch\". `nym list` shows them.",
     );
     fails(
         &url,
         &["--export", "1a2b", "-o", "/dev/null/x.md"],
         "/dev/null/x.md",
     );
-    fails("http://127.0.0.1:1", &["--export", "1a2b"], "Cannot reach");
+    fails(
+        "http://127.0.0.1:1",
+        &["--export", "1a2b"],
+        "Nothing answers at http://127.0.0.1:1 ",
+    );
     // An ambiguous name lists the titles it fits, whatever is in them.
     let titled = json!({"threads": [
         {"thread_id": "1a2b3c4d5e6f", "title": "Trip \u{1b}]0;owned\u{7}\u{1b}[2J one"},
@@ -262,7 +273,8 @@ fn a_failure_is_one_line_and_status_1_and_leaves_no_file() {
     fails(
         &url,
         &["--export", "trip"],
-        "2 threads match 'trip': 1a2b3c4d5e6f Trip one, 9f8e7d6c5b4a Trip Error: two\n",
+        "2 threads match \"trip\": 1a2b3c4d5e6f Trip one, 9f8e7d6c5b4a Trip Error: two. Use more \
+         of the title or the id.\n",
     );
     backend.respond(
         "GET",
@@ -271,7 +283,11 @@ fn a_failure_is_one_line_and_status_1_and_leaves_no_file() {
     );
     fails(&url, &["--export", "1a2b"], "database is locked");
     backend.respond("GET", "/threads", Reply::json(500, r#"{"detail": "boom"}"#));
-    fails(&url, &["--export", "1a2b"], "Cannot export thread '1a2b'");
+    fails(
+        &url,
+        &["--export", "1a2b"],
+        "Could not list the threads: HTTP 500: boom.",
+    );
 }
 
 #[test]
@@ -311,8 +327,8 @@ fn a_dash_writes_the_export_to_standard_output_and_the_answer_beside_it() {
     assert_eq!(export["message_count"], 2);
     assert!(run.stdout.ends_with("}\n"), "{:?}", run.stdout);
     assert!(
-        run.stderr
-            .starts_with("Exported 2 messages to standard output (json, "),
+        run.stderr.starts_with("Exported 2 messages (JSON, ")
+            && run.stderr.ends_with(" bytes) to standard output.\n"),
         "{}",
         run.stderr
     );
@@ -359,7 +375,7 @@ fn an_export_to_a_terminal_is_cleaned() {
     support::assert_restored(&session);
     let emu = session.emu();
     assert_eq!(emu.count("beforeafter"), 1, "{:#?}", emu.all_text());
-    assert_eq!(emu.count("Exported 1 messages to standard output"), 1);
+    assert_eq!(emu.count("Exported 1 message (Markdown, "), 1);
 }
 
 #[test]
@@ -406,7 +422,7 @@ fn what_the_connection_warns_of_is_said_on_standard_error() {
         "{}",
         run.stderr
     );
-    assert!(run.stdout.starts_with("Exported 2 messages to "));
+    assert!(run.stdout.starts_with("Exported 2 messages (JSON, "));
 }
 
 /// The answer could not be said, and the file is there all the same.
@@ -514,7 +530,7 @@ fn a_pipe_or_a_device_is_never_written_over() {
             run.stderr.starts_with("Error: ")
                 && run
                     .stderr
-                    .ends_with(" is there and is not a file, so it is not written over.\n"),
+                    .ends_with(" exists and is not a regular file, so it was left alone.\n"),
             "{}",
             run.stderr
         );

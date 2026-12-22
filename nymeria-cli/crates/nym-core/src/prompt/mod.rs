@@ -192,24 +192,36 @@ impl Prompt {
                 }
             }
             Self::Swap(swap) if swap.refusal => format!(
-                "Model swap consent: {} refused this turn (safety classifier, often a false \
-                 positive)",
+                "Swap models? {} refused this turn (a safety filter, often a false positive)",
                 swap.from()
             ),
-            Self::Swap(swap) => format!("Model swap consent: {} is failing", swap.from()),
+            Self::Swap(swap) => format!("Swap models? {} is failing", swap.from()),
         }
     }
 
     /// The notice for a prompt waiting on another thread: no form opens
-    /// for it here.
+    /// for it here. The command that answers it comes first, where the bar
+    /// never cuts it.
     #[must_use]
     pub fn elsewhere(&self) -> String {
         format!(
-            "{} (thread {}). Switch to it to answer, or use {}.",
-            self.arrival(),
-            one_line(self.thread_id()),
-            self.command()
+            "{}: {} waits on thread {}.",
+            self.command(),
+            match self {
+                Self::Hook(hook) => or(&hook.tool_name, "a tool call"),
+                Self::Swap(_) => "a model swap",
+            },
+            one_line(self.thread_id())
         )
+    }
+
+    /// What it asks, for a line that says it is next.
+    #[must_use]
+    pub fn asks(&self) -> String {
+        match self {
+            Self::Hook(hook) => format!("approve {}", or(&hook.tool_name, "a tool call")),
+            Self::Swap(_) => "swap models".to_owned(),
+        }
     }
 
     /// The command that lists it and answers it.
@@ -218,15 +230,6 @@ impl Prompt {
             Self::Hook(_) => "/hooks approvals",
             Self::Swap(_) => "/fallback approvals",
         }
-    }
-
-    /// What it waits on, and where, for a line that counts several.
-    fn waits_on(&self) -> String {
-        let what = match self {
-            Self::Hook(hook) => or(&hook.tool_name, "a tool call").to_owned(),
-            Self::Swap(_) => "a model swap".to_owned(),
-        };
-        format!("{what} on thread {}", one_line(self.thread_id()))
     }
 
     /// The form that asks it. A row's id goes to [`Prompt::answer`]; the
@@ -360,13 +363,13 @@ impl Prompt {
 
 /// The notice for the prompts waiting on other threads that one notice
 /// tells: one names itself ([`Prompt::elsewhere`]); several are counted in
-/// one line, so a burst never hides one under the next.
+/// one line, so a burst never hides one under the next. The commands list
+/// them.
 #[must_use]
 pub fn told_elsewhere(prompts: &[Prompt]) -> String {
     if let [prompt] = prompts {
         return prompt.elsewhere();
     }
-    let waits: Vec<String> = prompts.iter().map(Prompt::waits_on).collect();
     let mut commands: Vec<&str> = Vec::new();
     for command in prompts.iter().map(Prompt::command) {
         if !commands.contains(&command) {
@@ -374,10 +377,9 @@ pub fn told_elsewhere(prompts: &[Prompt]) -> String {
         }
     }
     format!(
-        "{} prompts wait on other threads ({}). Switch to one to answer, or use {}.",
-        prompts.len(),
-        waits.join(", "),
-        commands.join(" or ")
+        "{}: {} prompts wait on other threads.",
+        commands.join(" or "),
+        prompts.len()
     )
 }
 
@@ -539,8 +541,8 @@ impl Resolved {
                     format!(" ({by})")
                 };
                 match self.outcome {
-                    Outcome::Approved => format!("Approved {tool}{by}"),
-                    Outcome::Denied | Outcome::Declined => format!("Denied {tool}{by}"),
+                    Outcome::Approved => format!("Approved {tool}{by}."),
+                    Outcome::Denied | Outcome::Declined => format!("Denied {tool}{by}."),
                     Outcome::Timeout => format!("Approval timed out; {tool} was denied."),
                     Outcome::Aborted => format!("Turn cancelled; {tool} was denied."),
                     Outcome::Stale | Outcome::Other(_) => {
@@ -577,7 +579,7 @@ impl Resolved {
                          error."
                     ),
                     Outcome::Timeout => {
-                        "No answer in time; auto-swapped to the fallback.".to_owned()
+                        "No answer in time; swapped to the fallback model.".to_owned()
                     }
                     Outcome::Aborted => {
                         "Turn cancelled; the model-swap prompt was dropped.".to_owned()

@@ -12,6 +12,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
+use nym_core::text::size;
+use nym_protocol::without_os_code;
+
 /// The most a saved or read file may hold (Python's cap on a download).
 pub const FILE_LIMIT: u64 = 50 * 1024 * 1024;
 /// A name longer than this, in bytes, is cut (most file systems take 255).
@@ -130,6 +133,12 @@ pub fn shown(path: &Path) -> String {
         .to_string()
 }
 
+/// The system's reason for a failed file or process step, without the
+/// error number the standard library adds: `Permission denied`.
+pub fn io_reason(error: &io::Error) -> String {
+    without_os_code(&error.to_string()).to_owned()
+}
+
 /// Why a file was not saved.
 #[derive(Debug)]
 pub enum SaveError {
@@ -153,11 +162,13 @@ impl std::fmt::Display for SaveError {
             ),
             Self::NotAFile(path) => write!(
                 f,
-                "{} is there and is not a file, so it is not written over",
+                "{} exists and is not a regular file, so it was left alone",
                 shown(path)
             ),
-            Self::TooLarge(limit) => write!(f, "the file is larger than {}", bound(*limit)),
-            Self::Io(path, error) => write!(f, "could not write {}: {error}", shown(path)),
+            Self::TooLarge(limit) => write!(f, "the file is larger than {}", size(*limit)),
+            Self::Io(path, error) => {
+                write!(f, "could not write {}: {}", shown(path), io_reason(error))
+            }
         }
     }
 }
@@ -301,36 +312,26 @@ pub fn save(dest: &Path, text: &str, force: bool) -> Result<PathBuf, SaveError> 
     pending.place(force)
 }
 
-/// A limit as the answers say it: whole MiB, else bytes.
-fn bound(limit: u64) -> String {
-    const MIB: u64 = 1024 * 1024;
-    if limit >= MIB && limit.is_multiple_of(MIB) {
-        format!("{} MiB", limit / MIB)
-    } else {
-        format!("{limit} bytes")
-    }
-}
-
 /// Reads the file at `path` (the one named, links followed as the user
-/// typed them) as text, at most `limit` bytes. `Err` is the answer, in the
-/// Python client's words where it has them.
+/// typed them) as text, at most `limit` bytes. `Err` is the answer.
 pub fn read_text(path: &Path, limit: u64) -> Result<String, String> {
     let shown = path.display();
     if !path.is_file() {
-        return Err(format!("File not found: {shown}"));
+        return Err(format!("There is no file at {shown}."));
     }
-    let file = File::open(path).map_err(|error| format!("Failed to read file: {error}"))?;
+    let failed = |error: io::Error| format!("Could not read {shown}: {}.", io_reason(&error));
+    let file = File::open(path).map_err(failed)?;
     let mut bytes = Vec::new();
     file.take(limit + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("Failed to read file: {error}"))?;
+        .map_err(failed)?;
     if bytes.len() as u64 > limit {
         return Err(format!(
-            "{shown} is larger than {}, more than this client reads.",
-            bound(limit)
+            "{shown} is larger than {}, the most nym reads.",
+            size(limit)
         ));
     }
-    String::from_utf8(bytes).map_err(|_| format!("Failed to read file: {shown} is not UTF-8 text."))
+    String::from_utf8(bytes).map_err(|_| format!("Could not read {shown}: it is not UTF-8 text."))
 }
 
 #[cfg(test)]

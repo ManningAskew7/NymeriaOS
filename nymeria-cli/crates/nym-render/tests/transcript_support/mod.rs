@@ -116,10 +116,12 @@ pub fn texts(rows: &[Row]) -> Vec<String> {
 pub const UNICODE: RenderCaps = RenderCaps {
     unicode: true,
     hyperlinks: false,
+    color: true,
 };
 pub const ASCII: RenderCaps = RenderCaps {
     unicode: false,
     hyperlinks: false,
+    color: true,
 };
 
 pub fn render_ctx(width: usize, theme: &Theme, caps: RenderCaps) -> RenderCtx<'_> {

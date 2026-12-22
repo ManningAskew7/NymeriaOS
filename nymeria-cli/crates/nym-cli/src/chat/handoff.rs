@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Mutex, Once, PoisonError};
 
+use crate::files::io_reason;
+
 /// How a program the terminal was handed to ended.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Ran {
@@ -35,17 +37,26 @@ impl Ran {
         }
     }
 
-    /// It ended with `status`; `failure` says a status that is not success.
-    pub fn ended(status: ExitStatus, failure: impl FnOnce(ExitStatus) -> String) -> Self {
+    /// It ended with `status`; `failure` says a status that is not success,
+    /// from the words for it ([`ending`]).
+    pub fn ended(status: ExitStatus, failure: impl FnOnce(String) -> String) -> Self {
         Self {
             result: if status.success() {
                 Ok(())
             } else {
-                Err(failure(status))
+                Err(failure(ending(status)))
             },
             abandoned: status.code().is_none_or(|code| code > 128),
         }
     }
+}
+
+/// How a program ended, as a sentence goes on after its name.
+pub fn ending(status: ExitStatus) -> String {
+    status.code().map_or_else(
+        || "was ended by a signal".to_owned(),
+        |code| format!("ended with exit status {code}"),
+    )
 }
 
 /// The directories of the files alive now. A panic ends the process
@@ -117,7 +128,8 @@ impl TempFile {
             options.open(&file.path)?.write_all(text.as_bytes())?;
             Ok::<_, std::io::Error>(file)
         })();
-        prepared.map_err(|error| format!("could not prepare a file ({error})"))
+        prepared
+            .map_err(|error| format!("Could not prepare a temporary file: {}.", io_reason(&error)))
     }
 
     pub fn path(&self) -> &Path {

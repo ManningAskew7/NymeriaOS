@@ -41,7 +41,7 @@ fn a_typed_token_connects_and_is_kept_only_in_the_saved_login() {
     let mut session = support::start("login-typed", "", &[("NYMERIA_API_URL", &url)], 100, 30);
     session.wait_for_text("Not signed in", WAIT);
     session.send(format!("/login {url}\r").as_bytes());
-    session.wait_for_text("API token", WAIT);
+    session.wait_for_text("type or paste the token above", WAIT);
     session.send(TYPED.as_bytes());
     // Masked while typed: bullets, then the last four, as Python masks.
     let masked = format!(
@@ -92,7 +92,7 @@ fn a_typed_token_connects_and_is_kept_only_in_the_saved_login() {
     assert!(!saved.contains(TYPED), "{saved}");
     assert!(saved.contains("\"local_auto_login\": false"), "{saved}");
     session.send(b"hello\r");
-    session.wait_for_text("Not connected: /login or /reconnect first.", WAIT);
+    session.wait_for_text("Not connected. Run /login or /reconnect.", WAIT);
     let all = session.emu().all_text().join("\n");
     assert!(!all.contains(TYPED), "{all}");
     // The kept line goes, then the session.
@@ -125,7 +125,7 @@ fn a_first_login_takes_over_from_the_launchs_connection_attempt() {
     session.wait_for_text("Connecting to", WAIT);
     let url = other.base_url();
     session.send(format!("/login {url}\r").as_bytes());
-    session.wait_for_text("API token", WAIT);
+    session.wait_for_text("type or paste the token above", WAIT);
     session.send(format!("{TYPED}\r").as_bytes());
     session.wait_for_text(&format!("Connected to {url} as default."), WAIT);
     session.wait_for_text(IDLE_BAR, WAIT);
@@ -195,7 +195,7 @@ fn a_thread_prints_past_a_code_block_however_the_session_first_connected() {
         match way {
             "login" => {
                 session.send(format!("/login {url}\r").as_bytes());
-                session.wait_for_text("API token", WAIT);
+                session.wait_for_text("type or paste the token above", WAIT);
                 session.send(format!("{TYPED}\r").as_bytes());
             }
             "reconnect" => {
@@ -238,7 +238,7 @@ fn an_export_is_written_where_asked_and_never_over_a_file() {
     session.wait_for_text(READY, WAIT);
     session.wait_for_text(IDLE_BAR, WAIT);
     session.send(b"/export md --output ~/notes/trip.md\r");
-    session.wait_for_text("(md, ", WAIT);
+    session.wait_for_text("(Markdown, ", WAIT);
     let written = std::fs::read_to_string(home.join("notes").join("trip.md")).expect("written");
     assert!(written.starts_with("# Fixture notes\n"), "{written}");
     session.send(b"/export md --output ~/notes/trip.md\r");

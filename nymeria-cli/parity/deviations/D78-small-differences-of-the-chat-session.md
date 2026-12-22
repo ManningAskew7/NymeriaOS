@@ -10,7 +10,7 @@
 
 ## Rust client
 
-- `/verbose` and `/verbose status` report the state in this client's words ("Verbose is on: reasoning is shown in full."); `on` and `off` set it.
+- `/verbose` and `/verbose status` report the state in this client's words (`Verbose is on: thinking is shown in full.`), as an answer under the typed line; `on` and `off` set it and answer the same.
 - A key that follows an Escape within its 50 ms wait is that key with Alt (Escape then Enter is a new line), since that is what a terminal sending Alt as an Escape prefix means.
 - A feed error about no thread is one transcript line, said once.
 

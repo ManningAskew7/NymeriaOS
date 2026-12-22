@@ -27,9 +27,9 @@ pub const TURN_LOST_MESSAGE: &str = "Lost connection while this reply was stream
 
 /// What the error says when the stream was lost before the server named
 /// the turn it started for the message (deviation D67).
-pub const TURN_UNCONFIRMED_MESSAGE: &str = "The connection dropped before the backend named the turn it started for this \
-                                            message, so the reply cannot be followed here. The backend took the \
-                                            message: check the thread's history for the reply before sending it again.";
+pub const TURN_UNCONFIRMED_MESSAGE: &str = "The backend took the message, but the connection dropped before it named the \
+                                            turn, so the reply cannot be shown here. Look for it in the thread before \
+                                            sending the message again.";
 
 /// Status checks in a row, without the turn's events flowing, before a lost
 /// turn is given up.
@@ -356,7 +356,7 @@ impl Rejoin {
             last_seq: 0,
             attempts: 0,
             api_url: api_url.to_owned(),
-            cause: "following a turn this client did not start".to_owned(),
+            cause: "following a turn nym did not start".to_owned(),
             attached: Some(Attached::default()),
         };
         let step = Step::Attach {

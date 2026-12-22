@@ -8,7 +8,7 @@ use super::steering::{injected, receipt, steer, took_the_thread};
 use super::watching::watching;
 use super::*;
 
-const NOT_PUT_BACK: &str = "The refused message was not put back; Up finds it.";
+const NOT_PUT_BACK: &str = "Your draft stayed; Up finds the refused message.";
 
 fn rewound(prompt: &str) -> TurnUpdate {
     wire(json!({
@@ -203,7 +203,7 @@ fn messages_refused_together_come_back_in_order_each_in_its_own_paragraph() {
     let effects = refuse(&mut chat, "one\n\ntwo", at(20));
     assert_eq!(
         notice_text(&chat, at(21)),
-        "The refused messages were not put back; Up finds them."
+        "Your draft stayed; Up finds the refused messages."
     );
     assert_eq!(
         remembered(&effects),
@@ -349,7 +349,7 @@ fn a_refused_message_that_may_hold_a_secret_goes_below_the_draft_and_in_no_histo
     assert_eq!(chat.composer.text(), format!("meanwhile\n---\n{line}"));
     assert_eq!(
         notice_text(&chat, at(21)),
-        "The refused message is back, below your draft."
+        "The refused message is back in the composer."
     );
     chat.key(Key::ctrl('u'), at(30));
     assert!(!up(&mut chat, 9, at(31)).contains("sk-live"), "not for Up");
@@ -505,7 +505,7 @@ fn only_the_newest_notices_are_said_after_a_long_absence_and_the_editors_failure
     assert_eq!(
         said,
         [
-            "Editor: it crashed",
+            "it crashed",
             "notice 15",
             "notice 16",
             "notice 17",

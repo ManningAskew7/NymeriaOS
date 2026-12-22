@@ -89,7 +89,7 @@ The composer, where you type, is a small editor with the usual shell keys.
 | --- | --- |
 | Esc | Stops the running turn. Closes a list or form that is open. |
 | Ctrl+C | Stops the running turn; with no turn, clears the draft (Ctrl+Z brings it back). It never leaves `nym`. |
-| Ctrl+G | Cancels a form or a search. |
+| Ctrl+G | Closes a form or a search. |
 
 Esc acts after about 50 ms, so the first byte of an arrow key that arrived in
 pieces over a slow link is not taken for an Esc. Esc and then another key at
@@ -127,7 +127,8 @@ takes it).
 
 A line that starts with `/` is a command. Typing `/` opens the list of those
 that match: Up and Down move, Tab writes the selected one in, Esc closes the
-list. The word beside each command says what Enter does on it:
+list. Its last row names these keys and what Enter does on the selected
+command, and the word beside each command says the same:
 
 | Tag | What Enter does |
 | --- | --- |
@@ -180,7 +181,7 @@ changes this thread, and `/think <level> global` the default.
 fields to fill in, sometimes on tabs. It appears under the composer. Up and
 Down choose, Space ticks an item in a list that takes several, Tab or Left
 and Right at the ends of the text move between tabs, Enter answers, Esc
-cancels. A secret field is masked.
+closes it and sends nothing. A secret field is masked.
 
 **Prompts.** A tool call held for your approval, or a question about swapping
 to a fallback model, opens as a small form with the tool's full arguments
@@ -188,7 +189,8 @@ printed above it: arrows choose, Enter decides, Esc leaves it for later
 (`/hooks approvals` lists what waits). Enter is ignored for the first moment
 after the form opens and after anything else is typed into it, so a line you
 were typing cannot answer it. Only your own account's prompts are shown; one
-for another thread shows as a notice naming that thread.
+for another thread shows as a notice that names the thread and the command
+to answer it with.
 
 ### The commands of nym itself
 
@@ -227,8 +229,8 @@ You can keep typing while a reply streams.
 
 - A plain message you send during a turn goes to the backend at once: the
   running turn reads it at its next step, or it runs as a turn of its own if
-  the turn has already finished. It shows in a small queued panel above the
-  composer until the turn has read it.
+  the turn has already finished. It shows in a small panel under the composer
+  until the turn has read it.
 - A message with an attached file, one that starts with `@`, and a command
   that is a turn of its own (`/compact` and the like) wait in `nym` and run
   when nothing is ahead of them. So does anything typed behind them. Other
@@ -287,7 +289,8 @@ itself is stuck.
 
 A bar above the composer shows, most important first: what `nym` is doing
 (`Ready`, or the phase and time of the running turn), a notice (for a few
-seconds; an error of the running turn is one too), how full the context is,
+seconds, and in the transcript too when it is too long for the bar; an error
+of the running turn is one too), how full the context is,
 queued messages, the thread, the model, the reasoning level, token counts,
 speed, the connection and the working directory. What does not fit is dropped
 from the end. After each turn a summary line shows its time and speed.

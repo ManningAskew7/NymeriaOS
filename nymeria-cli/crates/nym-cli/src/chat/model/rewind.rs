@@ -39,14 +39,16 @@ use nym_core::command::Owned;
 use nym_core::form::Form;
 use nym_core::state::{CommandLevel, Entry, NoticeKind, OnServer, UserMessage};
 use nym_core::steering::Message;
-use nym_core::text;
-use nym_protocol::Error;
+use nym_core::text::{self, sentence};
+use nym_protocol::{Delivery, Error};
 use serde_json::{Value, json};
 
 use super::attach::{Check, Checked, Checking};
 use super::link::running;
 use super::panels::Local;
-use super::{Chat, Effect};
+use super::{Chat, Effect, NO_THREAD};
+use crate::login::request_failed;
+use crate::turn_io::delivery;
 
 /// What a rewind on its way is for.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,11 +91,10 @@ impl Chat {
             return effects;
         }
         if self.thread.is_none() {
-            let output = "No active thread is selected.".to_owned();
-            return self.answer(text, output, CommandLevel::Error);
+            return self.answer(text, NO_THREAD.to_owned(), CommandLevel::Error);
         }
         let Some(user) = self.last_message().cloned() else {
-            let output = "No user message found to retry.".to_owned();
+            let output = "There is no message to send again.".to_owned();
             return self.answer(text, output, CommandLevel::Error);
         };
         if let Some(why) = self.kept_back() {
@@ -113,7 +114,7 @@ impl Chat {
                 return self.answer(text, output, CommandLevel::Error);
             };
             if user.text.trim().is_empty() && files.is_empty() {
-                let output = "Cannot retry with an empty message.".to_owned();
+                let output = "The last message is empty, so it cannot be sent again.".to_owned();
                 return self.answer(text, output, CommandLevel::Error);
             }
             let message = if files.is_empty() {
@@ -169,7 +170,7 @@ impl Chat {
             Err(reason) => {
                 self.local = None;
                 // The problem first: cut to fit, it keeps the file's name.
-                self.warn(&format!("{reason} (/retry removed nothing)"), now);
+                self.warn(&format!("{} Nothing was removed.", sentence(&reason)), now);
                 return Vec::new();
             }
             Ok(checked) if retry.replaced && !checked.files.is_empty() => {
@@ -212,11 +213,10 @@ impl Chat {
             return effects;
         }
         if self.thread.is_none() {
-            let output = "No active thread is selected.".to_owned();
-            return self.answer(text, output, CommandLevel::Error);
+            return self.answer(text, NO_THREAD.to_owned(), CommandLevel::Error);
         }
         if self.last_message().is_none() {
-            let output = "No exchange to undo.".to_owned();
+            let output = "There is nothing to undo.".to_owned();
             return self.answer(text, output, CommandLevel::Error);
         }
         if let Some(why) = self.kept_back() {
@@ -277,9 +277,9 @@ impl Chat {
             self.hand_back(&joined);
             self.say(
                 if one {
-                    "The refused message is back, below your draft."
+                    "The refused message is back in the composer."
                 } else {
-                    "The refused messages are back, below your draft."
+                    "The refused messages are back in the composer."
                 },
                 now,
             );
@@ -287,9 +287,9 @@ impl Chat {
         }
         self.say(
             if one {
-                "The refused message was not put back; Up finds it."
+                "Your draft stayed; Up finds the refused message."
             } else {
-                "The refused messages were not put back; Up finds them."
+                "Your draft stayed; Up finds the refused messages."
             },
             now,
         );
@@ -325,17 +325,17 @@ impl Chat {
         let thread = self.thread.as_ref().map_or("", |thread| thread.id.as_str());
         match (user.on_server, elsewhere) {
             (OnServer::No, _) => Some(
-                "The last message was not sent: it went back to the composer when it failed. \
-                 Nothing was removed."
+                "Nothing was removed: the last message was never sent. It went back to the \
+                 composer when it failed."
                     .to_owned(),
             ),
             _ if background => Some(
-                "A background task ran after the last message, so nothing was removed.".to_owned(),
+                "Nothing was removed: a background task ran after the last message.".to_owned(),
             ),
             (OnServer::Unsure | OnServer::Sending, _) => Some(format!(
-                "The last message may not be in the thread: no turn of its own ran it here. \
-                 Nothing was removed. Reopen the thread to see what it holds: /thread switch \
-                 {}",
+                "Nothing was removed: the last message may not be in the thread, since no turn of \
+                 its own ran it here. /thread switch {} opens the thread again and shows what it \
+                 holds.",
                 text::sanitize(thread)
             )),
             (OnServer::Yes, Some(dispatch)) => {
@@ -344,7 +344,7 @@ impl Chat {
                     .find(|name| !name.is_empty())
                     .map_or("another thread", String::as_str);
                 Some(format!(
-                    "The last message ran on thread {name}, not on this one. Nothing was removed."
+                    "Nothing was removed: the last message ran on thread {name}, not on this one."
                 ))
             }
             (OnServer::Yes, None) => None,
@@ -390,8 +390,7 @@ impl Chat {
         self.local = None;
         let target = match answer {
             Err(reason) => Err(format!(
-                "Could not read the thread to find the message to take back ({reason}). Nothing \
-                 was removed."
+                "Nothing was removed: the thread could not be read ({reason})."
             )),
             Ok(history) => self
                 .last_message()
@@ -399,8 +398,8 @@ impl Chat {
                 .filter(|id| agreed.as_ref().is_none_or(|agreed| agreed == id))
                 .ok_or_else(|| {
                     format!(
-                        "The thread changed since that message (something ran after it), so \
-                         nothing was removed. Reopen the thread to see it: /thread switch {}",
+                        "Nothing was removed: something ran in the thread after that message. \
+                         /thread switch {} opens the thread again and shows it.",
                         text::sanitize(&thread_id)
                     )
                 }),
@@ -455,7 +454,7 @@ impl Chat {
                 };
                 self.show_answer(
                     &echo,
-                    format!("Nothing was removed: the server had nothing to take back.{sent}"),
+                    format!("Nothing was removed: the backend had nothing to take back.{sent}"),
                     CommandLevel::Warning,
                 );
             }
@@ -463,17 +462,14 @@ impl Chat {
                 if let Some(range) = self.session.remove_last_exchange() {
                     effects.push(Effect::Removed(range));
                 }
-                let count = if removed == 1 {
-                    "1 message".to_owned()
-                } else {
-                    format!("{removed} messages")
-                };
+                let count = usize::try_from(removed).unwrap_or(usize::MAX);
+                let count = text::counted(count, "message", "messages");
                 match retry {
                     None => self.show_answer(
                         &echo,
                         format!(
                             "Removed the last exchange from the thread ({count}). Its rows stay \
-                             on screen; /redraw draws the transcript without it."
+                             on screen; /redraw prints the transcript without it."
                         ),
                         CommandLevel::Success,
                     ),
@@ -506,7 +502,7 @@ impl Chat {
         } else if self.steering.count() > 0 {
             "messages are waiting to be sent".to_owned()
         } else if self.leaving.is_some() {
-            "a message is still on its way to the server".to_owned()
+            "a message is being sent".to_owned()
         } else if self.steering.stop_out().is_some() {
             "a stop is on its way".to_owned()
         } else if let Some(out) = &self.command_out {
@@ -528,7 +524,7 @@ impl Rewinding {
         match (&self.reading, &self.retry) {
             (Some(_), Some(_)) => "/retry is reading the thread",
             (Some(_), None) => "/undo is reading the thread",
-            (None, _) => "the thread is being rewound",
+            (None, _) => "the last exchange is being removed",
         }
     }
 }
@@ -541,21 +537,29 @@ fn command_of(retry: Option<&Retry>) -> Owned {
     }
 }
 
-/// The server's sentence for a refused rewind: its `detail` (409 while a
-/// turn holds the thread, 404 when the message is gone), else the Python
-/// client's `Rewind failed (HTTP N).`.
-pub fn rewind_failed(error: &Error) -> String {
-    match error {
-        Error::Rejected(rejection)
-            if (400..500).contains(&rejection.status)
-                && rejection.code.is_none()
-                && !rejection.message.trim().is_empty() =>
-        {
-            nym_core::text::sanitize(rejection.message.trim()).into_owned()
+/// Why the last exchange was not removed: what became of the thread first
+/// (a refusal changed nothing; a request without an answer may have), then
+/// the backend's own sentence for a refusal (409 while a turn holds the
+/// thread, 404 when the message is gone) or why there was no answer.
+pub fn rewind_failed(api_url: &str, error: &Error) -> String {
+    let why = match error {
+        Error::Rejected(rejection) if rejection.status != 401 => {
+            let said = rejection.message.trim();
+            let sentence = (400..500).contains(&rejection.status) && rejection.code.is_none();
+            if sentence && !said.is_empty() {
+                text::sanitize(said).into_owned()
+            } else {
+                format!("HTTP {}", rejection.status)
+            }
         }
-        Error::Rejected(rejection) => format!("Rewind failed (HTTP {}).", rejection.status),
-        other => other.to_string(),
-    }
+        _ => request_failed(api_url, error),
+    };
+    let lead = if delivery(error) == Delivery::NotSent {
+        "Nothing was removed"
+    } else {
+        "Could not confirm the removal"
+    };
+    sentence(&format!("{lead}: {why}"))
 }
 
 /// The start of a message for `/undo`'s question: one line, at most

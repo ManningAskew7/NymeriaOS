@@ -12,8 +12,8 @@
 
 The interactive session is not started. One line on standard error names why and what works, and the launch ends with exit 2, a usage error:
 
-- `Error: TERM is dumb, so the interactive session cannot be drawn here; nym -m TEXT sends one message and nym list lists the threads.`
-- `Error: TERM is not set, so the interactive session cannot be drawn here; try TERM=xterm-256color nym, or nym -m TEXT to send one message.` An unset variable says nothing against the terminal, so this one names the way in.
+- ``Error: TERM is dumb, so the interactive session cannot be drawn here. `nym -m TEXT` sends one message and `nym list` lists the threads.``
+- ``Error: TERM is not set, so the interactive session cannot be drawn here. Try `TERM=xterm-256color nym`, or `nym -m TEXT` to send one message.`` An unset variable says nothing against the terminal, so this one names the way in.
 
 Nothing is written to the terminal before it: no mode is switched and no request is made. On Windows an empty `TERM` is normal and is not refused. `nym -m` and `nym list` run as usual. The standard streams are looked at first: without a terminal there the launch says that, and exits 1 (MD02).
 

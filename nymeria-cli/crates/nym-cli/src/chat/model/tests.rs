@@ -675,7 +675,7 @@ fn a_message_left_queued_behind_another_turn_says_where_its_reply_will_be() {
         Activity::Working {
             phase: ActivityPhase::Waiting,
             elapsed: at(1010),
-            detail: "thread lock: scheduler".to_owned(),
+            detail: "for scheduler".to_owned(),
         }
     );
     chat.turn(ended(Delivery::Answered), at(30));
@@ -833,16 +833,25 @@ fn the_clients_own_commands() {
 
     let mut chat = ready();
     assert!(!chat.options.verbose);
-    // Bare, it says how things stand and changes nothing.
+    // Bare, it says how things stand and changes nothing. The answer is in
+    // the transcript, under the command, as its tag `shows` says.
+    let said = |chat: &Chat| match chat.session.transcript.last() {
+        Some(Entry::Command(exchange)) => (exchange.line.clone(), exchange.output.clone()),
+        other => panic!("no answer: {other:?}"),
+    };
+    let answered = |line: &str, output: &str| (line.to_owned(), output.to_owned());
+    const ON: &str = "Verbose is on: thinking is shown in full.";
+    const OFF: &str = "Verbose is off: thinking is shown as a preview line.";
     submit(&mut chat, "/verbose", at(1));
     assert!(!chat.options.verbose);
-    assert!(notice_text(&chat, at(1)).starts_with("Verbose is off"));
+    assert_eq!(said(&chat), answered("/verbose", OFF));
+    assert_eq!(notice_text(&chat, at(1)), "", "said once");
     submit(&mut chat, "/verbose on", at(2));
     assert!(chat.options.verbose);
-    assert!(notice_text(&chat, at(2)).starts_with("Verbose on"));
+    assert_eq!(said(&chat), answered("/verbose on", ON));
     submit(&mut chat, "/verbose status", at(3));
     assert!(chat.options.verbose);
-    assert!(notice_text(&chat, at(3)).starts_with("Verbose is on"));
+    assert_eq!(said(&chat), answered("/verbose status", ON));
     submit(&mut chat, "/verbose off", at(4));
     assert!(!chat.options.verbose);
     submit(&mut chat, "/verbose on", at(5));
@@ -854,7 +863,16 @@ fn the_clients_own_commands() {
     // The bare word is the keys; `/help` is the server's (its own tests).
     let mut chat = ready();
     submit(&mut chat, "help", at(2));
-    assert!(notices(&chat).iter().any(|text| text.contains("Ctrl+D")));
+    let (line, keys) = said(&chat);
+    assert_eq!(line, "help");
+    for row in [
+        "| Enter | Sends the message |",
+        "| @path | Attaches a file, after your text; Tab completes the path |",
+        "| Down | At the end of the draft, takes queued messages back |",
+        "| Ctrl+D | Leaves, on an empty draft |",
+    ] {
+        assert!(keys.contains(row), "{row} in {keys}");
+    }
     assert_eq!(acts(submit(&mut chat, "/q", at(4))), vec![Effect::Quit]);
 }
 
@@ -911,7 +929,7 @@ fn an_error_on_the_feed_about_no_thread_is_said_once() {
     let mut chat = ready();
     let error = json!({"type": "error", "content": "Feed overloaded\nmore detail"});
     assert_eq!(feed(&mut chat, feed_event(error.clone())), Some(vec![]));
-    assert_eq!(notices(&chat), ["Backend event feed: Feed overloaded"]);
+    assert_eq!(notices(&chat), ["Live updates: Feed overloaded"]);
     // The same line again changes nothing.
     assert_eq!(feed(&mut chat, feed_event(error)), None);
     assert_eq!(notices(&chat).len(), 1);
@@ -996,9 +1014,15 @@ fn the_editor_key_asks_for_the_editor_and_its_text_becomes_the_draft() {
     chat.edited(Ok("a longer draft\nwith two lines\n".to_owned()), at(4));
     assert_eq!(chat.composer.text(), "a longer draft\nwith two lines");
     // A failed editor leaves the draft and says why.
-    chat.edited(Err("`vi` ended with exit status: 1".to_owned()), at(5));
+    chat.edited(
+        Err("Draft unchanged: `vi` ended with exit status 1.".to_owned()),
+        at(5),
+    );
     assert_eq!(chat.composer.text(), "a longer draft\nwith two lines");
-    assert!(notice_text(&chat, at(6)).starts_with("Editor: "));
+    assert_eq!(
+        notice_text(&chat, at(6)),
+        "Draft unchanged: `vi` ended with exit status 1."
+    );
 }
 
 #[test]
@@ -1156,7 +1180,7 @@ fn with_no_thread_open_feed_events_about_no_thread_are_not_this_sessions() {
 #[test]
 fn an_approval_answered_elsewhere_says_how_it_ended() {
     for (outcome, line) in [
-        ("denied", "Denied bash_execute (desktop)"),
+        ("denied", "Denied bash_execute (desktop)."),
         ("timeout", "Approval timed out; bash_execute was denied."),
         ("aborted", "Turn cancelled; bash_execute was denied."),
     ] {
@@ -1268,7 +1292,7 @@ fn the_launch_says_where_it_stands() {
     assert_eq!(
         chat.take_notes(),
         [said(
-            "Nothing answers at http://backend.test. Waiting for it."
+            "Nothing answers at http://backend.test. Trying again; you can type meanwhile."
         )],
         "said once"
     );
@@ -1286,7 +1310,7 @@ fn the_launch_says_where_it_stands() {
     assert_eq!(chat.steering.count(), 0);
     assert_eq!(
         notice_text(&chat, at(3)),
-        "Not connected, so this cannot be sent. The reason is above."
+        "Not connected. Run /login or /reconnect."
     );
 }
 
@@ -1332,7 +1356,7 @@ fn a_turn_waiting_for_a_lock_nobody_is_named_for_says_only_that_it_waits() {
         Activity::Working {
             phase: ActivityPhase::Waiting,
             elapsed: at(1000),
-            detail: "thread lock".to_owned(),
+            detail: "for another turn".to_owned(),
         }
     );
 }
@@ -1434,11 +1458,12 @@ fn a_session_at_rest_has_nothing_to_wake_for() {
     assert_eq!(chat.deadline(at(0)), None);
     assert!(!chat.animates());
     // A notice counts down, then nothing again.
-    submit(&mut chat, "/verbose", at(100));
+    submit(&mut chat, "/verbose loud", at(100));
     assert_eq!(chat.deadline(at(100)), Some(at(100) + NOTICE_TTL));
     assert_eq!(chat.deadline(at(100) + NOTICE_TTL), None);
     assert_eq!(chat.tick(at(100) + NOTICE_TTL), vec![]);
     assert_eq!(chat.notice(at(100) + NOTICE_TTL), None);
+    chat.composer.load("");
 
     // A running turn animates; with animation off it ticks once a second.
     submit(&mut chat, "work", at(10_000));
@@ -1496,8 +1521,10 @@ mod commands;
 mod crossings;
 mod forms;
 mod lane;
+mod notices;
 mod offline;
 mod own;
+mod panel;
 mod pastes;
 mod prompts;
 mod refused;

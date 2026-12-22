@@ -20,6 +20,7 @@ use std::time::Duration;
 use nym_core::text::sanitize;
 
 use crate::config::{Ambient, Flags};
+use crate::files::io_reason;
 
 /// Names the `nymeria` command to run when it is not the one on `PATH`.
 pub const COMMAND_VAR: &str = "NYMERIA_CLI_HELPER";
@@ -107,7 +108,10 @@ impl LocalSignIn {
                 let _ = sender.send(command.output());
             });
         if let Err(error) = spawned {
-            return SignIn::Cannot(format!("could not start the local sign-in ({error})"));
+            return SignIn::Cannot(format!(
+                "could not start the local sign-in ({})",
+                io_reason(&error)
+            ));
         }
         match tokio::time::timeout(WAIT, receiver).await {
             Err(_) => SignIn::Cannot(format!(
@@ -117,13 +121,14 @@ impl LocalSignIn {
             Ok(Err(_)) => SignIn::Cannot("the local sign-in stopped unexpectedly".to_owned()),
             Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::NotFound => {
                 SignIn::Cannot(format!(
-                    "the `{}` command was not found, so this client cannot sign itself in",
+                    "the `{}` command was not found, so nym cannot sign itself in",
                     sanitize(&self.command.to_string_lossy())
                 ))
             }
             Ok(Ok(Err(error))) => SignIn::Cannot(format!(
-                "could not run `{}` ({error})",
-                sanitize(&self.command.to_string_lossy())
+                "could not run `{}` ({})",
+                sanitize(&self.command.to_string_lossy()),
+                io_reason(&error)
             )),
             Ok(Ok(Ok(output))) => classify(output.status.code(), &output.stdout, &output.stderr),
         }
@@ -145,11 +150,10 @@ fn classify(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> SignIn {
             reason.unwrap_or_else(|| "no Nymeria backend is answering yet".to_owned()),
         ),
         Some(EXIT_CANNOT_SIGN_IN) => SignIn::Cannot(
-            reason.unwrap_or_else(|| "this install could not issue a token".to_owned()),
+            reason.unwrap_or_else(|| "this install could not create a token".to_owned()),
         ),
         Some(EXIT_USAGE) => SignIn::Cannot(
-            "the installed `nymeria` is too old to sign this client in (it has no cli-token \
-             command)"
+            "the installed `nymeria` is too old to sign nym in (it has no cli-token command)"
                 .to_owned(),
         ),
         other => SignIn::Cannot(format!(
@@ -272,7 +276,7 @@ mod tests {
         );
         assert_eq!(
             kind(&classify(Some(4), b"", b"")),
-            ("cannot", "this install could not issue a token")
+            ("cannot", "this install could not create a token")
         );
         let (what, reason) = (
             kind(&classify(Some(2), b"", b"usage: nymeria ...\n")).0,

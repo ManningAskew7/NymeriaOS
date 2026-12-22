@@ -154,18 +154,18 @@ fn a_login_on_this_machine_tries_the_saved_token_first() {
     assert!(chat.context().secret);
     let note = &last(&chat).notes[0];
     assert!(
-        note.starts_with("The saved token was rejected by http://127.0.0.1:8010 (Token expired)"),
+        note.starts_with("http://127.0.0.1:8010 refused the saved token (Token expired)"),
         "{note}"
     );
     // Escape cancels, with Python's note about the saved token.
     escape(&mut chat, at(3));
     let cancelled = last(&chat);
     assert_eq!(cancelled.line, "/login http://127.0.0.1:8010");
-    assert_eq!(cancelled.level, CommandLevel::Error);
+    assert_eq!(cancelled.level, CommandLevel::Info, "not an error");
     assert!(
         cancelled
             .output
-            .starts_with("Login cancelled. The saved token no longer works"),
+            .starts_with("Login cancelled. The saved token is refused by"),
         "{}",
         cancelled.output
     );
@@ -190,10 +190,7 @@ fn a_bare_login_asks_for_the_address_and_an_empty_one_is_the_sessions() {
     // An empty token cancels.
     let effects = key(&mut chat, KeyCode::Enter, at(3));
     assert!(links(&effects).is_empty());
-    assert_eq!(
-        last(&chat).output,
-        "Login cancelled: API token is required."
-    );
+    assert_eq!(last(&chat).output, "Login cancelled.");
 }
 
 #[test]
@@ -206,21 +203,21 @@ fn an_address_or_option_login_cannot_use_is_refused_and_not_kept() {
             "Cannot use that address: ",
         ),
         ("/login http://host?token=x", "Cannot use that address: "),
-        ("/login --token nym_x", "Unknown login option: --token"),
-        ("/login --token=nym_x", "Unknown login option: --token"),
+        ("/login --token nym_x", "There is no option --token."),
+        ("/login --token=nym_x", "There is no option --token."),
         (
             "/login http://host --api-key=nym_x",
-            "Unknown login option: --api-key",
+            "There is no option --api-key.",
         ),
         (
             "/login http://a http://b",
-            "Usage: /login [api-url] [--user-id <id>]",
+            "Usage: /login [address] [--user-id <id>]",
         ),
         (
             "/login http://a --user-id",
-            "Usage: /login [api-url] [--user-id <id>]",
+            "Usage: /login [address] [--user-id <id>]",
         ),
-        ("/login 'unclosed", "Could not parse command: "),
+        ("/login 'unclosed", "A quote is not closed."),
     ] {
         let mut chat = signed_in();
         let effects = run(&mut chat, line, at(1));
@@ -255,7 +252,7 @@ fn a_connection_change_waits_for_what_is_running_and_keeps_the_line() {
         );
         assert_eq!(chat.composer.text(), line);
         assert!(
-            notice_text(&chat, at(3)).ends_with("has to wait: a reply is streaming."),
+            notice_text(&chat, at(3)).ends_with("has to wait: a turn is running."),
             "{line}"
         );
     }
@@ -387,7 +384,7 @@ fn another_backend_or_identity_starts_a_new_thread_and_hands_back_what_waited() 
     assert_eq!(answer.line, "/account switch robin");
     assert_eq!(
         returned.notes,
-        ["1 waiting line returned to the composer: it was meant for the connection before."]
+        ["A queued message is back in the composer: it was meant for the connection before."]
     );
     assert!(chat.thread.is_none());
     assert_eq!(chat.user_id, "robin");
@@ -501,7 +498,7 @@ fn a_logout_disconnects_after_the_write_and_nothing_can_be_sent_until_a_login() 
         assert_eq!(chat.composer.text(), line, "kept, not promised a send");
         assert_eq!(
             notice_text(&chat, at(4)),
-            "Not connected: /login or /reconnect first."
+            "Not connected. Run /login or /reconnect."
         );
         chat.composer.load("");
     }
@@ -548,7 +545,7 @@ fn an_account_switch_needs_a_user_and_a_connection() {
     assert!(links(&effects).is_empty());
     assert_eq!(
         chat.notes().last().map(Note::text),
-        Some("Not connected: /login connects first.")
+        Some("Not connected. Run /login or /reconnect.")
     );
 }
 
@@ -560,12 +557,15 @@ fn an_export_needs_a_thread_and_runs_one_at_a_time() {
     let mut chat = chat();
     chat.connected(connection(None), at(0));
     run(&mut chat, "/export", at(1));
-    assert_eq!(last(&chat).output, "No active thread is selected.");
+    assert_eq!(
+        last(&chat).output,
+        "This thread has no messages yet. Send one first."
+    );
     let mut chat = signed_in();
     run(&mut chat, "/export pdf", at(1));
     assert_eq!(
         last(&chat).output,
-        "Unknown format 'pdf'. Supported: json, md, jsonl"
+        "There is no format \"pdf\". Use json, md or jsonl."
     );
     // Standard output is the session's own screen.
     let effects = acts(run(&mut chat, "/export md -o -", at(1)));
@@ -574,7 +574,7 @@ fn an_export_needs_a_thread_and_runs_one_at_a_time() {
     assert!(
         last(&chat)
             .output
-            .ends_with("Name a file, or run nym --export thread-1 -o - in a shell."),
+            .ends_with("Name a file, or run `nym --export thread-1 -o -` in a shell."),
         "{}",
         last(&chat).output
     );
@@ -618,7 +618,6 @@ fn an_import_claims_a_thread_and_switches_to_it() {
     let imported = Imported {
         title: "Trip".to_owned(),
         messages: 4,
-        from_user: 2,
     };
     let effects = chat.imported(Ok((
         "0000abcd".to_owned(),
@@ -641,8 +640,8 @@ fn an_import_claims_a_thread_and_switches_to_it() {
     );
     assert_eq!(
         last(&chat).output,
-        "Imported into new thread 0000abcd \"Trip\" (4 messages, 2 user). Note: message \
-         history was not replayed; send a message to start the conversation."
+        "Started thread 0000abcd, \"Trip\". Its title came from trip.json. The 4 messages in it \
+         were not copied."
     );
 }
 
@@ -659,13 +658,16 @@ fn an_artifact_is_named_by_index_name_or_path() {
     let effects = run(&mut chat, "/artifacts open 1", at(1));
     assert!(acts(effects).is_empty(), "nothing sent, nothing run");
     let shown = last(&chat).output;
-    assert!(shown.starts_with("Artifact Details\n"), "{shown}");
+    assert!(shown.starts_with("Artifact details\n"), "{shown}");
     assert!(
-        shown.contains("application/pdf") && shown.contains("2.0KB"),
+        shown.contains("application/pdf") && shown.contains("2 KB"),
         "{shown}"
     );
     run(&mut chat, "/artifacts open nope", at(2));
-    assert_eq!(last(&chat).output, "No artifact matching 'nope'.");
+    assert_eq!(
+        last(&chat).output,
+        "No artifact matching \"nope\". /artifacts list shows them."
+    );
     run(&mut chat, "/artifacts open /workspace/other.txt", at(3));
     assert!(last(&chat).output.contains("other.txt"));
     let effects = run(

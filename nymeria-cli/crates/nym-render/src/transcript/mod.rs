@@ -741,9 +741,10 @@ fn system_text(notice: &Notice, kind: &NoticeKind) -> String {
                 text.push_str(&summary);
             }
             if compaction.messages_removed != 0 {
+                let removed = compaction.messages_removed;
                 text.push_str(&format!(
-                    " Removed {} messages.",
-                    compaction.messages_removed
+                    " Removed {}.",
+                    text::counted(removed, "message", "messages")
                 ));
             }
             text

@@ -446,7 +446,7 @@ proptest! {
             ..LayoutRequest::new(&draft, caret, composer_text_width(width))
         });
         let theme = theme();
-        let caps = RenderCaps { unicode, hyperlinks: false };
+        let caps = RenderCaps { unicode, hyperlinks: false, color: true };
         let search = search.as_ref().map(|(query, failing)| SearchStatus { query, failing: *failing });
         let composer = composer_rows(&laid_out, prompt, search, &ctx(width, &theme, caps));
         let rows = composer.rows();

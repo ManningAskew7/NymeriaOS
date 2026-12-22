@@ -207,7 +207,7 @@ fn a_thread_that_does_not_resolve_ends_the_launch_with_the_reason() {
     let mut session = start_connected("no-match", &backend, "-r zzz", 80, 24);
     session.wait_for_text("exit=1", WAIT);
     assert_restored(&session);
-    assert_eq!(session.emu().count("Error: No thread matching 'zzz'."), 1);
+    assert_eq!(session.emu().count("Error: No thread matching \"zzz\"."), 1);
     assert!(writes(&backend).is_empty());
     let _ = &mut session;
 }
@@ -253,7 +253,7 @@ fn a_saved_login_whose_backend_is_down_waits_and_connects_when_it_appears() {
 
     let mut session = start(test, "-r thread-1", &[], 90, 30);
     session.wait_for_text("disconnected", WAIT);
-    session.wait_for_text("Waiting for it.", WAIT);
+    session.wait_for_text("Trying again; you can type meanwhile.", WAIT);
     // Long enough for it to have tried again at least once.
     std::thread::sleep(Duration::from_millis(2600));
     assert_eq!(session.emu().count("exit="), 0, "it did not give up");
@@ -267,7 +267,7 @@ fn a_saved_login_whose_backend_is_down_waits_and_connects_when_it_appears() {
         let emu = session.emu();
         // Said once, however many times it tried.
         assert_eq!(
-            emu.count("Waiting for it."),
+            emu.count("Trying again; you can type meanwhile."),
             1,
             "{}",
             emu.all_text().join("\n")
@@ -297,7 +297,7 @@ fn a_history_that_cannot_be_read_ends_the_launch_with_the_reason() {
     assert_restored(&session);
     let all = session.emu().all_text().join("");
     assert!(
-        all.contains("Error: Cannot open thread 'thread-1': ")
+        all.contains("Error: Could not open thread thread-1: ")
             && all.contains("checkpoint store is locked"),
         "{all}"
     );
@@ -667,10 +667,10 @@ fn a_terminal_that_prints_title_sequences_is_never_sent_one() {
 #[test]
 fn a_dumb_or_unset_terminal_is_refused_before_anything_is_drawn() {
     // The shell line decides: an empty TERM and none at all are two things.
-    let unset = "Error: TERM is not set, so the interactive session cannot be drawn here; try \
-                 TERM=xterm-256color nym, or nym -m TEXT to send one message.";
-    let dumb = "Error: TERM is dumb, so the interactive session cannot be drawn here; nym -m TEXT \
-                sends one message and nym list lists the threads.";
+    let unset = "Error: TERM is not set, so the interactive session cannot be drawn here. Try \
+                 `TERM=xterm-256color nym`, or `nym -m TEXT` to send one message.";
+    let dumb = "Error: TERM is dumb, so the interactive session cannot be drawn here. `nym -m \
+                TEXT` sends one message and `nym list` lists the threads.";
     for (test, environment, says) in [
         ("term-dumb", "TERM=dumb", dumb),
         ("term-unset", "-u TERM", unset),
@@ -735,8 +735,8 @@ fn a_launch_without_a_terminal_says_that_whatever_term_is() {
             ),
             (
                 Some(1),
-                "Error: the interactive session needs a terminal on standard input and output; \
-                 use -m to send one message\n",
+                "Error: The interactive session needs a terminal on standard input and output. \
+                 `nym -m TEXT` sends one message without one.\n",
                 0
             ),
             "TERM {term:?}"
@@ -752,7 +752,7 @@ fn with_its_output_sent_to_a_file_it_says_so_and_draws_nothing_there() {
     session.wait_for_text("exit=1", WAIT);
     let all = session.emu().all_text().join("\n");
     assert!(
-        all.contains("Error: the interactive session needs a terminal") && all.contains("-m"),
+        all.contains("Error: The interactive session needs a terminal") && all.contains("-m"),
         "{all}"
     );
     assert_restored(&session);
@@ -772,7 +772,7 @@ fn with_its_output_piped_or_its_input_not_a_terminal_it_says_so() {
         let (session, backend) = redirected(test, redirection);
         // The status after a pipe is the pipe's last command's; the message
         // is what matters.
-        session.wait_for_text("the interactive session needs a terminal", WAIT);
+        session.wait_for_text("The interactive session needs a terminal", WAIT);
         session.wait_for_text("exit=", WAIT);
         assert_restored(&session);
         assert!(backend.requests().is_empty(), "{test}");

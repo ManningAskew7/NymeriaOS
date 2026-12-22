@@ -35,6 +35,15 @@ impl Format {
         }
     }
 
+    /// The format's own name, for a sentence.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Json => "JSON",
+            Self::Markdown => "Markdown",
+            Self::Lines => "JSONL",
+        }
+    }
+
     fn parse(word: &str) -> Option<Self> {
         [Self::Json, Self::Markdown, Self::Lines]
             .into_iter()
@@ -102,7 +111,7 @@ pub fn export_args(words: &[String]) -> Result<ExportArgs, String> {
     }
     if let Some(first) = rest.first() {
         args.format = Format::parse(first)
-            .ok_or_else(|| format!("Unknown format '{first}'. Supported: json, md, jsonl"))?;
+            .ok_or_else(|| format!("There is no format \"{first}\". Use json, md or jsonl."))?;
     } else if let Some(named) = args.output.as_deref().and_then(Format::of_file) {
         args.format = named;
     }
@@ -356,20 +365,21 @@ fn py_str(value: &Value) -> String {
 pub struct Imported {
     pub title: String,
     pub messages: usize,
-    /// Messages whose role is `human` or `user`.
-    pub from_user: usize,
 }
+
+/// What is said of JSON that is no exported thread.
+const NO_EXPORT: &str = "This is not an exported thread: a JSON export has a \"messages\" list. /export json writes one.";
 
 /// Reads an exported file's text as the Python client does. `file_name`
 /// titles a file that has none. `Err` is the answer.
 pub fn read_import(text: &str, file_name: &str) -> Result<Imported, String> {
     let data: Value =
-        serde_json::from_str(text).map_err(|error| format!("Invalid JSON: {error}"))?;
+        serde_json::from_str(text).map_err(|error| format!("This is not JSON: {error}."))?;
     let Value::Object(data) = data else {
-        return Err("Expected a JSON object with 'messages' array.".to_owned());
+        return Err(NO_EXPORT.to_owned());
     };
     let Some(Value::Array(messages)) = data.get("messages") else {
-        return Err("Export file does not contain a 'messages' array.".to_owned());
+        return Err(NO_EXPORT.to_owned());
     };
     let title = ["title", "thread_title"]
         .iter()
@@ -379,10 +389,6 @@ pub fn read_import(text: &str, file_name: &str) -> Result<Imported, String> {
     Ok(Imported {
         title,
         messages: messages.len(),
-        from_user: messages
-            .iter()
-            .filter(|message| matches!(role(message).as_str(), "human" | "user"))
-            .count(),
     })
 }
 

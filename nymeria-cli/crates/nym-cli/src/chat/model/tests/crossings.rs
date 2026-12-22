@@ -232,7 +232,7 @@ fn a_switch_closes_a_form_of_the_thread_left_and_gives_the_draft_back() {
         .iter()
         .flat_map(|exchange| exchange.notes.iter().map(String::as_str))
         .collect();
-    assert_eq!(notes, ["Select model: closed, nothing sent."]);
+    assert_eq!(notes, ["Closed. Nothing was sent."]);
 }
 
 // ----- B4: a switch before the running turn reached the server ------------
@@ -294,7 +294,7 @@ fn a_turn_left_before_it_reached_the_server_is_let_go_once_it_does() {
     let (mut chat, _) = switched_before_the_first_message_landed();
     assert!(sends(&submit(&mut chat, "on two", at(4))).is_empty());
     assert!(
-        notice_text(&chat, at(4)).contains("0000abcd"),
+        notice_text(&chat, at(4)).ends_with("sent once the other thread's message is."),
         "the wait is said: {}",
         notice_text(&chat, at(4))
     );
@@ -419,11 +419,10 @@ fn a_catalog_over_the_cap_is_refused_said_once_and_not_kept() {
     assert_eq!(effects, [], "nothing saved, nothing asked");
     assert!(shown, "the notice is painted");
     assert_eq!(chat.catalog, held, "the catalog held stays");
-    assert!(
-        notice_text(&chat, at(2)).contains("more than this client reads"),
-        "{}",
-        notice_text(&chat, at(2))
-    );
+    let said = "The backend listed 2,001 commands, more than nym reads. The list that / opens \
+                holds nym's own.";
+    assert_eq!(notice_text(&chat, at(2)), said);
+    assert_eq!(notices(&chat), [said], "too long for the bar");
     // Said once: a second refusal is quiet, and the panel never asks again.
     let mut chat = ready();
     chat.catalog_fetched(Ok(many_entries(MAX_CATALOG_ENTRIES + 1)), at(1));

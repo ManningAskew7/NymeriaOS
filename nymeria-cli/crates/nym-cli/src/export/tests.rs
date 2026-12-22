@@ -150,12 +150,12 @@ fn export_words_read_as_python_reads_them_plus_force() {
     assert_eq!(export_args(&[]).unwrap().format, Format::Json);
     assert_eq!(
         export_args(&words("pdf")),
-        Err("Unknown format 'pdf'. Supported: json, md, jsonl".to_owned())
+        Err("There is no format \"pdf\". Use json, md or jsonl.".to_owned())
     );
     // `--output` with nothing after it is a format word, as in Python.
     assert_eq!(
         export_args(&words("--output")),
-        Err("Unknown format '--output'. Supported: json, md, jsonl".to_owned())
+        Err("There is no format \"--output\". Use json, md or jsonl.".to_owned())
     );
 }
 
@@ -202,22 +202,29 @@ fn an_import_reads_the_title_and_counts_as_python_does() {
         Ok(Imported {
             title: "Old".to_owned(),
             messages: 3,
-            from_user: 2,
         })
     );
     let untitled = read_import(r#"{"messages": []}"#, "trip.json").unwrap();
     assert_eq!(untitled.title, "Import from trip.json");
     assert_eq!(
         read_import("[1]", "x"),
-        Err("Expected a JSON object with 'messages' array.".to_owned())
+        Err(
+            "This is not an exported thread: a JSON export has a \"messages\" list. /export json \
+             writes one."
+                .to_owned()
+        )
     );
     assert_eq!(
         read_import(r#"{"messages": {}}"#, "x"),
-        Err("Export file does not contain a 'messages' array.".to_owned())
+        Err(
+            "This is not an exported thread: a JSON export has a \"messages\" list. /export json \
+             writes one."
+                .to_owned()
+        )
     );
     assert!(
         read_import("{", "x")
             .unwrap_err()
-            .starts_with("Invalid JSON: ")
+            .starts_with("This is not JSON: ")
     );
 }

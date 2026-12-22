@@ -73,7 +73,36 @@ fn panel_with(
         theme: &theme,
         caps,
     };
-    slash_panel_rows(&SlashPanelView { rows, selected }, max_rows, &ctx)
+    let view = SlashPanelView {
+        rows,
+        selected,
+        keys: String::new(),
+    };
+    slash_panel_rows(&view, max_rows, &ctx)
+}
+
+const KEYS: &str = "↑↓ move · Tab complete · Enter show · Esc close";
+
+/// The panel as the session asks for it, with its row of keys.
+fn panel_with_keys(
+    rows: Vec<SlashRow>,
+    selected: usize,
+    width: usize,
+    max_rows: usize,
+    caps: RenderCaps,
+) -> Vec<Row> {
+    let theme = theme();
+    let ctx = FooterCtx {
+        width,
+        theme: &theme,
+        caps,
+    };
+    let view = SlashPanelView {
+        rows,
+        selected,
+        keys: KEYS.to_owned(),
+    };
+    slash_panel_rows(&view, max_rows, &ctx)
 }
 
 fn numbered(count: usize) -> Vec<SlashRow> {
@@ -204,6 +233,55 @@ fn the_tag_outlasts_the_description_and_the_name_as_the_width_shrinks() {
         "a one-column name and the whole tag"
     );
     assert_eq!(at(6)[3], "/  ✎ i", "narrower than that, the row is cut");
+}
+
+#[test]
+fn a_wide_terminal_gives_long_usages_more_room_and_cuts_them_at_a_whole_argument() {
+    let model = " [name] [--force] [glob...] [global|thread] [--provider <name ...>]";
+    let name = |width: usize| {
+        let row = panel(vec![row("/model", model, "acts", "d")], 0, width, 10).remove(0);
+        let shown = row.text();
+        shown.split("  ").next().unwrap_or_default().to_owned()
+    };
+    // Up to 71 columns the column stops at 32, then at 45 in a hundred.
+    assert_eq!(name(71), "/model [name] [--force] ...");
+    assert_eq!(name(80), "/model [name] [--force] ...", "36 columns");
+    assert_eq!(name(100), "/model [name] [--force] [glob...] ...");
+    assert_eq!(
+        name(120),
+        "/model [name] [--force] [glob...] [global|thread] ...",
+        "54 columns: no argument is cut in two"
+    );
+    assert_eq!(name(170), format!("/model{model}"), "whole when it fits");
+    // Not even the mark fits: the tag still says it takes arguments.
+    let short = panel(vec![row("/model", model, "args", "d")], 0, 18, 10);
+    assert_eq!(texts(&short), [cols(9, "/model", 7, "✎ input", "")]);
+}
+
+#[test]
+fn the_keys_are_the_last_row_and_the_first_to_give_way() {
+    let rows = panel_with_keys(numbered(15), 0, 60, 20, UNICODE);
+    assert_eq!(rows.len(), 12);
+    assert_eq!(
+        annotate(&rows[10..]),
+        format!("|[sep:+5 more, keep typing to filter]\n|[sep:{KEYS}]\n")
+    );
+    let at = |room: usize| texts(&panel_with_keys(numbered(3), 1, 60, room, UNICODE));
+    assert_eq!(at(4).last().map(String::as_str), Some(KEYS));
+    assert_eq!(
+        at(3),
+        texts(&panel(numbered(3), 1, 60, 3)),
+        "a row less: every command, no keys"
+    );
+    assert_eq!(
+        texts(&panel_with_keys(numbered(3), 1, 60, 20, ASCII))[3],
+        "Up/Down move - Tab complete - Enter show - Esc close"
+    );
+    assert_eq!(
+        texts(&panel_with_keys(Vec::new(), 0, 60, 20, UNICODE)),
+        ["No matching commands"],
+        "nothing to act on: no keys"
+    );
 }
 
 #[test]
@@ -428,7 +506,13 @@ fn panels_render_as_reviewed() {
             out.push_str(&format!(
                 "== width {width}: fifteen, last but two selected ==\n"
             ));
-            out.push_str(&annotate(&panel_with(numbered(15), 12, width, 11, caps)));
+            out.push_str(&annotate(&panel_with_keys(
+                numbered(15),
+                12,
+                width,
+                12,
+                caps,
+            )));
         }
         insta::assert_snapshot!(format!("slash_panel_{name}"), out);
     }
@@ -522,6 +606,8 @@ proptest! {
     /// (highlighted, the only one), the rows shown plus the count of the
     /// rest make up every match, and from ten columns up (a one-column
     /// name, a gutter and the widest tag) every row shows its whole tag.
+    /// With a row of keys the same rows are drawn, and that row under them
+    /// exactly when there is room.
     #[test]
     fn any_panel_fits_its_room_and_keeps_the_selected_row_and_the_tags(
         rows in prop::collection::vec(any_row(), 0..25),
@@ -546,6 +632,10 @@ proptest! {
             return Ok(());
         }
         // Every spelling starts with `/`, the count with `+`.
+        let keyed = panel_with_keys(rows.clone(), selected, width, max_rows, caps);
+        check(&keyed, width)?;
+        prop_assert_eq!(texts(&keyed[..drawn.len()]), texts(&drawn));
+        prop_assert_eq!(keyed.len() - drawn.len(), usize::from(drawn.len() < max_rows));
         let option_rows = drawn.iter().filter(|row| !row.text().starts_with('+')).count();
         prop_assert!(option_rows <= 10);
         prop_assert_eq!(drawn.iter().filter(|row| highlighted(row)).count(), 1);

@@ -685,7 +685,7 @@ fn a_watched_turn_the_server_no_longer_holds_ends_with_the_rejoin_line() {
         assert_eq!(
             details,
             json!({"api_url": "http://host:8000",
-                "cause": "following a turn this client did not start"})
+                "cause": "following a turn nym did not start"})
         );
     }
     // A stream that never opened is tried again, as a rejoin's is.

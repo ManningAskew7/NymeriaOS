@@ -70,7 +70,11 @@ impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Missing { reference } => {
-                write!(f, "No thread matching '{}'.", one_line(reference))
+                write!(
+                    f,
+                    "No thread matching \"{}\". `nym list` shows them.",
+                    one_line(reference)
+                )
             }
             Self::Ambiguous { reference, matches } => {
                 let preview: Vec<String> = matches
@@ -80,13 +84,13 @@ impl fmt::Display for ResolveError {
                     .collect();
                 write!(
                     f,
-                    "Ambiguous: {} threads match '{}': {}",
+                    "{} threads match \"{}\": {}. Use more of the title or the id.",
                     matches.len(),
                     one_line(reference),
                     preview.join(", ")
                 )
             }
-            Self::NoThreads => f.write_str("No threads found to continue."),
+            Self::NoThreads => f.write_str("There is no thread to continue yet."),
         }
     }
 }
@@ -224,7 +228,8 @@ mod tests {
         assert_eq!(matches.len(), 2);
         assert_eq!(
             error.to_string(),
-            "Ambiguous: 2 threads match 'a1': a1b2c3d4 Release notes, a1ffffff Tax return 2026"
+            "2 threads match \"a1\": a1b2c3d4 Release notes, a1ffffff Tax return 2026. Use more \
+             of the title or the id."
         );
     }
 
@@ -281,7 +286,10 @@ mod tests {
     fn nothing_matching_and_blank_references_are_missing() {
         let threads = sample();
         let error = resolve(&threads, "zebra").unwrap_err();
-        assert_eq!(error.to_string(), "No thread matching 'zebra'.");
+        assert_eq!(
+            error.to_string(),
+            "No thread matching \"zebra\". `nym list` shows them."
+        );
         assert!(matches!(
             resolve(&threads, "   "),
             Err(ResolveError::Missing { .. })
@@ -296,7 +304,10 @@ mod tests {
     fn a_refusal_is_one_clean_line_whatever_was_typed_or_the_titles_hold() {
         let clears = "\u{1b}[2J";
         let missing = resolve(&sample(), &format!("ze{clears}\nbra")).unwrap_err();
-        assert_eq!(missing.to_string(), "No thread matching 'ze bra'.");
+        assert_eq!(
+            missing.to_string(),
+            "No thread matching \"ze bra\". `nym list` shows them."
+        );
         let threads = ["one", "two"].map(|name| {
             let title = format!("Job{clears}\n{name}");
             thread(&format!("id-{name}"), &title, "")
@@ -305,7 +316,7 @@ mod tests {
             resolve(&threads, &format!("job{clears}"))
                 .unwrap_err()
                 .to_string(),
-            "Ambiguous: 2 threads match 'job': id-one Job one, id-two Job two"
+            "2 threads match \"job\": id-one Job one, id-two Job two. Use more of the title or the id."
         );
     }
 
@@ -315,8 +326,8 @@ mod tests {
             .map(|n| thread(&format!("job-{n}"), &format!("Job {n}"), ""))
             .collect();
         let message = resolve(&threads, "job-").unwrap_err().to_string();
-        assert!(message.starts_with("Ambiguous: 8 threads match 'job-': job-0 Job 0, "));
-        assert!(message.ends_with("job-4 Job 4"), "{message}");
+        assert!(message.starts_with("8 threads match \"job-\": job-0 Job 0, "));
+        assert!(message.contains("job-4 Job 4. Use more"), "{message}");
     }
 
     #[test]
@@ -348,7 +359,7 @@ mod tests {
     fn continue_without_threads_says_so() {
         assert_eq!(
             most_recent(&[]).unwrap_err().to_string(),
-            "No threads found to continue."
+            "There is no thread to continue yet."
         );
         let unaddressable = vec![thread("", "ghost", "2026-12-19T00:00:00+00:00")];
         assert_eq!(most_recent(&unaddressable), Err(ResolveError::NoThreads));

@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use nym_core::text::sanitize;
+use nym_core::text::{self, counted, sanitize, size};
 use nym_protocol::Client;
 use serde_json::Value;
 
@@ -21,13 +21,13 @@ struct Rendered {
 }
 
 impl Rendered {
-    /// The answer: what was exported to where.
-    fn said(&self, place: &str) -> String {
+    /// The answer: what was exported. Where to follows it.
+    fn said(&self) -> String {
         format!(
-            "Exported {} messages to {place} ({}, {} bytes)",
-            self.messages,
-            self.format.word(),
-            self.text.len()
+            "Exported {} ({}, {}) to",
+            counted(self.messages, "message", "messages"),
+            self.format.name(),
+            size(self.text.len() as u64)
         )
     }
 }
@@ -44,12 +44,13 @@ pub async fn export(
     let name = files::safe_name(&export::default_name(&request.thread_id, args.format, now));
     let dest = files::destination(args.output.as_deref(), &name, home.as_deref());
     let force = args.force;
-    files::check_free(&dest, force).map_err(|error| sentence(&error))?;
+    files::check_free(&dest, force).map_err(|error| capitalized(&error))?;
     let rendered = render(&client, request, now).await?;
     blocking(move || {
-        let path = files::save(&dest, &rendered.text, force)
-            .map_err(|error| format!("Failed to write export: {error}."))?;
-        Ok(rendered.said(&files::shown(&path)))
+        let path =
+            files::save(&dest, &rendered.text, force).map_err(|error| capitalized(&error))?;
+        // On a row of its own, a long path is not broken in the middle.
+        Ok(format!("{}\n{}", rendered.said(), files::shown(&path)))
     })
     .await
 }
@@ -60,7 +61,7 @@ pub async fn export_text(
     request: ExportRequest,
 ) -> Result<(String, String), String> {
     let rendered = render(&client, request, SystemTime::now()).await?;
-    let said = rendered.said("standard output");
+    let said = format!("{} standard output.", rendered.said());
     Ok((rendered.text, said))
 }
 
@@ -73,8 +74,7 @@ async fn render(
 ) -> Result<Rendered, String> {
     let ExportRequest { thread_id, args } = request;
     let (history, rows) = tokio::join!(client.history(&thread_id, true), client.thread_rows());
-    let history =
-        history.map_err(|error| format!("Could not read the thread's history: {error}"))?;
+    let history = history.map_err(|error| failed("Could not read the thread's history", &error))?;
     // The rest is work on the whole thread: off the session's thread, which
     // draws and reads keys meanwhile.
     blocking(move || {
@@ -134,12 +134,12 @@ pub async fn import(
         .unwrap_or_default();
     let text = tokio::task::spawn_blocking(move || files::read_text(&source, FILE_LIMIT))
         .await
-        .map_err(|_| "Failed to read file.".to_owned())??;
+        .map_err(|_| "Something went wrong while reading the file.".to_owned())??;
     let imported = export::read_import(&text, &file_name)?;
     client
         .claim_titled(&thread_id, &imported.title)
         .await
-        .map_err(|error| format!("Could not create the thread: {error}"))?;
+        .map_err(|error| failed("Could not start the new thread", &error))?;
     Ok((thread_id, imported, file_name))
 }
 
@@ -153,11 +153,12 @@ pub async fn download(
 ) -> Result<String, String> {
     let name = files::safe_name(&request.name);
     let dest = files::destination(request.output.as_deref(), &name, home.as_deref());
-    files::check_free(&dest, request.force).map_err(|error| sentence(&error))?;
+    files::check_free(&dest, request.force).map_err(|error| capitalized(&error))?;
     let failed = |error: &dyn std::fmt::Display| {
         format!(
-            "Could not download artifact {}: {error}",
-            sanitize(&request.path)
+            "Could not download {}: {}",
+            sanitize(&request.path),
+            text::sentence(&error.to_string())
         )
     };
     let mut download = client
@@ -184,8 +185,9 @@ pub async fn download(
         .await
         .map_err(|error| failed(&error))?;
     Ok(format!(
-        "Downloaded artifact: {} ({size} bytes, {}) to {}",
+        "Downloaded {} ({}, {}) to\n{}",
         sanitize(&name),
+        text::size(size),
         sanitize(&download.content_type),
         files::shown(&path)
     ))
@@ -198,11 +200,16 @@ async fn blocking<T: Send + 'static>(
 ) -> Result<T, String> {
     tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(|_| Err("the file work stopped unexpectedly".to_owned()))
+        .unwrap_or_else(|_| Err("Something went wrong while writing the file.".to_owned()))
+}
+
+/// `what` failed, and why.
+fn failed(what: &str, error: &nym_protocol::Error) -> String {
+    text::sentence(&format!("{what}: {error}"))
 }
 
 /// A save refusal as a sentence of its own.
-fn sentence(error: &files::SaveError) -> String {
+fn capitalized(error: &files::SaveError) -> String {
     let text = error.to_string();
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| {

@@ -10,7 +10,7 @@ use nym_core::text::sanitize;
 use nym_protocol::{Client, is_loopback_url, shown_address};
 
 use super::loader;
-use super::model::{Link, LinkOutcome, Linked};
+use super::model::{Link, LinkOutcome, Linked, NOT_CONNECTED};
 use crate::args::Args;
 use crate::config::{self, CliConfig, Connection, Profile, Source, Sourced};
 use crate::connect::{Backend, Live, connect};
@@ -202,7 +202,7 @@ async fn reconnect(first: bool, here: &Here) -> Done {
                     Some((_, message)) => {
                         format!("{message} There is no other login to reconnect with.")
                     }
-                    None => "No saved connection to reconnect to. Run /login first.".to_owned(),
+                    None => "There is no saved login to reconnect with. Run /login.".to_owned(),
                 };
                 return (LinkOutcome::Failed(text), None);
             }
@@ -258,8 +258,7 @@ fn reconnected(place: &Place) -> String {
 /// `user_id`. Nothing is saved, as in the Python client.
 async fn switch(user_id: String, here: &Here) -> Done {
     let Some(token) = &here.token else {
-        let text = "Not connected: /login connects first.";
-        return (LinkOutcome::Failed(text.to_owned()), None);
+        return (LinkOutcome::Failed(NOT_CONNECTED.to_owned()), None);
     };
     let place = Place {
         api_url: here.place.api_url.clone(),
@@ -275,19 +274,13 @@ async fn switch(user_id: String, here: &Here) -> Done {
             (LinkOutcome::Failed(text), None)
         }
         Ok(live) => {
-            let display = if live.identity.display_name.is_empty() {
-                &place.user_id
-            } else {
-                &live.identity.display_name
-            };
-            let said = vec![(
-                format!(
-                    "Switched account: {} {}",
-                    sanitize(&place.user_id),
-                    sanitize(display)
-                ),
-                false,
-            )];
+            let mut now = format!("Now acting as {}", sanitize(&place.user_id));
+            let display = sanitize(&live.identity.display_name);
+            if !display.trim().is_empty() {
+                now.push_str(&format!(" ({})", display.trim()));
+            }
+            now.push('.');
+            let said = vec![(now, false)];
             let from = here.address_from.clone();
             finish(place, from, live, said, false, here).await
         }
@@ -323,7 +316,7 @@ async fn finish(
 /// `/logout`'s write: what was removed (`Ok`, the answer) or why nothing
 /// changed. The session disconnects only after `Ok`.
 pub fn logout(cli_config: Option<&Path>) -> Result<String, String> {
-    const AFTER: &str = "Not connected. Run /login to reconnect.";
+    const AFTER: &str = "Run /login to connect again.";
     let Some(path) = cli_config else {
         return Ok(format!(
             "Logged out. There is no saved login here to remove. {AFTER}"

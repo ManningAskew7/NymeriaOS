@@ -15,7 +15,7 @@
 - A disk that stops answering (a hung network mount) is given up on after 15 seconds with no answer (a slow disk that keeps answering is waited for): on Enter the draft stays (`Attachment did not answer: <path>`), at send time the message is not sent and comes back. Escape or Ctrl+C with no turn running lets a check go at once; its late answer changes nothing.
 - No total size is checked before the upload: the server's total cap (`attachments_total_too_large`) is per model and in no shared fixture, so its 413 is said in words instead.
 - The message holds paths. Its files are read when its request is made (by the turn's driver, off the event loop, before a new thread is claimed), so a message that waited sends the files as they are then; one that changed past its cap or went meanwhile sends nothing and comes back to the composer as typed, its tokens included, with the reason under its echo.
-- A 413 is said in words made from its code and limits (`The server refused the message: big.png is larger than the 5 MB an image may be for claude-x.`), and the message comes back as typed; so does one a busy thread refused for its images.
+- A 413 is said in words made from its code and limits (`The backend refused the message: big.png is larger than the 5 MB an image may be for claude-x.`), and the message comes back as typed; so does one a busy thread refused for its images.
 - A message with files never goes into a running turn (the backend's queue cannot carry them): it waits and starts a turn of its own, as a leading `@` or `/` does.
 - File bytes go into the request and nowhere else: not the transcript (a pill with the name and type), the history file (the line as typed), a notice, `Debug` (`Attachment` prints name, type and size) or `/details`.
 

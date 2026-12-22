@@ -19,6 +19,7 @@ use nym_core::form::Form;
 use nym_core::hints::{self, Hint};
 use nym_core::state::{CommandExchange, CommandLevel, Session};
 use nym_core::steering::Message;
+use nym_core::text::counted;
 use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, ThreadOverview};
 use serde_json::Value;
 
@@ -164,11 +165,7 @@ impl Chat {
                     effects
                 }
                 "clear" => self.accepted(text, Effect::Clear),
-                "help" => {
-                    let effects = self.accept(text);
-                    self.key_help();
-                    effects
-                }
+                "help" => self.answer(text, KEY_HELP.to_owned(), CommandLevel::Info),
                 _ => self.message(text, line, now),
             },
             Route::ChatStream => self.message(text, line, now),
@@ -214,18 +211,6 @@ impl Chat {
         let mut effects = self.accept(text);
         effects.push(effect);
         effects
-    }
-
-    /// The keys, for the bare word `help`.
-    fn key_help(&mut self) {
-        if self.shows_transcript() {
-            self.note_in_transcript(KEY_HELP);
-        } else {
-            // The transcript is replaced by the thread's history once
-            // connected: until then this is a launch note, printed above
-            // the welcome and outside the transcript.
-            self.add_note(KEY_HELP.to_owned());
-        }
     }
 
     /// A command of this client's answered on the spot: the line leaves the
@@ -283,13 +268,7 @@ impl Chat {
     /// words). Arguments that cannot be read are answered here: `Err`
     /// carries what the submit did.
     pub(super) fn words(&mut self, args: &str, text: &str) -> Result<Vec<String>, Vec<Effect>> {
-        split_words(args).map_err(|error| {
-            self.answer(
-                text,
-                format!("Could not parse command: {error}"),
-                CommandLevel::Error,
-            )
-        })
+        split_words(args).map_err(|error| self.answer(text, error, CommandLevel::Error))
     }
 
     /// `/help`: this client's card for one of its own commands; else the
@@ -308,9 +287,7 @@ impl Chat {
                 let listing = help::from_catalog(&self.catalog, args);
                 return self.answer(text, listing, CommandLevel::Info);
             }
-            let effects = self.accept(text);
-            self.key_help();
-            return effects;
+            return self.answer(text, KEY_HELP.to_owned(), CommandLevel::Info);
         }
         let listing = args
             .split_whitespace()
@@ -379,19 +356,15 @@ impl Chat {
                 return Vec::new();
             }
         };
-        let effects = self.accept(text);
-        let said = match (choice, self.options.verbose) {
-            (Some(true), _) => "Verbose on: reasoning is shown in full.",
-            (Some(false), _) => "Verbose off: reasoning is shown as a preview.",
-            // Asked how it stands, as the Python client answers.
-            (None, true) => "Verbose is on: reasoning is shown in full.",
-            (None, false) => "Verbose is off: reasoning is shown as a preview.",
-        };
         if let Some(verbose) = choice {
             self.options.verbose = verbose;
         }
-        self.say(said, now);
-        effects
+        let said = if self.options.verbose {
+            "Verbose is on: thinking is shown in full."
+        } else {
+            "Verbose is off: thinking is shown as a preview line."
+        };
+        self.answer(text, said.to_owned(), CommandLevel::Info)
     }
 
     /// A line for the server: it runs once nothing else is out.
@@ -840,9 +813,9 @@ impl Chat {
                 if !std::mem::replace(&mut self.catalog_state.refused, true) {
                     self.warn(
                         &format!(
-                            "The server listed {} commands, more than this client reads \
-                             ({MAX_CATALOG_ENTRIES}); the slash panel offers this client's own.",
-                            entries.len()
+                            "The backend listed {}, more than nym reads. The list that / opens \
+                             holds nym's own.",
+                            counted(entries.len(), "command", "commands")
                         ),
                         now,
                     );

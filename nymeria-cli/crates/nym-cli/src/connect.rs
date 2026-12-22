@@ -10,12 +10,12 @@
 
 use std::borrow::Cow;
 
-use nym_core::text::sanitize;
+use nym_core::text::{sanitize, sentence};
 use nym_protocol::{Client, ClientConfig, Error, Health, Identity, VersionWarning};
 
 use crate::config::{CliConfig, Connection, Profile, Source, Sourced, save_active_profile};
 use crate::local_signin::{LocalSignIn, SignIn};
-use crate::login::{Secret, may_not_act_as};
+use crate::login::{Secret, may_not_act_as, no_answer};
 use crate::nearby::same_place;
 
 /// A backend that answered and accepted the token.
@@ -206,11 +206,11 @@ pub async fn connect(
 pub fn version_warnings(health: &Health) -> Vec<String> {
     match health.version_warning() {
         Some(VersionWarning::Older { backend, minimum }) => vec![format!(
-            "The backend runs {}, older than {minimum}, the oldest this client was built for. Some things may not work.",
+            "The backend runs {}, older than {minimum}, the oldest nym was built for. Some things may not work.",
             sanitize(&backend)
         )],
         Some(VersionWarning::Unreadable { .. }) => vec![
-            "The backend did not report a version this client can read. Some things may not work."
+            "The backend did not report a version nym can read. Some things may not work."
                 .to_owned(),
         ],
         None => Vec::new(),
@@ -257,7 +257,12 @@ fn shown(url: &Sourced<String>) -> Cow<'_, str> {
 
 /// The address and what set it, for a message about it.
 fn addressed(url: &Sourced<String>) -> String {
-    format!("{} ({})", shown(url), sanitize(&url.source.phrase()))
+    let source = match &url.source {
+        Source::Saved => "the saved login's address".to_owned(),
+        Source::Default => "the default address".to_owned(),
+        source => source.phrase(),
+    };
+    format!("{} ({})", shown(url), sanitize(&source))
 }
 
 /// No token, and no way for this machine to get one.
@@ -287,8 +292,9 @@ fn client_for(connection: &Connection, token: Option<&str>) -> Result<Client, Pr
     config.act_as = acting_as(connection).map(str::to_owned);
     Client::new(config).map_err(|error| Problem {
         message: format!(
-            "Cannot use the backend address {}: {error}",
-            sanitize(&url.source.phrase())
+            "Cannot use the backend address {}: {}",
+            sanitize(&url.source.phrase()),
+            sentence(&error.to_string())
         ),
         kind: fatal_if(connection.explicit()),
         backend: Backend::Fine,
@@ -321,7 +327,7 @@ async fn sign_in(
         SignIn::Token(token) => {
             let mut note = String::new();
             if replacing {
-                note.push_str("The saved token was refused, so this install issued a new one. ");
+                note.push_str("The saved token was refused, so this install created a new one. ");
             }
             note.push_str(&format!(
                 "Signed in to the local backend at {} with a token from this install. Not the \
@@ -345,7 +351,7 @@ async fn sign_in(
             Ok(token)
         }
         SignIn::BackendDown(reason) => Err(Problem {
-            message: format!("Cannot reach {}: {reason}.", addressed(url)),
+            message: format!("Could not connect to {}: {reason}.", addressed(url)),
             kind: if connection.explicit() {
                 ProblemKind::Fatal
             } else {
@@ -394,7 +400,7 @@ fn unreachable_problem(connection: &Connection, error: &Error) -> Problem {
         _ => fatal_if(explicit),
     };
     Problem {
-        message: format!("Cannot reach {}: {error}", addressed(url)),
+        message: no_answer(&addressed(url), error),
         kind,
         backend: Backend::after(error),
     }
@@ -415,7 +421,11 @@ fn rejected_problem(connection: &Connection, token: &Source, error: &Error) -> P
                  --user-id default in nym.",
                 may_not_act_as(&shown(url), &sanitize(user), rejection)
             ),
-            _ => format!("{} refused the sign-in check: {rejection}", shown(url)),
+            _ => format!(
+                "Could not check the token at {}: {}",
+                shown(url),
+                sentence(&rejection.to_string())
+            ),
         };
         return Problem {
             message,
@@ -460,8 +470,9 @@ fn rejected_problem(connection: &Connection, token: &Source, error: &Error) -> P
     };
     Problem {
         message: format!(
-            "{} refused the token {which}: {rejection}. {advice}",
-            shown(url)
+            "{} refused the token {which}: {} {advice}",
+            shown(url),
+            sentence(&rejection.to_string())
         ),
         kind,
         backend: Backend::Fine,
@@ -555,8 +566,8 @@ mod tests {
         assert_eq!(
             problem.message,
             format!(
-                "Not signed in to {url} (from the default). Run /login in nym, pass --api-key, or \
-                 set NYMERIA_CLI_API_KEY."
+                "Not signed in to {url} (the default address). Run /login in nym, pass --api-key, \
+                 or set NYMERIA_CLI_API_KEY."
             )
         );
         assert!(backend.requests().is_empty());
@@ -598,9 +609,9 @@ mod tests {
                 Source::Port(Box::new(Source::Env("API_PORT"))),
                 "set by API_PORT",
             ),
-            (Source::Saved, "from the saved login"),
+            (Source::Saved, "the saved login's address"),
             (Source::Login, "from /login"),
-            (Source::Default, "from the default"),
+            (Source::Default, "the default address"),
         ];
         let (starting, stranger) = (MockBackend::start(), MockBackend::start());
         starting.respond(
@@ -618,7 +629,7 @@ mod tests {
             };
             let message = said(&dead, Some(Source::Saved)).await;
             assert!(
-                message.starts_with(&format!("Cannot reach {dead} ({phrase}): ")),
+                message.starts_with(&format!("Nothing answers at {dead} ({phrase}): ")),
                 "{message}"
             );
             assert_eq!(
@@ -883,7 +894,7 @@ mod tests {
             acting.user_id = user(Source::Saved);
             assert_eq!(
                 problem(&acting).await.message,
-                format!("{url} refused the sign-in check: HTTP {status}: {detail}")
+                format!("Could not check the token at {url}: HTTP {status}: {detail}.")
             );
         }
         backend.respond(
@@ -896,7 +907,7 @@ mod tests {
         let problem = problem(&connection(&url, Source::Saved, Some(Source::Saved))).await;
         assert_eq!(
             problem.message,
-            format!("{url} refused the sign-in check: HTTP 403: Act-As requires admin")
+            format!("Could not check the token at {url}: HTTP 403: Act-As requires admin.")
         );
         assert_eq!(problem.kind, ProblemKind::Stuck);
     }
@@ -978,7 +989,7 @@ mod tests {
             .await;
             assert_eq!(problem.kind, kind);
             assert!(
-                problem.message.contains("refused the sign-in check")
+                problem.message.contains("Could not check the token")
                     && problem.message.contains("database is locked"),
                 "{}",
                 problem.message
@@ -1233,13 +1244,13 @@ mod tests {
                 "lying",
                 "printf 'nym_issued_by_this_install_0123456789\\n'; exit 4",
                 ProblemKind::Stuck,
-                "this install could not issue a token",
+                "this install could not create a token",
             ),
             (
                 "old",
                 "exit 2",
                 ProblemKind::Stuck,
-                "too old to sign this client in",
+                "too old to sign nym in",
             ),
         ] {
             let helper = Helper::new(test, body);
@@ -1278,7 +1289,7 @@ mod tests {
         assert!(
             problem
                 .message
-                .contains("was not found, so this client cannot sign itself in"),
+                .contains("command was not found, so nym cannot sign itself in"),
             "{}",
             problem.message
         );
@@ -1363,7 +1374,7 @@ mod tests {
         );
         assert!(
             live.warnings[0]
-                .starts_with("The saved token was refused, so this install issued a new one."),
+                .starts_with("The saved token was refused, so this install created a new one."),
             "{:?}",
             live.warnings
         );

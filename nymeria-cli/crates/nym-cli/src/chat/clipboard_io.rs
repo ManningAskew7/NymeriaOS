@@ -20,7 +20,9 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 use tokio::time::{Instant, timeout_at};
 
+use super::handoff::ending;
 use super::pager::executable;
+use crate::files::io_reason;
 
 /// How long the program may take, from looking it up to its exit.
 pub const COPY_WAIT: Duration = Duration::from_secs(3);
@@ -219,7 +221,7 @@ pub async fn copy(
         .spawn();
     let mut child = match spawned {
         Ok(child) => child,
-        Err(error) => return failed(format!("it could not be started ({error})")),
+        Err(error) => return failed(format!("it could not be started ({})", io_reason(&error))),
     };
     let bytes = encoded(&text, tool.utf16);
     let mut stdin = child.stdin.take();
@@ -235,11 +237,11 @@ pub async fn copy(
     .await;
     match ran {
         Ok(Ok(status)) if status.success() => Copied::Done(tool.program),
-        Ok(Ok(status)) => failed(match status.code() {
-            Some(code) => format!("it ended with status {code}"),
-            None => "it was ended by a signal".to_owned(),
-        }),
-        Ok(Err(error)) => failed(format!("it could not be waited for ({error})")),
+        Ok(Ok(status)) => failed(format!("it {}", ending(status))),
+        Ok(Err(error)) => failed(format!(
+            "it could not be waited for ({})",
+            io_reason(&error)
+        )),
         Err(_) => {
             // Ended and reaped, so no process is left behind.
             let _ = child.kill().await;
@@ -515,7 +517,7 @@ mod tests {
             copy(vec![XCLIP], "x".to_owned(), env(), PATIENCE).await,
             Copied::Failed {
                 program: "xclip",
-                reason: "it ended with status 3".to_owned()
+                reason: "it ended with exit status 3".to_owned()
             }
         );
         // Reads nothing and never ends: the wait is bounded, the program

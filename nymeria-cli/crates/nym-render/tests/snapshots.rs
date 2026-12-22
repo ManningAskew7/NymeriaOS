@@ -33,6 +33,7 @@ fn ascii_glyphs_and_terminal_hyperlinks() {
         caps: RenderCaps {
             unicode: false,
             hyperlinks: true,
+            color: true,
         },
         ..ctx(40, &theme, &highlighter)
     };

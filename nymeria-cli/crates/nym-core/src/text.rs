@@ -55,6 +55,49 @@ pub fn grouped(value: i64) -> String {
     if value < 0 { format!("-{out}") } else { out }
 }
 
+/// A count and its noun: `1 message`, `1,200 messages`.
+#[must_use]
+pub fn counted(count: impl TryInto<i64>, one: &str, many: &str) -> String {
+    let count = count.try_into().unwrap_or(i64::MAX);
+    format!("{} {}", grouped(count), if count == 1 { one } else { many })
+}
+
+/// A size as a person reads it: `512 bytes`, `118 KB`, `10 MB`, `1.5 MB`
+/// (units of 1,024, as the attachment limits are said).
+#[must_use]
+pub fn size(bytes: u64) -> String {
+    const KB: u64 = 1024;
+    const MB: u64 = KB * KB;
+    if bytes < KB {
+        return counted(bytes, "byte", "bytes");
+    }
+    if bytes < MB - KB / 2 {
+        return format!("{} KB", (bytes + KB / 2) / KB);
+    }
+    let (unit, name) = if bytes < KB * MB {
+        (MB, "MB")
+    } else {
+        (KB * MB, "GB")
+    };
+    let tenths = (bytes.saturating_mul(10).saturating_add(unit / 2)) / unit;
+    match tenths % 10 {
+        0 => format!("{} {name}", tenths / 10),
+        tenth => format!("{}.{tenth} {name}", tenths / 10),
+    }
+}
+
+/// `text` with a full stop, unless it ends as a sentence does. For words
+/// that come from the backend or the system, before a sentence that follows.
+#[must_use]
+pub fn sentence(text: &str) -> String {
+    let text = text.trim_end();
+    if text.is_empty() || text.ends_with(['.', '!', '?', '\u{2026}']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
+    }
+}
+
 /// True for characters that must never reach the terminal from server or
 /// model text: control characters, bidirectional overrides and invisible
 /// format characters. Line feed and tab are kept for the renderer to lay out.
@@ -277,6 +320,38 @@ mod tests {
         assert_eq!(grouped(1_000), "1,000");
         assert_eq!(grouped(181_234_567), "181,234,567");
         assert_eq!(grouped(-12_345), "-12,345");
+    }
+
+    #[test]
+    fn a_count_agrees_with_its_noun() {
+        assert_eq!(counted(0, "skill", "skills"), "0 skills");
+        assert_eq!(counted(1, "skill", "skills"), "1 skill");
+        assert_eq!(counted(1_200, "reply", "replies"), "1,200 replies");
+    }
+
+    #[test]
+    fn a_size_is_in_the_unit_a_person_reads() {
+        for (bytes, shown) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (1_000, "1,000 bytes"),
+            (1_024, "1 KB"),
+            (120_711, "118 KB"),
+            (512 * 1_024, "512 KB"),
+            (10 * 1_024 * 1_024, "10 MB"),
+            (1_572_864, "1.5 MB"),
+            (3 * 1_024 * 1_024 * 1_024, "3 GB"),
+        ] {
+            assert_eq!(size(bytes), shown);
+        }
+    }
+
+    #[test]
+    fn a_sentence_gets_one_full_stop() {
+        assert_eq!(sentence("connection refused"), "connection refused.");
+        assert_eq!(sentence("Not found. "), "Not found.");
+        assert_eq!(sentence("(HTTP 500)"), "(HTTP 500).");
+        assert_eq!(sentence(""), "");
     }
 
     #[test]

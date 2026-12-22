@@ -326,14 +326,14 @@ pub fn run() -> ExitCode {
     // with the terminal still raw.
     let mut signals = match Guarded::install(|| {}) {
         Ok(signals) => signals,
-        Err(error) => return fail(&format!("could not start: {error}")),
+        Err(error) => return ExitCode::from(app::cannot_start(&error)),
     };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
     {
         Ok(runtime) => runtime,
-        Err(error) => return fail(&format!("could not start: {error}")),
+        Err(error) => return ExitCode::from(app::cannot_start(&error)),
     };
     let outcome = runtime.block_on(session(&mut signals));
     // By now the terminal is restored and the live region erased, so this

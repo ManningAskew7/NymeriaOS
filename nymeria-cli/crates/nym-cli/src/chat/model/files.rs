@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use nym_core::command::Owned;
 use nym_core::state::{CommandExchange, CommandLevel};
-use nym_core::text::sanitize;
+use nym_core::text::{counted, sanitize};
 
 use super::link::running;
-use super::{Chat, Effect, Phase};
+use super::{Chat, Effect, NO_THREAD, NOT_CONNECTED, Phase, STILL_TRYING};
 use crate::export::{ExportArgs, Imported, export_args};
 
 /// What `/export` asked the loop for.
@@ -46,13 +46,12 @@ impl Chat {
             Err(output) => return self.answer(text, output, CommandLevel::Error),
         };
         let Some(thread_id) = self.resume_thread().map(str::to_owned) else {
-            let output = "No active thread is selected.".to_owned();
-            return self.answer(text, output, CommandLevel::Error);
+            return self.answer(text, NO_THREAD.to_owned(), CommandLevel::Error);
         };
         if args.to_stdout() {
             let output = format!(
-                "Standard output is what this session draws on, so an export cannot go there. \
-                 Name a file, or run nym --export {} -o - in a shell.",
+                "This session draws on standard output, so an export cannot go there. Name a \
+                 file, or run `nym --export {} -o -` in a shell.",
                 sanitize(&thread_id)
             );
             return self.answer(text, output, CommandLevel::Error);
@@ -126,7 +125,7 @@ impl Chat {
             let output = if reference.is_empty() {
                 format!("Usage: {}", Owned::ArtifactsDownload.spec().usage)
             } else {
-                format!("No artifact matching '{reference}'.")
+                format!("No artifact matching \"{reference}\". /artifacts list shows them.")
             };
             return self.answer(text, output, CommandLevel::Error);
         };
@@ -161,16 +160,14 @@ impl Chat {
             // `/import` opens the thread it makes: the message would go
             // there.
             let name = command.spec().name;
-            let text = format!("/{name} has to wait: a message's files are being checked.");
+            let text = format!("/{name} has to wait: files are being checked.");
             self.warn(&text, now);
             return Some(Vec::new());
         }
         let why = match self.phase {
             Phase::Ready => return None,
-            Phase::SignedOut => "Not connected: /login or /reconnect first.",
-            Phase::Connecting | Phase::Waiting | Phase::Stuck => {
-                "Not connected to the backend yet, so this cannot run."
-            }
+            Phase::SignedOut | Phase::Stuck => NOT_CONNECTED,
+            Phase::Connecting | Phase::Waiting => STILL_TRYING,
         };
         Some(self.answer(text, why.to_owned(), CommandLevel::Error))
     }
@@ -215,28 +212,24 @@ impl Chat {
             }
         };
         let short: String = thread_id.chars().take(8).collect();
-        let file_name = sanitize(&file_name);
-        let (output, level) = if imported.from_user == 0 {
-            (
-                format!("Created thread {short} from {file_name} (no replayable messages found)"),
-                CommandLevel::Warning,
-            )
-        } else {
-            (
-                format!(
-                    "Imported into new thread {short} \"{}\" ({} messages, {} user). Note: \
-                     message history was not replayed; send a message to start the conversation.",
-                    sanitize(&imported.title),
-                    imported.messages,
-                    imported.from_user
-                ),
-                CommandLevel::Success,
-            )
+        // First what is new, then what the file's messages did not become.
+        let rest = match imported.messages {
+            0 => "It holds no messages.".to_owned(),
+            1 => "The message in it was not copied.".to_owned(),
+            many => format!(
+                "The {} in it were not copied.",
+                counted(many, "message", "messages")
+            ),
         };
+        let output = format!(
+            "Started thread {short}, \"{}\". Its title came from {}. {rest}",
+            sanitize(&imported.title),
+            sanitize(&file_name)
+        );
         let exchange = CommandExchange {
             line: running.echo,
             output,
-            level,
+            level: CommandLevel::Success,
             notes: Vec::new(),
         };
         if self.switching.is_some() || self.phase != Phase::Ready {

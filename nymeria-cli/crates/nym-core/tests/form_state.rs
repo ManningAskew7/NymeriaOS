@@ -247,7 +247,7 @@ fn a_form_waiting_on_its_submit_ignores_every_key_but_shows_what_was_sent() {
         "/provider cliproxy paste code-1"
     );
     assert!(form.is_busy());
-    assert_eq!(form.footer(), "Working… · Esc dismiss");
+    assert_eq!(form.footer(), "Working… · Esc hide (it still finishes)");
 
     form.set_input("");
     assert_eq!(

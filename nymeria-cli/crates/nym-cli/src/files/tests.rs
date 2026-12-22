@@ -239,11 +239,11 @@ fn a_named_file_is_read_within_its_bound() {
     let path = scratch.0.join("thread.json");
     assert_eq!(
         read_text(&path, 100),
-        Err(format!("File not found: {}", path.display()))
+        Err(format!("There is no file at {}.", path.display()))
     );
     assert_eq!(
         read_text(&scratch.0, 100),
-        Err(format!("File not found: {}", scratch.0.display())),
+        Err(format!("There is no file at {}.", scratch.0.display())),
         "a directory is not a file"
     );
     std::fs::write(&path, "{\"messages\": []}").unwrap();

@@ -346,7 +346,7 @@ fn copy_puts_the_reply_on_the_terminals_clipboard_and_says_how_much() {
     let mut session = open("own-copy", &backend, &[]);
     session.send(b"/copy\r");
     let chars = REPLY.chars().count();
-    session.wait_for_text(&format!("({chars} chars)"), WAIT);
+    session.wait_for_text(&format!("({chars} characters)"), WAIT);
     {
         let emu = session.emu();
         assert_eq!(emu.clipboard_writes(), [REPLY]);

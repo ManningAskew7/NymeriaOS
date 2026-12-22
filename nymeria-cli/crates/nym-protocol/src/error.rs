@@ -170,6 +170,16 @@ fn message_of(fields: &serde_json::Map<String, Value>) -> (String, Option<String
     (message.unwrap_or_default().to_owned(), None)
 }
 
+/// A system error's words without the number the standard library puts after
+/// them: `Connection refused`, not `Connection refused (os error 111)`.
+#[must_use]
+pub fn without_os_code(text: &str) -> &str {
+    match text.rfind(" (os error ") {
+        Some(at) if text.ends_with(')') => &text[..at],
+        _ => text,
+    }
+}
+
 /// Text as it may be printed to a terminal: line breaks and tabs become
 /// spaces, other control characters are dropped.
 struct Clean<'a>(&'a str);
@@ -217,7 +227,7 @@ impl fmt::Display for Error {
             ),
             Self::TimedOut { after, .. } => write!(
                 f,
-                "the backend's answer ran past its {} s bound",
+                "the backend took longer than {} s to answer",
                 after.as_secs_f32()
             ),
             Self::Transport {

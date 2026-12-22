@@ -18,6 +18,7 @@ use std::path::Path;
 use std::process::Command;
 
 use super::handoff::{Ran, TempFile};
+use crate::files::io_reason;
 
 /// The file the draft is written to.
 pub const DRAFT_FILE: &str = "message.md";
@@ -57,17 +58,20 @@ pub fn choose(
             std::env::split_paths(&path).any(|directory| exists(&directory.join(editor)))
         })
         .map(str::to_owned)
-        .ok_or_else(|| "none found; set EDITOR to the one to use".to_owned())
+        .ok_or_else(|| "No editor was found. Set EDITOR to the one to use.".to_owned())
 }
 
 /// Runs the editor on the file and waits for it. An `Err` result is a
 /// sentence for the user; the draft then stays as it was.
 pub fn run(file: &Path, editor: &str) -> Ran {
     match command(editor, file).status() {
-        Ok(status) => Ran::ended(status, |status| {
-            format!("`{editor}` ended with {status}; the draft is unchanged")
+        Ok(status) => Ran::ended(status, |ending| {
+            format!("Draft unchanged: `{editor}` {ending}.")
         }),
-        Err(error) => Ran::failed(format!("could not run `{editor}` ({error})")),
+        Err(error) => Ran::failed(format!(
+            "Draft unchanged: could not run `{editor}` ({}).",
+            io_reason(&error)
+        )),
     }
 }
 
@@ -82,16 +86,14 @@ fn edit(draft: &str, editor: &str) -> Result<String, String> {
 /// The text as the editor left it. `Err` is a sentence for the user.
 pub fn read(file: &TempFile) -> Result<String, String> {
     let path = file.path();
-    let size = std::fs::metadata(path)
-        .map_err(|error| format!("could not read the edited text ({error})"))?
-        .len();
-    if size > MAX_BYTES {
-        return Err(
-            "the edited text is too large for a message; the draft is unchanged".to_owned(),
-        );
+    let unread = |error: std::io::Error| {
+        let why = io_reason(&error);
+        format!("Draft unchanged: could not read the edited text ({why}).")
+    };
+    if std::fs::metadata(path).map_err(unread)?.len() > MAX_BYTES {
+        return Err("Draft unchanged: the edited text is too large.".to_owned());
     }
-    let bytes =
-        std::fs::read(path).map_err(|error| format!("could not read the edited text ({error})"))?;
+    let bytes = std::fs::read(path).map_err(unread)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
@@ -205,7 +207,7 @@ mod tests {
         );
         assert_eq!(
             chosen(&[], path, &["/opt/bin/nano"]),
-            Err("none found; set EDITOR to the one to use".to_owned())
+            Err("No editor was found. Set EDITOR to the one to use.".to_owned())
         );
     }
 

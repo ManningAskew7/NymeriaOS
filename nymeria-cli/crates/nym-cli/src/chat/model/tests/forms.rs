@@ -136,6 +136,7 @@ fn ascii_footer(chat: &Chat) -> String {
         caps: RenderCaps {
             unicode: false,
             hyperlinks: false,
+            color: true,
         },
     };
     form_panel_rows(&chat.form_view().expect("a form"), 20, &ctx)

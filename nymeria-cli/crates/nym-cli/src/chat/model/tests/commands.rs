@@ -369,7 +369,7 @@ fn escape_or_ctrl_c_with_only_a_command_out_says_it_cannot_be_stopped() {
     assert_eq!(stops(&effects), 0);
     assert_eq!(
         notice_text(&chat, at(100)),
-        "/status cannot be stopped: the server finishes it."
+        "/status cannot be stopped: the backend finishes it."
     );
     let effects = chat.key(Key::ctrl('c'), at(200));
     assert_eq!(stops(&effects), 0);
@@ -613,7 +613,7 @@ fn a_switch_hint_opens_the_thread_and_the_next_message_goes_there() {
     assert_eq!(chat.composer.text(), "hello two");
     assert_eq!(
         notice_text(&chat, at(46)),
-        "Thread thread-2 is opening: send this once it is open."
+        "Not sent: the thread is still opening. Try again."
     );
     let old = chat
         .busy
@@ -649,7 +649,7 @@ fn a_switch_hint_opens_the_thread_and_the_next_message_goes_there() {
     assert!(
         notices(&chat)
             .iter()
-            .any(|text| text.contains("keeps running on the server")),
+            .any(|text| text.contains("keeps running on the backend")),
         "{:?}",
         notices(&chat)
     );
@@ -1024,7 +1024,11 @@ fn help_for_this_clients_own_command_is_answered_here() {
     let card = &exchanges(&chat)[0];
     assert_eq!(card.line, "/help retry");
     assert!(card.output.starts_with("## /retry"), "{}", card.output);
-    assert!(card.output.ends_with("runs it itself."), "{}", card.output);
+    assert!(
+        card.output.ends_with("nym runs this one itself."),
+        "{}",
+        card.output
+    );
     for built in [
         "undo",
         "theme",
@@ -1046,11 +1050,18 @@ fn help_for_this_clients_own_command_is_answered_here() {
     ] {
         run(&mut chat, &format!("/help {built}"), at(1));
         let card = &exchanges(&chat).last().expect("a card").output;
-        assert!(card.ends_with("runs it itself."), "{built}: {card}");
+        assert!(
+            card.ends_with("nym runs this one itself."),
+            "{built}: {card}"
+        );
     }
     let effects = run(&mut chat, "/h /exit", at(2));
     assert!(executes(&effects).is_empty());
-    assert!(exchanges(&chat)[1].output.ends_with("runs it itself."));
+    assert!(
+        exchanges(&chat)[1]
+            .output
+            .ends_with("nym runs this one itself.")
+    );
 }
 
 // ----- forms --------------------------------------------------------------
@@ -1200,11 +1211,75 @@ fn escape_or_ctrl_g_closes_a_form_and_sends_nothing() {
         assert!(chat.form().is_none());
         assert_eq!(chat.composer.text(), "");
         let note = &exchanges(&chat).last().expect("the note").notes;
-        assert_eq!(
-            note,
-            &["Select model: closed, nothing sent.".to_owned()],
-            "{close:?}"
-        );
+        assert_eq!(note, &["Closed. Nothing was sent.".to_owned()], "{close:?}");
+    }
+}
+
+/// Keys pressed in an open form, before it is closed.
+type Presses = fn(&mut Chat);
+
+#[test]
+fn a_menu_or_a_picker_only_looked_at_closes_without_a_word() {
+    let looks: [(&str, Presses); 4] = [
+        ("nothing pressed", |_| {}),
+        ("only moved", |chat| {
+            for code in [KeyCode::Down, KeyCode::Down, KeyCode::Right, KeyCode::Up] {
+                key(chat, code, at(3));
+            }
+        }),
+        ("typed and taken back", |chat| {
+            typed(chat, "a ", at(3));
+            key(chat, KeyCode::Backspace, at(3));
+            key(chat, KeyCode::Backspace, at(3));
+        }),
+        ("ticked and unticked", |chat| {
+            typed(chat, "  ", at(3));
+        }),
+    ];
+    for (id, tries) in [
+        ("family-menu", &looks[..2]),
+        ("model-picker", &looks[..3]),
+        ("scope-picker", &looks[..3]),
+        ("checkbox-form", &[looks[0], looks[1], looks[3]]),
+        ("chain-text-step", &looks[..1]),
+        ("confirm-question", &looks[..1]),
+    ] {
+        for (what, presses) in tries {
+            let (mut chat, _) = with_form(id);
+            let before = chat.session.transcript.len();
+            presses(&mut chat);
+            assert!(chat.form().is_some(), "{id}, {what}: still open");
+            let effects = escape(&mut chat, at(4));
+            assert!(executes(&effects).is_empty(), "{id}, {what}: {effects:?}");
+            assert!(chat.form().is_none());
+            assert_eq!(chat.session.transcript.len(), before, "{id}, {what}");
+            assert_eq!(chat.notice(at(5)), None, "{id}, {what}");
+        }
+    }
+}
+
+#[test]
+fn a_form_begun_and_closed_says_that_nothing_was_sent() {
+    let begins: [(&str, Presses); 3] = [
+        ("checkbox-form", |chat| {
+            typed(chat, " ", at(3));
+        }),
+        ("chain-text-step", |chat| {
+            typed(chat, "mistral-large", at(3));
+        }),
+        // Typed on one tab, closed from another.
+        ("scope-picker", |chat| {
+            typed(chat, "web", at(3));
+            key(chat, KeyCode::Right, at(3));
+        }),
+    ];
+    for (id, presses) in begins {
+        let (mut chat, _) = with_form(id);
+        presses(&mut chat);
+        assert!(executes(&escape(&mut chat, at(4))).is_empty(), "{id}");
+        let last = exchanges(&chat).pop().expect("a line");
+        assert_eq!(last.notes, ["Closed. Nothing was sent."], "{id}");
+        assert_eq!((last.line.as_str(), last.output.as_str()), ("", ""));
     }
 }
 
@@ -1222,7 +1297,10 @@ fn a_form_waiting_on_its_step_is_frozen_and_closing_it_says_the_step_goes_on() {
     assert_eq!(chat.composer.text(), "");
     escape(&mut chat, at(7));
     assert!(chat.form().is_none());
-    assert!(exchanges(&chat).last().expect("the note").notes[0].contains("finishes on the server"));
+    assert_eq!(
+        exchanges(&chat).last().expect("the note").notes,
+        ["Closed. The step already sent finishes on the backend."]
+    );
     // Its answer lands as output and opens nothing.
     answer(&mut chat, &form_fixture("model-picker")["response"], at(8));
     assert!(chat.form().is_none());
@@ -1238,7 +1316,7 @@ fn a_step_dismissed_before_it_was_sent_is_never_sent() {
     escape(&mut chat, at(5));
     assert_eq!(chat.commands_waiting(), 0);
     assert!(lines_run(&answer(&mut chat, &said("ok"), at(6))).is_empty());
-    assert!(exchanges(&chat)[1].notes[0].contains("nothing sent"));
+    assert_eq!(exchanges(&chat)[1].notes, ["Closed. Nothing was sent."]);
 }
 
 #[test]

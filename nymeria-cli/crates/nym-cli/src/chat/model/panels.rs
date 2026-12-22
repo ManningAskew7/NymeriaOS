@@ -287,9 +287,12 @@ impl Chat {
         }
     }
 
-    /// Escape or Ctrl+G (or a switch to another thread): the form closes,
-    /// nothing more is sent, and the transcript says so. A step waiting
-    /// behind another command is dropped; one the server has goes on there.
+    /// Escape or Ctrl+G (or a switch to another thread): the form closes
+    /// and nothing more is sent. A step waiting behind another command is
+    /// dropped; one the backend has goes on there. The transcript says so
+    /// only when there is something to say: a step was submitted, or the
+    /// user had begun to fill the form in. A menu opened to look at closes
+    /// without a word.
     pub(super) fn dismiss_form(&mut self) {
         let Some(open) = self.close_form() else {
             return;
@@ -319,14 +322,15 @@ impl Chat {
             .command_out
             .as_ref()
             .is_some_and(|out| out.origin == origin);
-        let title = open.form.title();
         let note = if sent {
-            format!("{title}: closed. The step already sent finishes on the server.")
+            "Closed. The step already sent finishes on the backend."
+        } else if open.form.is_busy() || open.form.is_started() {
+            "Closed. Nothing was sent."
         } else {
-            format!("{title}: closed, nothing sent.")
+            return;
         };
         self.session.command(CommandExchange {
-            notes: vec![note],
+            notes: vec![note.to_owned()],
             ..CommandExchange::default()
         });
     }
@@ -410,7 +414,23 @@ impl Chat {
         if self.form.is_some() {
             return None;
         }
-        let view = self.panel.view(self.composer.text(), &self.catalog)?;
+        let draft = self.composer.text();
+        let enter = self.panel.enter(draft, &self.catalog);
+        let view = self.panel.view(draft, &self.catalog)?;
+        let keys = match view.rows.get(view.selected) {
+            None => String::new(),
+            Some(_) if view.typing => "Enter run · Esc close".to_owned(),
+            Some(row) => {
+                // On a recalled entry the arrows walk the history.
+                let arrows = if self.composer.browsing_history() {
+                    ""
+                } else {
+                    "↑↓ move · "
+                };
+                let enter = enter_word(row.on_enter, enter.as_ref());
+                format!("{arrows}Tab complete · Enter {enter} · Esc close")
+            }
+        };
         let rows = view
             .rows
             .iter()
@@ -429,6 +449,7 @@ impl Chat {
         Some(SlashPanelView {
             rows,
             selected: view.selected,
+            keys,
         })
     }
 
@@ -470,6 +491,10 @@ impl Chat {
             ) => FormBody::Text(FormText {
                 label: label.to_owned(),
                 placeholder: placeholder.to_owned(),
+                instruction: match self.form.as_ref().map(|open| &open.local) {
+                    Some(Some(Local::Login(ask))) => ask.instruction(),
+                    _ => String::new(),
+                },
                 secret,
                 typed_chars: typed.chars().count(),
             }),
@@ -488,6 +513,19 @@ impl Chat {
             footer_hint: form.footer().to_owned(),
             busy: form.is_busy(),
         })
+    }
+}
+
+/// What Enter does to the selected row, for the panel's row of keys: the
+/// row's tag as a verb.
+const fn enter_word(on_enter: Option<OnEnter>, enter: Option<&Enter>) -> &'static str {
+    match (enter, on_enter) {
+        (Some(Enter::Fill(_)), _) => "fill in",
+        (_, Some(OnEnter::Picker | OnEnter::Menu)) => "open",
+        (_, Some(OnEnter::Confirm)) => "ask first",
+        (_, Some(OnEnter::View)) => "show",
+        // A command that takes arguments, written in already, is sent.
+        (_, Some(OnEnter::Acts | OnEnter::Args) | None) => "run",
     }
 }
 

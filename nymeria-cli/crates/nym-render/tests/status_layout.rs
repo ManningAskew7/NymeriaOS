@@ -26,8 +26,8 @@ const PYTHON_NAMES: &str = "activity, notice, context_percent, queued, thread, m
 
 fn unknown(name: &str) -> String {
     format!(
-        "Unknown segment: {name}. Built-in segments: {PYTHON_NAMES}; custom refs: \
-         text:<literal>, script:<command>"
+        "Unknown segment: {name}. The segments are {PYTHON_NAMES}. text:<words> shows words of \
+         your own, script:<command> the first line it prints."
     )
 }
 
@@ -132,19 +132,16 @@ fn refs_parse_as_the_python_client_normalizes_them() {
         );
     }
     let refused = [
-        ("", "Empty segment ref.".to_owned()),
-        ("   ", "Empty segment ref.".to_owned()),
-        (
-            "text:",
-            "text: ref needs a literal, e.g. text:hello".to_owned(),
-        ),
+        ("", "A segment name is missing.".to_owned()),
+        ("   ", "A segment name is missing.".to_owned()),
+        ("text:", "text: needs some text, e.g. text:hello".to_owned()),
         (
             "text:   ",
-            "text: ref needs a literal, e.g. text:hello".to_owned(),
+            "text: needs some text, e.g. text:hello".to_owned(),
         ),
         (
             "script: ",
-            "script: ref needs a command, e.g. script:~/bin/statusline.sh".to_owned(),
+            "script: needs a command, e.g. script:~/bin/statusline.sh".to_owned(),
         ),
         ("bogus", unknown("bogus")),
         (" Bogus ", unknown(" Bogus ")),
@@ -457,11 +454,11 @@ fn statusbar_set_pins_hides_and_resets_one_bar_at_a_time() {
         layout_of(None, &["cwd"], Some(&[])),
         "hidden"
     );
-    assert_eq!(change.notice, "Agent set turn summary line: OFF");
+    assert_eq!(change.notice, "Agent set turn line: OFF");
 
     let change = accepted(&start, json!({"bar": "turn", "segments": []}));
     assert_eq!(change.layout, layout_of(None, &["cwd"], None), "reset");
-    assert_eq!(change.notice, "Agent set turn summary line: defaults");
+    assert_eq!(change.notice, "Agent set turn line: defaults");
 
     let pinned = layout_of(Some(&["model"]), &[], None);
     let change = accepted(&pinned, json!({"bar": "TOP", "segments": []}));
@@ -499,7 +496,7 @@ fn the_notice_is_cleaned_and_cut_to_seventy_columns() {
 }
 
 #[test]
-fn every_refusal_answers_with_the_python_wording_and_changes_nothing() {
+fn every_refusal_is_an_error_result_and_changes_nothing() {
     let list = "segments must be a list of segment refs";
     let script = "script: segments cannot be pushed remotely; add them locally with /statusbar set";
     let top = "The top bar cannot be hidden; send an empty segments list to reset it to the \
@@ -548,11 +545,11 @@ fn every_refusal_answers_with_the_python_wording_and_changes_nothing() {
         (json!({"bar": "top", "segments": [null]}), top.into()),
         (
             json!({"bar": "top", "segments": ["model", ""]}),
-            "Empty segment ref.".into(),
+            "A segment name is missing.".into(),
         ),
         (
             json!({"bar": "under", "segments": ["text:  "]}),
-            "text: ref needs a literal, e.g. text:hello".into(),
+            "text: needs some text, e.g. text:hello".into(),
         ),
         (
             json!({"bar": "under", "segments": ["cwd", "bogus"]}),
@@ -603,13 +600,13 @@ fn an_unknown_command_type_is_an_error_result() {
 }
 
 #[test]
-fn a_layout_that_could_not_be_saved_is_reported_as_python_reports_it() {
+fn a_layout_that_could_not_be_saved_is_an_error_result_with_the_reason() {
     assert_eq!(
         cli_config_save_failed(&"disk full"),
         json!({
             "ok": false,
             "status": "error",
-            "error": "Could not persist the layout: disk full",
+            "error": "Could not save the layout: disk full",
         })
     );
 }

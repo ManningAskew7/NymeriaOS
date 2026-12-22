@@ -12,8 +12,8 @@
 ## Rust client
 
 - One write through `config::update`: the same removal and flag. A file that is not JSON, not an object, or of another `version` is left alone, the session stays connected, and the answer says `Not logged out, nothing changed: ...`.
-- The answer says what went: `Logged out: the saved login for <address> as <user> was removed.`, or that no saved login was active, or that there was none to remove; then `Not connected. Run /login to reconnect.`
-- The session is then signed out: a message or a server command is refused with `Not connected: /login or /reconnect first.`, and lines typed while the file was written come back to the composer.
+- The answer says what went: `Logged out: the saved login for <address> as <user> was removed.`, or that no saved login was active, or that there was none to remove; then `Run /login to connect again.`
+- The session is then signed out: a message or a server command is refused with `Not connected. Run /login or /reconnect.`, and lines typed while the file was written come back to the composer.
 
 ## Why
 

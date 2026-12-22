@@ -2125,7 +2125,7 @@ async fn a_download_arrives_in_parts_and_stops_at_its_limit() {
     );
     let refused = client(&backend).download("/w/f", 2 << 20).await;
     assert!(
-        matches!(&refused, Err(Error::Protocol(reason)) if reason == "the file is larger than 2 MiB"),
+        matches!(&refused, Err(Error::Protocol(reason)) if reason == "the file is larger than 2 MB"),
         "{refused:?}"
     );
 

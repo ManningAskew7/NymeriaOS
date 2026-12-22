@@ -15,6 +15,7 @@ use nym_core::state::{
     Artifact, AssistantMessage, CommandLevel, Diagnostic, Entry, ErrorNotice, Session, Step,
     ToolStatus, ToolStep,
 };
+use nym_core::text::{counted, size};
 use nym_term::caps::Clipboard;
 use nym_term::encode::clipboard_write;
 use serde_json::{Map, Value};
@@ -44,7 +45,7 @@ impl Chat {
         self.answer(text, output, level)
     }
 
-    /// `/copy [N | code]`: a reply to the clipboard, through the terminal,
+    /// `/copy [N|code]`: a reply to the clipboard, through the terminal,
     /// or first through a clipboard program of this machine where
     /// [`super::Terminal::native_first`] says so.
     pub(super) fn copy(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
@@ -78,10 +79,12 @@ impl Chat {
         let (Some(running), Some((label, copy))) = (self.local.take(), self.copying.take()) else {
             return;
         };
-        let chars = copy.chars().count();
         let (output, level) = match copied {
             Copied::Done(program) => (
-                format!("Copied {label} to the clipboard with {program} ({chars} chars)"),
+                format!(
+                    "Copied {label} to the clipboard with {program} ({}).",
+                    characters(&copy)
+                ),
                 CommandLevel::Success,
             ),
             Copied::NoTool => {
@@ -110,8 +113,10 @@ impl Chat {
         if bytes > COPY_LIMIT {
             return (
                 format!(
-                    "{before}The {label} is {bytes} bytes, more than the {COPY_LIMIT} a \
-                     terminal clipboard write carries here, so nothing was copied."
+                    "{before}Nothing was copied: {label} is {}, and a terminal takes {} at most \
+                     this way.",
+                    counted(bytes, "byte", "bytes"),
+                    counted(COPY_LIMIT, "byte", "bytes")
                 ),
                 CommandLevel::Error,
             );
@@ -120,28 +125,27 @@ impl Chat {
         if let Clipboard::Refused(reason) = route {
             return (
                 format!(
-                    "{before}Nothing was copied: {reason}. This client copies through the \
-                     terminal (OSC 52); use one that takes it, or select the text in \
-                     scrollback. If yours does take them, NYM_CLIPBOARD=osc52 sends them \
-                     anyway."
+                    "{before}Nothing was copied: {reason}. nym copies through the terminal \
+                     (OSC 52): use one that takes it, or select the text in the scrollback. If \
+                     this one takes it after all, NYM_CLIPBOARD=osc52 sends it anyway."
                 ),
                 CommandLevel::Error,
             );
         }
         self.clipboard_out = clipboard_write(copy, route);
-        let chars = copy.chars().count();
+        let much = characters(copy);
         let output = match route {
             Clipboard::Tmux => format!(
-                "Sent {label} to the clipboard through tmux ({chars} chars). It arrives when \
+                "Sent {label} to the clipboard through tmux ({much}). It arrives when \
                  tmux has set-clipboard on, or allow-passthrough on and the outer terminal \
                  takes clipboard writes."
             ),
             Clipboard::Unknown => format!(
-                "Sent {label} to the terminal's clipboard ({chars} chars). This terminal is \
+                "Sent {label} to the terminal's clipboard ({much}). This terminal is \
                  not known to take clipboard writes (OSC 52): if nothing arrived, it does not."
             ),
             Clipboard::Accepts | Clipboard::Refused(_) => {
-                format!("Copied {label} to clipboard ({chars} chars)")
+                format!("Copied {label} to the clipboard ({much}).")
             }
         };
         // Sent all the same, but not by the route tried first.
@@ -197,7 +201,7 @@ impl Chat {
                     (format!("{heading}\n{}", fenced(&body)), CommandLevel::Info)
                 }
                 None => (
-                    format!("No artifact matching '{reference}'."),
+                    format!("No artifact matching \"{reference}\". /artifacts list shows them."),
                     CommandLevel::Error,
                 ),
             }
@@ -253,7 +257,7 @@ fn copied(session: &Session, choice: Option<&str>) -> Result<(&'static str, Stri
         }
     }
     if replies.is_empty() {
-        return Err("No assistant responses in this thread yet.".to_owned());
+        return Err("There is no reply in this thread yet.".to_owned());
     }
     let (code, index) = match choice.map(str::to_lowercase).as_deref() {
         None => (false, 1),
@@ -261,26 +265,31 @@ fn copied(session: &Session, choice: Option<&str>) -> Result<(&'static str, Stri
         Some(number) if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) => {
             (false, number.parse().unwrap_or(usize::MAX))
         }
-        Some(_) => return Err("Usage: /copy [N | code]".to_owned()),
+        Some(_) => return Err(format!("Usage: {}", Owned::Copy.spec().usage)),
     };
     if index < 1 || index > replies.len() {
-        return Err(format!(
-            "Only {} assistant response(s) available.",
-            replies.len()
-        ));
+        return Err(match replies.len() {
+            1 => "There is only 1 reply to copy.".to_owned(),
+            count => format!("There are only {count} replies to copy."),
+        });
     }
     let text = replies.swap_remove(replies.len() - index);
     if text.trim().is_empty() {
-        return Err("Selected response is empty.".to_owned());
+        return Err("That reply has no text.".to_owned());
     }
     if !code {
-        return Ok(("response", text));
+        return Ok(("the reply", text));
     }
     let blocks = fenced_code(&text);
     if blocks.is_empty() {
-        return Err("No fenced code blocks found in the response.".to_owned());
+        return Err("There is no code block in the reply.".to_owned());
     }
-    Ok(("code blocks", blocks))
+    Ok(("the code blocks", blocks))
+}
+
+/// How much text went, for the answer.
+fn characters(text: &str) -> String {
+    counted(text.chars().count(), "character", "characters")
 }
 
 /// The bodies of the text's fenced code blocks, trimmed and joined by a
@@ -554,7 +563,7 @@ fn tool_detail(tool: &ToolStep) -> (String, String) {
     // The heading is read as markdown: the name goes in a code span, which
     // takes everything up to the next backtick as written.
     let name = name.replace('`', "");
-    (format!("Tool Details: `{name}` ({status})"), aligned(&rows))
+    (format!("Tool details: `{name}` ({status})"), aligned(&rows))
 }
 
 /// The wire word for a tool call's status, as the Python client keeps it.
@@ -576,7 +585,7 @@ fn error_detail(error: &ErrorNotice) -> (String, String) {
         ("content".to_owned(), Value::from(error.text.as_str())),
         ("details".to_owned(), Value::Object(error.details.clone())),
     ]));
-    ("Error Details".to_owned(), json(&payload))
+    ("Error details".to_owned(), json(&payload))
 }
 
 /// An event this client did not know or could not read.
@@ -595,12 +604,12 @@ fn diagnostic_detail(diagnostic: &Diagnostic) -> (String, String) {
             Value::from(diagnostic.source_type.as_str()),
         ),
     ]));
-    ("Diagnostic Details".to_owned(), json(&payload))
+    ("Diagnostic details".to_owned(), json(&payload))
 }
 
 fn thinking_detail(text: &str) -> (String, String) {
     let body = if text.is_empty() { "(empty)" } else { text };
-    ("Thinking Details".to_owned(), body.to_owned())
+    ("Thinking details".to_owned(), body.to_owned())
 }
 
 fn artifact_detail(artifact: &Artifact) -> (String, String) {
@@ -608,26 +617,15 @@ fn artifact_detail(artifact: &Artifact) -> (String, String) {
         ("Name", artifact.name.clone()),
         ("Path", artifact.path.clone()),
         ("MIME", artifact.mime_type.clone()),
-        ("Size", artifact.size_bytes.map(size).unwrap_or_default()),
+        (
+            "Size",
+            artifact
+                .size_bytes
+                .map(|bytes| size(u64::try_from(bytes).unwrap_or(0)))
+                .unwrap_or_default(),
+        ),
     ];
-    ("Artifact Details".to_owned(), aligned(&rows))
-}
-
-/// A byte count as the Python client's `format_size` writes it.
-fn size(bytes: i64) -> String {
-    #[allow(clippy::cast_precision_loss)] // A size shown to one decimal.
-    let mut size = bytes.max(0) as f64;
-    for unit in ["B", "KB", "MB"] {
-        if size < 1024.0 {
-            return if unit == "B" {
-                format!("{size:.0}B")
-            } else {
-                format!("{size:.1}{unit}")
-            };
-        }
-        size /= 1024.0;
-    }
-    format!("{size:.1}GB")
+    ("Artifact details".to_owned(), aligned(&rows))
 }
 
 /// `label  value` rows aligned on the widest label; a value of several

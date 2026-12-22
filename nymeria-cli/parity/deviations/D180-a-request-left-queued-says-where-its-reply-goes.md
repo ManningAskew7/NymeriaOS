@@ -10,7 +10,7 @@ When the backend queues this client's message behind a turn already running on t
 
 ## Rust client
 
-The same stream ending puts one notice in the transcript: `The message is queued behind a turn already running on this thread. Its reply will be in the thread's history.` The reply so far is closed as finished, the composer is free, and nothing is sent again.
+The same stream ending puts one notice in the transcript: `The message is queued behind a turn already running on this thread. Its reply will be in the thread.` The reply so far is closed as finished, the composer is free, and nothing is sent again.
 
 ## Why
 

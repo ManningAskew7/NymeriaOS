@@ -1,7 +1,7 @@
 //! The welcome panel printed when a session starts (the Python client's
 //! `rendering/welcome.py`, `_render_header_snapshot`): the wolf, the name,
-//! then one row per fact about the thread, and footers for configuration
-//! flags and sections the overview could not build.
+//! then one row per fact about the thread, footers for configuration flags
+//! and sections the overview could not build, and how to begin.
 //!
 //! A fact whose data is missing ([`None`]) has no row: a failed overview
 //! leaves the thread, the backend and the warning footer, never zero counts
@@ -13,7 +13,7 @@ use nym_core::row::{Attrs, Color, Row, Span, Style};
 use nym_core::text;
 
 use crate::overview::{adaptive_effort, first_number};
-use crate::plain::{collapse, fit_row, truncate};
+use crate::plain::{collapse, fit_row, truncate, wrap};
 use crate::status::Connection;
 use crate::theme::RenderCaps;
 
@@ -43,9 +43,10 @@ pub struct WelcomeInfo {
     /// Empty for a local backend.
     pub backend_url: String,
     pub connection: Connection,
-    /// Configuration flags for the `CONFIG` footer, most important first.
+    /// Configuration flags for the `Config` footer, most important first.
     pub flags: Vec<String>,
-    /// Overview sections that failed, for the `WARNING` footer.
+    /// What could not be read of the overview (the names of its sections),
+    /// for the `Warning` footer.
     pub failures: Vec<String>,
 }
 
@@ -116,6 +117,8 @@ pub struct UserInfo {
     pub role: String,
 }
 
+/// The panel's last lines: how to begin.
+const BEGIN: &str = "Type a message. / lists the commands, help lists the keys.";
 const MAX_WIDTH: usize = 79;
 const LABEL_WIDTH: usize = 11;
 /// Below this content width the label column drops its indent and narrows.
@@ -186,6 +189,10 @@ fn body_rows(info: &WelcomeInfo, width: usize, caps: RenderCaps) -> Vec<Row> {
         rows.push(rule(width, caps));
         rows.extend(footers);
     }
+    rows.push(rule(width, caps));
+    for line in wrap(BEGIN, width) {
+        rows.push(centered(&line, width, Style::fg(VALUE)));
+    }
     rows
 }
 
@@ -239,15 +246,21 @@ fn facts(info: &WelcomeInfo, caps: RenderCaps) -> Vec<(&'static str, String)> {
         out.push((
             "Tools",
             format!(
-                "{} tools{dot}{} mcp{dot}{} callable",
-                tools.builtin, tools.mcp, tools.callable
+                "{}{dot}{}{dot}{} callable",
+                text::counted(tools.builtin, "tool", "tools"),
+                text::counted(tools.mcp, "MCP tool", "MCP tools"),
+                tools.callable
             ),
         ));
     }
     if let Some(skills) = &info.skills {
         out.push((
             "Skills",
-            format!("{} skills{dot}{} kits", skills.skills, skills.kits),
+            format!(
+                "{}{dot}{}",
+                text::counted(skills.skills, "skill", "skills"),
+                text::counted(skills.kits, "kit", "kits")
+            ),
         ));
     }
     if let Some(todos) = &info.todos {
@@ -296,7 +309,7 @@ fn footers(info: &WelcomeInfo, width: usize, label_cols: usize) -> Vec<Row> {
         .map(|count| flags[..count].join("  "))
         .find(|joined| !joined.is_empty() && text::width(joined) <= room);
     if let Some(flags) = shown {
-        rows.push(labelled("CONFIG", &flags, width, label_cols));
+        rows.push(labelled("Config", &flags, width, label_cols));
     }
     let failures: Vec<String> = info
         .failures
@@ -306,8 +319,8 @@ fn footers(info: &WelcomeInfo, width: usize, label_cols: usize) -> Vec<Row> {
         .collect();
     if !failures.is_empty() {
         rows.push(labelled(
-            "WARNING",
-            &format!("fetch incomplete: {}", failures.join(", ")),
+            "Warning",
+            &format!("could not read {}", failures.join(", ")),
             width,
             label_cols,
         ));
@@ -407,7 +420,11 @@ fn context_text(context: &WelcomeContext, dot: &str) -> String {
         parts.push(format!("({percent:.0}%)"));
     }
     if let Some(count) = context.compactions {
-        parts.push(format!("{}{count} compactions", dot.trim_start()));
+        parts.push(format!(
+            "{}{}",
+            dot.trim_start(),
+            text::counted(count, "compaction", "compactions")
+        ));
     }
     if parts.is_empty() {
         "unknown".to_owned()
@@ -508,6 +525,41 @@ mod tests {
     }
 
     #[test]
+    fn one_of_a_thing_is_said_in_the_singular() {
+        let info = WelcomeInfo {
+            context: Some(WelcomeContext {
+                tokens: Some(2_000),
+                limit: Some(200_000),
+                percent: Some(1.0),
+                compactions: Some(1),
+            }),
+            tools: Some(ToolCounts {
+                builtin: 1,
+                mcp: 1,
+                callable: 0,
+            }),
+            skills: Some(SkillCounts { skills: 1, kits: 9 }),
+            ..WelcomeInfo::default()
+        };
+        let caps = RenderCaps {
+            unicode: true,
+            hyperlinks: false,
+            color: true,
+        };
+        let rows = facts(&info, caps);
+        let value = |label: &str| {
+            let found = rows.iter().find(|(name, _)| *name == label);
+            found.map(|(_, value)| value.as_str())
+        };
+        assert_eq!(
+            value("Context"),
+            Some("2,000 / 200,000 (1%) · 1 compaction")
+        );
+        assert_eq!(value("Tools"), Some("1 tool · 1 MCP tool · 0 callable"));
+        assert_eq!(value("Skills"), Some("1 skill · 9 kits"));
+    }
+
+    #[test]
     fn flags_fill_the_narrow_value_column() {
         // At 28 columns the content is 24 wide and the label column 9, so
         // 13 columns are left for flags: the first fits whole, the second
@@ -519,13 +571,14 @@ mod tests {
         let caps = RenderCaps {
             unicode: true,
             hyperlinks: false,
+            color: true,
         };
         let rows: Vec<String> = welcome_panel(&info, 28, caps)
             .iter()
             .map(Row::text)
-            .filter(|row| row.contains("CONFIG"))
+            .filter(|row| row.contains("Config"))
             .collect();
-        assert_eq!(rows, ["│ CONFIG   instructions    │"]);
+        assert_eq!(rows, ["│ Config   instructions    │"]);
     }
 
     #[test]

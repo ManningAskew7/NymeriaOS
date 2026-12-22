@@ -200,7 +200,7 @@ fn copy_on_this_machine_goes_through_a_clipboard_program() {
     let chars = REPLY.chars().count();
     session.wait_for_text(
         &format!(
-            "Copied response to the clipboard with {} ({chars} chars)",
+            "Copied the reply to the clipboard with {} ({chars} characters).",
             PROGRAM.0
         ),
         WAIT,
@@ -232,7 +232,7 @@ fn copy_over_ssh_goes_through_the_terminal_and_starts_no_program() {
     ];
     let mut session = open("paste-copy-ssh", &backend, &remote);
     session.send(b"/copy\r");
-    session.wait_for_text("Sent response to the terminal's clipboard", WAIT);
+    session.wait_for_text("Sent the reply to the terminal's clipboard", WAIT);
     wait_until("the clipboard write", || {
         !session.emu().clipboard_writes().is_empty()
     });

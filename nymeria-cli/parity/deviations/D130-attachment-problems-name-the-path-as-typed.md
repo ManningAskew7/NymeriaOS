@@ -12,7 +12,7 @@
 
 - On Enter, each problem names the path as the user typed it (quotes off): `Attachment not found: ~/notes/missing.md`, `Attachment is not a file: sub`. A file read again when its message is sent (or by `/retry`) has no typed form and is named by its full path.
 - A path or file name that would not fit the status bar's notice (60 cells, `Warning: ` first) is cut in its middle and keeps its end: the last part, the file name, whole when some of the start fits beside it (`~/proje.../missing-report.pdf`), else the start and the end of the name. The same for a file name in the type and size refusals (`Image an-imag...26.png is too large (11 MB; max 10 MB).`), the unclosed quote and a disk that did not answer. Short paths are Python's words exactly.
-- `/retry`'s refusal puts the problem first: `Attachment not found: /w/notes.md (/retry removed nothing)`.
+- `/retry`'s refusal puts the problem first: `Attachment not found: /w/notes.md. Nothing was removed.`
 
 ## Why
 

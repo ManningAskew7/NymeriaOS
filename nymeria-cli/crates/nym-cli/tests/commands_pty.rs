@@ -350,6 +350,8 @@ fn the_panel_opens_under_a_slash_and_tab_and_enter_run_its_row() {
         assert!(row("/model").contains("form"), "{}", row("/model"));
         assert!(row("/clear").contains("asks"), "{}", row("/clear"));
     }
+    // The last row names the keys; Enter's word is the selected row's.
+    session.wait_for_text("↑↓ move · Tab complete · Enter show · Esc close", WAIT);
     session.send(b"thread sh");
     session.wait_for_text("/thread show", WAIT);
     session.send(b"\t");
@@ -605,7 +607,9 @@ fn a_form_filters_submits_its_line_and_closes_on_the_answer() {
     session.send(b"/model\r");
     session.wait_for_text("Select model", WAIT);
     escape(&mut session);
-    session.wait_for_text("Select model: closed, nothing sent.", WAIT);
+    session.wait_for("the picker gone", WAIT, |emu| {
+        emu.count("Select model") == 0
+    });
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(executed(&backend).len(), 3);
     assert_eq!(composer_text(&session), "›");
@@ -636,7 +640,9 @@ fn secrets_typed_in_a_form_step_or_a_command_line_are_nowhere_on_screen_or_on_di
     // The chain's next step takes the form's place.
     session.wait_for_text("CLIProxy login", WAIT);
     escape(&mut session);
-    session.wait_for_text("closed, nothing sent", WAIT);
+    session.wait_for("the step gone", WAIT, |emu| {
+        emu.count("CLIProxy login") == 0
+    });
     session.send(b"/auth set OPENAI_API_KEY sk-LINE-SECRET-7654321\r");
     session.wait_for_text("Key saved.", WAIT);
     session.send(b"/thread show\r");
@@ -779,7 +785,7 @@ fn a_turn_left_by_a_switch_feeds_nothing_to_the_new_thread() {
     session.wait_for_text("STILL-ON-ONE", WAIT);
     session.send(b"/thread switch thread-2\r");
     session.wait_for_text("Switched to thread-2", WAIT);
-    session.wait_for_text("keeps running on the server", WAIT);
+    session.wait_for_text("keeps running on the backend", WAIT);
     // The turn left goes on, on its own thread.
     stream.send(
         json!({"type": "response", "content": "LATE-FROM-ONE", "thread_id": "thread-1", "seq": 3})
@@ -933,7 +939,7 @@ fn leaving_while_a_command_is_out_says_so() {
     assert!(
         lines
             .iter()
-            .any(|line| line == "/status is still running on the server; its result is not shown."),
+            .any(|line| line == "/status is still running on the backend; its result is not shown."),
         "{lines:#?}"
     );
     assert!(
@@ -963,7 +969,9 @@ fn panels_in_a_short_window_never_reach_scrollback() {
     session.wait_for_text("anthropic · 1.0M ctx", WAIT);
     session.wait_for_text("Enter apply · Esc cancel", WAIT);
     escape(&mut session);
-    session.wait_for_text("closed, nothing sent", WAIT);
+    session.wait_for("the picker gone", WAIT, |emu| {
+        emu.count("Enter apply · Esc cancel") == 0
+    });
     {
         let emu = session.emu();
         let all = emu.all_text().join("\n");

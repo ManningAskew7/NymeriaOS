@@ -105,7 +105,7 @@ struct Choice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Input<'a> {
     /// Typing filters the list. The panel shows the typed text
-    /// ([`Form::input_text`]) after `Filter: `, or the placeholder.
+    /// ([`Form::input_text`]) after `Filter: `, or the placeholder alone.
     Filter { placeholder: &'a str },
     /// Typing fills a value the composer shows (masked when `secret`); the
     /// panel only counts its characters. Python names the composer's prompt
@@ -162,7 +162,7 @@ pub enum Submit {
     Busy,
 }
 
-const FOOTER_BUSY: &str = "Working… · Esc dismiss";
+const FOOTER_BUSY: &str = "Working… · Esc hide (it still finishes)";
 const FOOTER_CHECKBOX: &str = "↑↓ move · Space toggle · Enter set · Esc close";
 const FOOTER_RADIO: &str = "↑↓ move · Enter set · Esc close";
 // A list tab on a rail names the keys that step between tabs, as the text
@@ -348,6 +348,31 @@ impl Form {
             Some((_, true, _)) => FOOTER_CHECKBOX_RAIL,
             Some((_, false, _)) => FOOTER_RADIO_RAIL,
         }
+    }
+
+    /// The user began to fill this form in: something is typed in one of
+    /// its tabs, or a checkbox differs from what the form opened with.
+    /// Moving through a list to look at it is not a start.
+    #[must_use]
+    pub fn is_started(&self) -> bool {
+        let typed = |text: &String| !text.trim().is_empty();
+        if typed(&self.input) || self.drafts.iter().any(typed) {
+            return true;
+        }
+        self.tabs
+            .iter()
+            .flat_map(|tab| &tab.fields)
+            .any(|field| match &field.kind {
+                Kind::List {
+                    multiple: true,
+                    choices,
+                } => self.checked.get(&field.key).is_some_and(|checked| {
+                    choices
+                        .iter()
+                        .any(|choice| choice.current != checked.contains(&choice.id))
+                }),
+                _ => false,
+            })
     }
 
     /// A submit is out: the panel is frozen until the result arrives.

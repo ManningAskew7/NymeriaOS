@@ -115,11 +115,11 @@ impl Chat {
             if !named.is_empty() {
                 who.push_str(&format!(" ({})", named.join(", ")));
             }
-            rows.push(("Token of", who));
+            rows.push(("Token belongs to", who));
         }
         rows.push(("Acting as", sanitize(&self.user_id).into_owned()));
         rows.push((
-            "Event feed",
+            "Live updates",
             if self.feed_down { "down" } else { "connected" }.to_owned(),
         ));
         let output = format!("Backend\n{}", fenced(&aligned(&rows)));
@@ -159,10 +159,7 @@ fn terminal_report(terminal: &Terminal, animation: bool, bursts: bool) -> String
                 sanitize(&terminal.term).into_owned()
             },
         ),
-        (
-            "Program",
-            terminal.program.unwrap_or("(not named)").to_owned(),
-        ),
+        ("Terminal", terminal.program.unwrap_or("unknown").to_owned()),
         (
             "Colors",
             match info.color {
@@ -187,10 +184,10 @@ fn terminal_report(terminal: &Terminal, animation: bool, bursts: bool) -> String
             .to_owned(),
         ),
         (
-            "Narrowed rows",
+            "When narrowed",
             match info.reflow {
-                Reflow::Rewraps => "re-wrapped",
-                Reflow::Truncates => "cut",
+                Reflow::Rewraps => "long rows wrap again",
+                Reflow::Truncates => "long rows are cut",
             }
             .to_owned(),
         ),

@@ -159,8 +159,8 @@ fn a_message_the_server_never_took_is_never_taken_back() {
         assert!(chat.form().is_none(), "{line}: nothing to ask");
         assert_eq!(
             last_answer(&chat).1,
-            "The last message was not sent: it went back to the composer when it failed. \
-             Nothing was removed.",
+            "Nothing was removed: the last message was never sent. It went back to the composer \
+             when it failed.",
             "{line}"
         );
         assert_eq!(user_messages(&chat), ["hello", "second"], "{line}");
@@ -185,7 +185,7 @@ fn a_message_refused_with_its_images_is_never_taken_back() {
     assert!(
         last_answer(&chat)
             .1
-            .starts_with("The last message was not sent")
+            .starts_with("Nothing was removed: the last message was never sent")
     );
 }
 
@@ -232,7 +232,7 @@ fn a_message_no_turn_of_its_own_ran_here_is_not_taken_back() {
         assert!(
             last_answer(&chat)
                 .1
-                .starts_with("The last message may not be in the thread"),
+                .starts_with("Nothing was removed: the last message may not be in the thread"),
             "{how}: {}",
             last_answer(&chat).1
         );
@@ -266,7 +266,7 @@ fn a_message_that_ran_on_another_thread_is_not_taken_back_here() {
     assert!(reads(&effects).is_empty() && rewinds(&effects).is_empty());
     assert_eq!(
         last_answer(&chat).1,
-        "The last message ran on thread Notes, not on this one. Nothing was removed."
+        "Nothing was removed: the last message ran on thread Notes, not on this one."
     );
 }
 
@@ -308,8 +308,8 @@ fn a_turn_that_ran_after_the_last_message_stops_the_rewind() {
                 last_answer(&chat),
                 (
                     line.to_owned(),
-                    "The thread changed since that message (something ran after it), so nothing \
-                     was removed. Reopen the thread to see it: /thread switch thread-1"
+                    "Nothing was removed: something ran in the thread after that message. /thread \
+                     switch thread-1 opens the thread again and shows it."
                         .to_owned(),
                     CommandLevel::Error
                 ),
@@ -342,7 +342,9 @@ fn a_thread_that_ends_with_a_different_message_is_not_rewound() {
         let effects = chat.history_read(Ok(history.clone()), at(21));
         assert!(rewinds(&effects).is_empty(), "{history}: {effects:?}");
         assert!(
-            last_answer(&chat).1.starts_with("The thread changed"),
+            last_answer(&chat)
+                .1
+                .starts_with("Nothing was removed: something ran in the thread"),
             "{history}"
         );
     }
@@ -356,8 +358,7 @@ fn a_history_that_cannot_be_read_rewinds_nothing() {
     assert!(rewinds(&effects).is_empty() && sends(&effects).is_empty());
     assert_eq!(
         last_answer(&chat).1,
-        "Could not read the thread to find the message to take back (connection refused). \
-         Nothing was removed."
+        "Nothing was removed: the thread could not be read (connection refused)."
     );
     assert!(chat.notice(at(22)).is_none(), "nothing running");
 }
@@ -462,7 +463,7 @@ fn a_retry_whose_file_is_gone_stops_before_anything_is_read_or_rewound() {
     assert_eq!(chat.composer.text(), "/retry", "the line stays");
     assert_eq!(
         notice_text(&chat, at(22)),
-        format!("Attachment not found: {NOTES} (/retry removed nothing)")
+        format!("Attachment not found: {NOTES}. Nothing was removed.")
     );
     assert_eq!(
         chat.notice(at(22)).map(|notice| notice.level),
@@ -523,16 +524,19 @@ fn retry_with_a_new_prompt_sends_it_exactly_as_typed() {
 }
 
 #[test]
-fn retry_without_an_exchange_or_a_thread_says_pythons_words() {
+fn retry_without_an_exchange_or_a_thread_says_there_is_nothing_to_send_again() {
     // R2.
     let mut chat = ready();
     let effects = run(&mut chat, "/retry", at(1));
     assert!(reads(&effects).is_empty());
-    assert_eq!(last_answer(&chat).1, "No user message found to retry.");
+    assert_eq!(last_answer(&chat).1, "There is no message to send again.");
     let mut chat = super::chat();
     chat.connected(connection(None), at(0));
     run(&mut chat, "/retry", at(1));
-    assert_eq!(last_answer(&chat).1, "No active thread is selected.");
+    assert_eq!(
+        last_answer(&chat).1,
+        "This thread has no messages yet. Send one first."
+    );
 }
 
 #[test]
@@ -572,7 +576,7 @@ fn retry_and_undo_wait_while_a_turn_runs_messages_wait_or_files_are_checked() {
         let name = line.split_whitespace().next().unwrap_or_default();
         assert_eq!(
             notice_text(&chat, at(42)),
-            format!("{name} has to wait: a message's files are being checked.")
+            format!("{name} has to wait: files are being checked.")
         );
     }
 }
@@ -641,7 +645,7 @@ fn undo_asks_quoting_the_message_the_history_named_then_reads_again_and_rewinds(
         (
             "/undo".to_owned(),
             "Removed the last exchange from the thread (2 messages). Its rows stay on screen; \
-             /redraw draws the transcript without it."
+             /redraw prints the transcript without it."
                 .to_owned(),
             CommandLevel::Success
         )
@@ -664,7 +668,11 @@ fn a_turn_that_ran_while_undo_asked_stops_the_rewind() {
     ]);
     let effects = chat.history_read(Ok(history), at(23));
     assert!(rewinds(&effects).is_empty(), "{effects:?}");
-    assert!(last_answer(&chat).1.starts_with("The thread changed"));
+    assert!(
+        last_answer(&chat)
+            .1
+            .starts_with("Nothing was removed: something ran in the thread")
+    );
     // The thread ending with another message of the same text is not it
     // either: the user agreed to the one quoted.
     let mut chat = answered();
@@ -715,7 +723,7 @@ fn undo_with_yes_does_not_ask_and_other_words_are_a_usage_error() {
     assert_eq!(last_answer(&chat).1, "Usage: /undo [--yes]");
     let mut chat = ready();
     run(&mut chat, "/undo --yes", at(1));
-    assert_eq!(last_answer(&chat).1, "No exchange to undo.");
+    assert_eq!(last_answer(&chat).1, "There is nothing to undo.");
 }
 
 #[test]
@@ -763,11 +771,11 @@ fn a_rewind_that_removed_nothing_drops_nothing_and_sends_nothing() {
     for (line, said) in [
         (
             "/retry",
-            "Nothing was removed: the server had nothing to take back. Nothing was sent again.",
+            "Nothing was removed: the backend had nothing to take back. Nothing was sent again.",
         ),
         (
             "/undo --yes",
-            "Nothing was removed: the server had nothing to take back.",
+            "Nothing was removed: the backend had nothing to take back.",
         ),
     ] {
         let mut chat = answered();
@@ -809,7 +817,7 @@ fn while_the_thread_is_read_or_rewound_nothing_typed_starts_and_no_command_runs(
     assert_eq!(submit(&mut chat, "still too soon", at(25)), []);
     assert_eq!(
         notice_text(&chat, at(26)),
-        "Not sent yet: the thread is being rewound."
+        "Not sent yet: the last exchange is being removed."
     );
     let effects = chat.rewound(Ok(2), at(30));
     assert_eq!(
@@ -847,7 +855,8 @@ fn a_message_sent_into_the_turn_is_taken_back_by_its_queued_input() {
 }
 
 #[test]
-fn a_rewinds_refusal_is_the_servers_detail_or_pythons_fallback() {
+fn a_failed_rewind_says_what_became_of_the_thread_first() {
+    let failed = |error: &Error| rewind_failed("http://127.0.0.1:8000", error);
     let rejected = |status: u16, message: &str, code: Option<&str>| {
         Error::Rejected(Rejection {
             status,
@@ -857,18 +866,29 @@ fn a_rewinds_refusal_is_the_servers_detail_or_pythons_fallback() {
         })
     };
     let gone = "Rewind target not found in thread state.";
-    assert_eq!(rewind_failed(&rejected(404, gone, None)), gone);
+    // Refused: nothing changed, and the backend's own sentence says why.
     assert_eq!(
-        rewind_failed(&rejected(422, "{\"x\": 1}", Some("bad"))),
-        "Rewind failed (HTTP 422)."
+        failed(&rejected(404, gone, None)),
+        format!("Nothing was removed: {gone}")
+    );
+    // A refusal without a sentence of its own: its status.
+    assert_eq!(
+        failed(&rejected(422, "{\"x\": 1}", Some("bad"))),
+        "Nothing was removed: HTTP 422."
     );
     assert_eq!(
-        rewind_failed(&rejected(502, "<html>bad gateway</html>", None)),
-        "Rewind failed (HTTP 502)."
+        failed(&rejected(404, "  ", None)),
+        "Nothing was removed: HTTP 404."
     );
+    // Never reached the backend: nothing changed either, and no errno.
     assert_eq!(
-        rewind_failed(&rejected(404, "  ", None)),
-        "Rewind failed (HTTP 404)."
+        failed(&Error::Unreachable("connection refused".to_owned())),
+        "Nothing was removed: nothing answers at http://127.0.0.1:8000 (connection refused)."
+    );
+    // Taken and then failed, or never answered: it may have been removed.
+    assert_eq!(
+        failed(&rejected(502, "<html>bad gateway</html>", None)),
+        "Could not confirm the removal: HTTP 502."
     );
 }
 
@@ -933,7 +953,7 @@ fn after_a_scheduled_tasks_turn_drawn_here_a_rewind_says_so_and_asks_nothing() {
             last_answer(&chat),
             (
                 line.to_owned(),
-                "A background task ran after the last message, so nothing was removed.".to_owned(),
+                "Nothing was removed: a background task ran after the last message.".to_owned(),
                 CommandLevel::Error
             ),
             "{line}"

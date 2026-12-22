@@ -47,12 +47,12 @@ use nym_core::state::{
     CommandLevel, Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus,
 };
 use nym_core::steering::{Message, MessageId, Steering, Ticket};
-use nym_core::text::sanitize;
+use nym_core::text::{sanitize, sentence};
 use nym_core::watch::{self, FeedEvent, Watch};
 use nym_protocol::{Delivery, Identity, ThreadOverview, shown_address};
 use nym_render::status::{
     Activity, ActivityPhase, Connection as LinkState, LayoutChange, NoticeLevel, StatusBarLayout,
-    StatusNotice,
+    StatusNotice, notice_is_cut,
 };
 use nym_render::theme::DEFAULT_TOOL_ICON;
 use nym_render::{Theme, TranscriptOptions};
@@ -109,6 +109,16 @@ pub const SECOND_TICK: Duration = Duration::from_secs(1);
 /// model call that does not reason, is composing a tool call.
 const QUIET_TYPING: Duration = Duration::from_millis(1500);
 const QUIET_PROCESSING: Duration = Duration::from_millis(1000);
+
+/// Nothing can be asked of the backend until the user signs in or connects
+/// again.
+pub(in crate::chat) const NOT_CONNECTED: &str = "Not connected. Run /login or /reconnect.";
+/// Nothing can be asked of the backend yet, and the loader keeps trying.
+const STILL_TRYING: &str = "Not connected yet; still trying.";
+/// A command that works on the thread's messages, before the first one.
+const NO_THREAD: &str = "This thread has no messages yet. Send one first.";
+/// One event of a turn's stream was dropped for its size.
+const TOO_LARGE: &str = "Skipped part of a reply: too large to read.";
 
 /// Where the launch stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -738,10 +748,7 @@ impl Chat {
                 .filter(|holder| !holder.is_empty());
             return working(
                 ActivityPhase::Waiting,
-                holder.map_or_else(
-                    || "thread lock".to_owned(),
-                    |holder| format!("thread lock: {holder}"),
-                ),
+                format!("for {}", holder.unwrap_or("another turn")),
             );
         }
         if let Some(message) = &self.session.turn.compacting {
@@ -928,7 +935,7 @@ impl Chat {
                         // Nothing can be asked: the server has no way to
                         // stop a command. Said rather than pretended.
                         let text =
-                            format!("{} cannot be stopped: the server finishes it.", out.words);
+                            format!("{} cannot be stopped: the backend finishes it.", out.words);
                         self.say(&text, now);
                     }
                     Vec::new()
@@ -964,7 +971,7 @@ impl Chat {
                 self.set_draft(text);
                 None
             }
-            Err(reason) => Some(format!("Editor: {reason}")),
+            Err(reason) => Some(reason),
         };
         self.handed_back(failed, now);
     }
@@ -1005,47 +1012,35 @@ impl Chat {
     /// the thread a switch left, or a connection change, is on its way.
     fn say_why_it_waits(&mut self, now: Duration) {
         let waiting = self.steering.rows().iter().filter(|row| !row.sent).count();
-        let until = if let Some(left) = &self.leaving {
-            format!(
-                "the message for thread {} has reached the server",
-                sanitize(&left.thread_id)
-            )
+        let until = if self.leaving.is_some() {
+            "the other thread's message is".to_owned()
         } else if let Some(linking) = &self.linking {
             format!("{} has answered", linking.words)
         } else {
             return;
         };
-        self.say(
-            &format!("Queued ({waiting} waiting): sent once {until}."),
-            now,
-        );
+        self.say(&format!("Queued ({waiting}): sent once {until}."), now);
     }
 
     /// Nothing can be sent in this session as it is: said, and the text
     /// stays where it can be copied, not promised a send.
     pub(super) fn cannot_send(&mut self, now: Duration) -> bool {
-        let why = match self.phase {
-            Phase::Stuck => "Not connected, so this cannot be sent. The reason is above.",
-            Phase::SignedOut => "Not connected: /login or /reconnect first.",
-            Phase::Connecting | Phase::Waiting | Phase::Ready => return false,
-        };
-        self.warn(why, now);
-        true
+        let held = matches!(self.phase, Phase::Stuck | Phase::SignedOut);
+        if held {
+            self.warn(NOT_CONNECTED, now);
+        }
+        held
     }
 
     /// A thread a command switched to is loading: a message typed now could
     /// only be steered into the turn of the thread being left, so it stays
     /// in the composer until the thread is open.
     fn switch_loading(&mut self, now: Duration) -> bool {
-        let Some(switching) = &self.switching else {
-            return false;
-        };
-        let text = format!(
-            "Thread {} is opening: send this once it is open.",
-            sanitize(&switching.thread_id)
-        );
-        self.warn(&text, now);
-        true
+        let loading = self.switching.is_some();
+        if loading {
+            self.warn("Not sent: the thread is still opening. Try again.", now);
+        }
+        loading
     }
 
     /// One of `/login`'s steps, the question about leaving, or `/undo`'s,
@@ -1110,7 +1105,10 @@ impl Chat {
         let news = self.awaited.as_deref() != Some(reason);
         if news {
             self.awaited = Some(reason.to_owned());
-            self.add_note(format!("{reason} Waiting for it."));
+            self.add_note(format!(
+                "{} Trying again; you can type meanwhile.",
+                sentence(reason)
+            ));
         }
         news || phase != Phase::Waiting
     }
@@ -1265,10 +1263,7 @@ impl Chat {
                 effects
             }
             TurnUpdate::Oversized => {
-                self.warn(
-                    "The backend sent a message too large to read; it was skipped.",
-                    now,
-                );
+                self.warn(TOO_LARGE, now);
                 Vec::new()
             }
             TurnUpdate::Rejoining { .. } => {
@@ -1303,7 +1298,11 @@ impl Chat {
             .find(|text| !text.trim().is_empty())
             .map_or("Unknown error", |text| text.trim())
             .to_owned();
-        self.set_notice(&said, NoticeLevel::Error, now);
+        let notice = StatusNotice {
+            text: said,
+            level: NoticeLevel::Error,
+        };
+        self.show_notice(notice, now);
     }
 
     /// A first turn names its thread; a thread that had a title keeps it.
@@ -1358,7 +1357,7 @@ impl Chat {
         if left_queued && !busy.saw_done {
             self.note_in_transcript(
                 "The message is queued behind a turn already running on this thread. Its reply \
-                 will be in the thread's history.",
+                 will be in the thread.",
             );
         }
         let unsent = end.delivery == Delivery::NotSent || busy.refused;
@@ -1403,8 +1402,8 @@ impl Chat {
                 format!("The message for thread {thread} was not sent; it is back in the composer.")
             }
             TurnUpdate::Ended(_) => format!(
-                "The message for thread {thread} may not have reached the server; if it did, its \
-                 reply will be in that thread's history."
+                "The message for thread {thread} may not have reached the backend; if it did, its \
+                 reply will be in that thread."
             ),
             // Its claim, and its request's error, which its end follows:
             // the thread left's, not this one's.
@@ -1501,7 +1500,7 @@ impl Chat {
                 return None;
             }
             self.feed_error = Some(line.to_owned());
-            self.note_in_transcript(&format!("Backend event feed: {line}"));
+            self.note_in_transcript(&format!("Live updates: {line}"));
             return Some(Vec::new());
         }
         // A prompt, for any thread: a form here, a notice for another.
@@ -1625,11 +1624,40 @@ impl Chat {
         self.set_notice(text, NoticeLevel::Warning, now);
     }
 
+    /// Says it in the bar; one the bar cuts is also written to the
+    /// transcript.
     fn set_notice(&mut self, text: &str, level: NoticeLevel, now: Duration) {
         let notice = StatusNotice {
             text: text.to_owned(),
             level,
         };
+        self.keep_long(&notice);
+        self.show_notice(notice, now);
+    }
+
+    /// A notice the bar has no room for is written to the transcript, where
+    /// all of it can be read: what to do about it is at its end. Said again
+    /// while it still shows, or right after, it is not written twice.
+    fn keep_long(&mut self, notice: &StatusNotice) {
+        let showing = self
+            .notice
+            .as_ref()
+            .is_some_and(|timed| timed.notice == *notice);
+        if showing || !notice_is_cut(notice) {
+            return;
+        }
+        if !self.shows_transcript() {
+            self.add_note(notice.text.clone());
+        } else if !matches!(
+            self.session.transcript.last(),
+            Some(Entry::Notice(last)) if last.text == notice.text
+        ) {
+            self.note_in_transcript(&notice.text);
+        }
+    }
+
+    /// Shows it in the bar alone, for as long as a notice shows.
+    fn show_notice(&mut self, notice: StatusNotice, now: Duration) {
         if let Some(away) = &mut self.away {
             away.say(notice.clone());
         }
@@ -1647,8 +1675,7 @@ const IMAGES_NOT_QUEUED: &str = "queue_image_attachments_unsupported";
 /// The line for a turn this session stopped following on a thread switch.
 fn keeps_running(thread_id: &str) -> String {
     format!(
-        "The turn on thread {} keeps running on the server; its reply will be in that thread's \
-         history.",
+        "The turn on thread {} keeps running on the backend; its reply will be in that thread.",
         sanitize(thread_id)
     )
 }
@@ -1710,11 +1737,21 @@ const FEED_SYNC_TYPES: [&str; 18] = [
 ];
 
 /// The bare word `help`: the keys. `/help` lists the commands.
-const KEY_HELP: &str = "Enter sends; Ctrl+J or Alt+Enter starts a new line. Ctrl+C clears the draft, or \
-                        stops a running turn (so does Esc). Ctrl+D on an empty draft leaves. Up and Down \
-                        walk the history, Ctrl+R searches it, Ctrl+X Ctrl+E opens $EDITOR, Ctrl+L redraws. \
-                        Type / for the commands (Tab completes, Enter runs, Esc closes the list); /help \
-                        lists them all. The bare words exit, quit, q and clear work too.";
+const KEY_HELP: &str = "\
+| Key | What it does |
+| --- | --- |
+| Enter | Sends the message |
+| Ctrl+J, Alt+Enter | Starts a new line |
+| / | Lists the commands; its last row says what Enter does |
+| @path | Attaches a file, after your text; Tab completes the path |
+| Esc, Ctrl+C | Stops the running turn; with none, Ctrl+C clears the draft |
+| Up, Ctrl+R | Finds an earlier message; Ctrl+R searches |
+| Down | At the end of the draft, takes queued messages back |
+| Ctrl+X Ctrl+E | Opens the draft in your editor |
+| Ctrl+L | Prints the transcript again |
+| Ctrl+D | Leaves, on an empty draft |
+
+`/help` lists the commands. `exit`, `quit`, `q` and `clear` work without the slash too.";
 
 #[cfg(test)]
 mod tests;

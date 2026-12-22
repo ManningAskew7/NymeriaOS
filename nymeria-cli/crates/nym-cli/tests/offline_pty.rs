@@ -64,7 +64,7 @@ fn a_launch_whose_backend_is_gone_names_one_that_answers_elsewhere_and_login_goe
         "{shown}"
     );
     assert!(
-        shown.contains("Cannot reach http://127.0.0.1:1 (from the saved login)"),
+        shown.contains("Nothing answers at http://127.0.0.1:1 (the saved login's address)"),
         "{shown}"
     );
     session.wait_for_text("Waiting for the backend", WAIT);
@@ -92,7 +92,7 @@ fn a_launch_whose_backend_is_gone_names_one_that_answers_elsewhere_and_login_goe
     // Doing what the hint says asks for a token first: the one saved is for
     // the address that has gone, and whoever answers here never gets it.
     session.send(format!("/login {url}\r").as_bytes());
-    session.wait_for_text("API token", WAIT);
+    session.wait_for_text("type or paste the token above", WAIT);
     let saved = || std::fs::read_to_string(home.join("cli.json")).expect("cli.json");
     let before = saved();
     assert_eq!(other.requests().len(), 1, "{:?}", other.requests());
@@ -136,9 +136,9 @@ fn a_login_that_fails_in_a_session_names_a_backend_that_answers_elsewhere() {
     let mut session = start(test, "", &environment, 160, 40);
     session.wait_for_text(READY, WAIT);
     session.send(b"/login http://127.0.0.1:1\r");
-    session.wait_for_text("API token", WAIT);
+    session.wait_for_text("type or paste the token above", WAIT);
     session.send(b"nym_typed\r");
-    session.wait_for_text("Cannot reach http://127.0.0.1:1", WAIT);
+    session.wait_for_text("Nothing answers at http://127.0.0.1:1", WAIT);
     session.wait_for_text("A backend answers at", WAIT);
     let shown = flat(&session);
     assert!(
@@ -204,7 +204,7 @@ fn an_address_that_answers_and_is_no_backend_reads_api_error() {
     let test = "offline-not-a-backend";
     save_login(&fresh_home(test), &web.base_url());
     let session = start(test, "", &[], 120, 30);
-    session.wait_for_text("Cannot reach", WAIT);
+    session.wait_for_text("Could not connect to", WAIT);
     session.wait_for_text("api error", WAIT);
     assert_eq!(session.emu().count("disconnected"), 0);
     assert_eq!(session.emu().count("Waiting for the backend"), 0);
@@ -233,7 +233,7 @@ fn a_launch_that_ends_for_its_address_names_the_other_backend_under_the_error() 
     let error = after
         .iter()
         .position(|line| {
-            line.starts_with("Error: Cannot reach http://127.0.0.1:1 (set by --api-url)")
+            line.starts_with("Error: Nothing answers at http://127.0.0.1:1 (set by --api-url)")
         })
         .unwrap_or_else(|| panic!("no error in {after:#?}"));
     assert_eq!(
@@ -334,7 +334,11 @@ fn help_without_a_connection_comes_from_the_catalog_kept_on_disk() {
         let thread = thread.expect("the Thread line");
         assert!(thread.contains("/thread"), "{thread}");
         assert!(emu.count("/think") >= 1);
-        assert_eq!(emu.count("Enter sends;"), 0, "the commands, not the keys");
+        assert_eq!(
+            emu.count("Sends the message"),
+            0,
+            "the commands, not the keys"
+        );
     }
     session.send(b"/help all llm\r");
     session.wait_for_text("Set reasoning", WAIT);
@@ -359,7 +363,7 @@ fn a_token_that_dies_under_a_session_is_named_as_the_trouble_with_what_to_do() {
     let mut session = support::start_connected(test, &backend, "-r thread-1", 160, 40);
     session.wait_for_text(READY, WAIT);
     let said = format!(
-        "{url} rejected the token (HTTP 401: Invalid API key): it has probably expired or been \
+        "{url} refused the token (HTTP 401: Invalid API key): it has probably expired or been \
          revoked. Run /login in nym with a new one"
     );
     session.send(b"/model list\r");
@@ -372,7 +376,7 @@ fn a_token_that_dies_under_a_session_is_named_as_the_trouble_with_what_to_do() {
     // A message says the same.
     session.send(b"hello\r");
     session.wait_for("the message's answer", WAIT, |emu| {
-        emu.count("rejected the token") == 2
+        emu.count("refused the token") == 2
     });
     assert_eq!(
         flat(&session).matches(&said).count(),

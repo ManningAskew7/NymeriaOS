@@ -19,7 +19,7 @@ use nym_protocol::{Delivery, StopOutcome, StopStatus, Withdrawal};
 use nym_render::status::{NoticeLevel, StatusNotice};
 
 use super::attach::{Attached, pill};
-use super::{Busy, Chat, Effect, Phase, TimedNotice};
+use super::{Busy, Chat, Effect, Phase, TOO_LARGE, TimedNotice, info};
 use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
 
 /// The notice a recall shows while its withdrawals are out. The machine says
@@ -169,6 +169,7 @@ impl Chat {
                             steered: true,
                             // Only text goes into a running turn.
                             files: Vec::new(),
+                            comes_back: false,
                         },
                     });
                 }
@@ -187,7 +188,10 @@ impl Chat {
                 steering::Effect::HandBack { texts } => effects.extend(self.returned(&texts)),
                 steering::Effect::Notice { level, text } => {
                     let level = match level {
-                        Level::Info if warned => continue,
+                        Level::Info if warned => {
+                            self.keep_long(&info(&text));
+                            continue;
+                        }
                         Level::Info => NoticeLevel::Info,
                         Level::Warning => {
                             warned = true;
@@ -262,6 +266,7 @@ impl Chat {
                 claim_first,
                 steered: false,
                 files,
+                comes_back: true,
             },
         });
         effects
@@ -355,10 +360,7 @@ impl Chat {
                 Vec::new()
             }
             TurnUpdate::Oversized => {
-                self.warn(
-                    "The backend sent a message too large to read; it was skipped.",
-                    now,
-                );
+                self.warn(TOO_LARGE, now);
                 Vec::new()
             }
             TurnUpdate::Read
@@ -460,13 +462,13 @@ impl Chat {
 /// What the answer to the user's stop says on the way out.
 const COULD_NOT_STOP: &str =
     "Could not reach the backend to stop the turn; it may still be running.";
-const NOTHING_RAN: &str = "Nothing was running on the thread.";
+const NOTHING_RAN: &str = "Nothing was running.";
 const TOO_EARLY: &str = "The stop came before the turn started; the turn may still run.";
 const STOPPED: &str = "The turn was stopped.";
 const TAKEN_BACK: &str =
     "The message was taken back out of the queue; the turn ahead of it keeps running.";
-const LEFT_THE_QUEUE: &str = "The message had left the queue before it could be taken back; its reply will be in the thread.";
-const NOT_TAKEN_BACK: &str = "Could not take the message back; it is still queued on the server.";
+const LEFT_THE_QUEUE: &str = "The message was already picked up; its reply will be in the thread.";
+const NOT_TAKEN_BACK: &str = "Could not take the message back; it is still queued on the backend.";
 
 impl Busy {
     const fn new(id: MessageId, thread_id: String, message: String, sent: bool) -> Self {

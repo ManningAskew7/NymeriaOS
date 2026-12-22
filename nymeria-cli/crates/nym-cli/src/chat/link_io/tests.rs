@@ -468,7 +468,7 @@ async fn a_token_issued_for_a_login_whose_save_fails_is_revoked() {
     assert!(
         said.iter()
             .any(|line| line.starts_with("The login could not be saved (")
-                && line.ends_with("The long-lived token issued for it was revoked.")),
+                && line.ends_with("The long-lived token created for it was revoked.")),
         "{said:?}"
     );
     assert!(!format!("{said:?}").contains("nym_issued_token"));
@@ -482,7 +482,8 @@ async fn reconnect_uses_the_saved_login_and_says_so_without_one() {
     let url = backend.base_url();
     let done = run(Link::Reconnect { first: false }, here(&scratch, &url, None)).await;
     assert!(
-        matches!(&done.0, LinkOutcome::Failed(text) if text == "No saved connection to reconnect to. Run /login first."),
+        matches!(&done.0, LinkOutcome::Failed(text) if text == "There is no saved login to \
+                                                                reconnect with. Run /login."),
         "{:?}",
         done.0
     );
@@ -673,7 +674,7 @@ async fn an_account_switch_acts_as_the_user_with_the_same_token_and_saves_nothin
         here(&scratch, &url, Some(TOKEN)),
     )
     .await;
-    assert_eq!(linked(&done).said[0].0, "Switched account: robin Robin");
+    assert_eq!(linked(&done).said[0].0, "Now acting as robin (Robin).");
     assert_eq!(linked(&done).place.user_id, "robin");
     let me = backend
         .requests()
@@ -713,8 +714,8 @@ fn logout_says_what_it_removed_and_refuses_a_file_it_cannot_read() {
     let said = logout(Some(&scratch.config())).expect("removed");
     assert_eq!(
         said,
-        "Logged out: the saved login for http://localhost:8010 as default was removed. Not \
-         connected. Run /login to reconnect."
+        "Logged out: the saved login for http://localhost:8010 as default was removed. Run /login \
+         to connect again."
     );
     assert!(!said.contains("nym_saved"));
     assert!(
@@ -804,7 +805,7 @@ async fn a_login_that_reaches_nobody_names_a_backend_that_answers_elsewhere_here
     let done = run(login_to(dead, Some(TOKEN)), here).await;
     let said = failure(&done);
     assert!(
-        said.starts_with("Cannot reach http://127.0.0.1:1: "),
+        said.starts_with("Nothing answers at http://127.0.0.1:1: "),
         "{said}"
     );
     let hint = format!(" {}", nearby::hint(&other.base_url()));

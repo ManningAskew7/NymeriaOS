@@ -14,7 +14,7 @@
 - `open` resolves the same way from the artifacts the session holds (its thread's history is already loaded); it does not fetch the history again.
 - `download <index-or-path> [--output PATH] [--force]` saves the file: into the current directory by default, or at `--output` (a directory, or a path ending in a separator, takes the name inside). The name is the artifact's (its name, else its path's last segment), made one safe path component: only what follows the last separator is kept, control characters and the characters Windows refuses become `_`, leading and trailing dots and spaces go (an empty name becomes `artifact`), a Windows device name gets a `_` in front, and it is cut at 200 bytes. `Content-Disposition` is never read.
 - The body streams into a private temporary file (owner-only) beside the destination, capped at 50 MiB, and is put in place without replacing anything there, a link included, unless `--force`; a file over the cap, or a failure, leaves nothing behind.
-- The answer gives the saved path: `Downloaded artifact: <name> (<size> bytes, <type>) to <path>`. No program is run on the file.
+- The answer gives the saved path, on a row of its own so that it can be copied whole: `Downloaded <name> (<size>, <type>) to`, then `<path>`. No program is run on the file.
 
 ## Why
 

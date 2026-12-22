@@ -17,6 +17,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 use super::handoff::Ran;
+use crate::files::io_reason;
 
 /// The file the transcript is written to.
 pub const FILE: &str = "transcript.txt";
@@ -124,7 +125,13 @@ pub(super) fn executable(path: &Path) -> bool {
 pub fn run(pager: &Pager, file: &Path, asks: &Receiver<Ask>) -> Ran {
     let mut child = match command(pager, file).spawn() {
         Ok(child) => child,
-        Err(error) => return Ran::failed(format!("could not run `{}` ({error})", pager.name())),
+        Err(error) => {
+            return Ran::failed(format!(
+                "Could not run the pager `{}`: {}.",
+                pager.name(),
+                io_reason(&error)
+            ));
+        }
     };
     let status = loop {
         match child.try_wait() {
@@ -143,10 +150,14 @@ pub fn run(pager: &Pager, file: &Path, asks: &Receiver<Ask>) -> Ran {
         }
     };
     match status {
-        Ok(status) => Ran::ended(status, |status| {
-            format!("The pager `{}` ended with {status}.", pager.name())
+        Ok(status) => Ran::ended(status, |ending| {
+            format!("The pager `{}` {ending}.", pager.name())
         }),
-        Err(error) => Ran::failed(format!("lost `{}` ({error})", pager.name())),
+        Err(error) => Ran::failed(format!(
+            "Lost track of the pager `{}`: {}.",
+            pager.name(),
+            io_reason(&error)
+        )),
     }
 }
 

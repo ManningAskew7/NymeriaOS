@@ -26,6 +26,7 @@
 use std::path::PathBuf;
 
 use nym_core::event::{Event, JsonMap, Parsed};
+use nym_core::text::{sentence, size};
 use nym_core::turn::{AttachEnd, Ending, Rejoin, StatusReport, Step, StreamEnd, TurnStream};
 use nym_protocol::{Client, Delivery, Error, EventStream, Rejection, StreamItem};
 use serde_json::Value;
@@ -54,6 +55,9 @@ pub struct TurnRequest {
     /// Files to attach, read when the request is made. One that cannot be
     /// sent sends nothing.
     pub files: Vec<PathBuf>,
+    /// The session's rule: a message that never left goes back to the
+    /// composer. Its error says so.
+    pub comes_back: bool,
 }
 
 /// What the driver hands out, in order.
@@ -168,8 +172,9 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
     };
     if request.claim_first {
         if let Err(error) = client.claim(thread_id).await {
-            let why = request_failed(client.base_url(), &error);
-            let content = format!("Cannot start a new thread: {why}");
+            let why = sentence(&request_failed(client.base_url(), &error));
+            let lead = "Could not start a new thread, so the message was not sent";
+            let content = format!("{lead}: {why}{}", back(request));
             out.event(request_error(thread_id, &content, &error));
             return Delivery::NotSent;
         }
@@ -182,10 +187,7 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
     let stream = match sent {
         Ok(stream) => stream,
         Err(error) => {
-            let content = match &error {
-                Error::Rejected(rejection) if rejection.status == 413 => too_large(rejection),
-                _ => request_failed(client.base_url(), &error),
-            };
+            let content = send_failed(client.base_url(), request, &error);
             out.event(request_error(thread_id, &content, &error));
             return delivery(&error);
         }
@@ -247,7 +249,7 @@ async fn rejoin(
 
 /// Why a turn this client did not start is read from where it stands (the
 /// `turn_lost` details).
-const FOLLOWING: &str = "following the end of a turn this client did not start";
+const FOLLOWING: &str = "following the end of a turn nym did not start";
 
 /// Starts reading a turn this client did not start on `thread_id`: from its
 /// first payload when `from_seq` is `None` (`Rejoin::watch`: an attached
@@ -359,10 +361,42 @@ async fn read_attach(
 /// Whether the backend may have taken a message whose request failed. A
 /// refusal (4xx) says it did not run the request; a 5xx may come from a
 /// proxy while the backend behind it goes on.
-fn delivery(error: &Error) -> Delivery {
+pub fn delivery(error: &Error) -> Delivery {
     match error {
         Error::Rejected(rejection) if (400..500).contains(&rejection.status) => Delivery::NotSent,
         _ => error.delivery(),
+    }
+}
+
+/// What the error of a message whose request failed says: whether the
+/// backend has it, why, and where the text is now. For a message sent into
+/// a running turn the reason alone: the steering says the rest.
+fn send_failed(api_url: &str, request: &TurnRequest, error: &Error) -> String {
+    let why = match error {
+        Error::Rejected(rejection) if rejection.status == 413 => {
+            return format!("{}{}", too_large(rejection), back(request));
+        }
+        _ => sentence(&request_failed(api_url, error)),
+    };
+    if request.steered {
+        return why;
+    }
+    if delivery(error) == Delivery::NotSent {
+        format!("The message was not sent: {why}{}", back(request))
+    } else {
+        format!(
+            "Could not confirm that the backend took the message: {why} If it did, its reply \
+             will be in the thread."
+        )
+    }
+}
+
+/// Where a message that never left is, for the end of its error.
+const fn back(request: &TurnRequest) -> &'static str {
+    if request.comes_back {
+        " It is back in the composer."
+    } else {
+        ""
     }
 }
 
@@ -393,7 +427,7 @@ fn error_event(thread_id: &str, content: &str, code: &str) -> Parsed {
     }
 }
 
-/// A message the server refused for its files (413). Its detail has a code
+/// A message the backend refused for its files (413). Its detail has a code
 /// and limits but no words (`api/routers/chat.py`
 /// `_enforce_attachment_caps`), so the sentence is made here from them.
 fn too_large(rejection: &Rejection) -> String {
@@ -403,7 +437,7 @@ fn too_large(rejection: &Rejection) -> String {
         Some(model) if !model.is_empty() => format!(" for {model}"),
         _ => String::new(),
     };
-    let refused = "The server refused the message";
+    let refused = "The backend refused the message";
     match (
         rejection.code.as_deref(),
         number("limit_bytes"),
@@ -434,22 +468,6 @@ fn too_large(rejection: &Rejection) -> String {
             size(limit)
         ),
         _ => format!("{refused} as too large."),
-    }
-}
-
-/// A size limit in the units a person reads: whole or one decimal MB, else
-/// KB (binary units, as the client's own caps are said).
-fn size(bytes: u64) -> String {
-    const KIB: u64 = 1024;
-    const MIB: u64 = KIB * KIB;
-    if bytes < MIB {
-        return format!("{} KB", bytes.div_ceil(KIB));
-    }
-    let tenths = (bytes.saturating_mul(10) + MIB / 2) / MIB;
-    if tenths.is_multiple_of(10) {
-        format!("{} MB", tenths / 10)
-    } else {
-        format!("{}.{} MB", tenths / 10, tenths % 10)
     }
 }
 
@@ -486,6 +504,7 @@ mod tests {
             claim_first,
             steered: false,
             files: Vec::new(),
+            comes_back: false,
         }
     }
 
@@ -744,11 +763,19 @@ mod tests {
             assert_eq!(updates[1], TurnUpdate::Ended(TurnEnd { delivery }));
         }
         // The last case again, for its words.
-        let hung_up = run(backend.base_url(), request(false)).await;
+        let typed = TurnRequest {
+            comes_back: true,
+            ..request(false)
+        };
+        let hung_up = run(backend.base_url(), typed).await;
+        let failed = events(&hung_up);
+        let said = error(&failed[0]).0;
         assert!(
-            error(&events(&hung_up)[0])
-                .0
-                .contains("connection lost before the backend answered")
+            said.starts_with(
+                "Could not confirm that the backend took the message: connection lost before the \
+                 backend answered"
+            ) && said.ends_with(". If it did, its reply will be in the thread."),
+            "it may be there, so it is not said to be back: {said}"
         );
 
         // A dead token says so and how to sign in again, as a command's
@@ -761,8 +788,10 @@ mod tests {
         let refused = events(&run(backend.base_url(), request(false)).await);
         let said = error(&refused[0]).0;
         assert!(
-            said.starts_with(&format!("{} rejected the token (", backend.base_url()))
-                && said.contains("Invalid API key")
+            said.starts_with(&format!(
+                "The message was not sent: {} refused the token (",
+                backend.base_url()
+            )) && said.contains("Invalid API key")
                 && said.contains("Run /login"),
             "{said}"
         );
@@ -779,11 +808,24 @@ mod tests {
                 .contains("At the turn limit; not started.")
         );
 
-        // Nothing listens: the message never left.
-        let unreachable = run("http://127.0.0.1:1".to_owned(), request(false)).await;
+        // Nothing listens: the message never left. A sentence says so, with
+        // where the text is now when it comes back, and no error number.
+        let nowhere = "http://127.0.0.1:1";
+        let unreachable = run(nowhere.to_owned(), request(false)).await;
         assert_eq!(
             outline(&unreachable),
             ["api_transport_error", "ended NotSent"]
+        );
+        let not_sent =
+            format!("The message was not sent: nothing answers at {nowhere} (connection refused).");
+        assert_eq!(error(&events(&unreachable)[0]).0, not_sent);
+        let typed = TurnRequest {
+            comes_back: true,
+            ..request(false)
+        };
+        assert_eq!(
+            error(&events(&run(nowhere.to_owned(), typed).await)[0]).0,
+            format!("{not_sent} It is back in the composer.")
         );
         assert!(
             sent(&backend.requests(), "GET", STATUS).is_empty(),
@@ -1127,7 +1169,7 @@ mod tests {
         assert_eq!(outline(&refused), ["api_auth_error", "ended NotSent"]);
         assert_eq!(
             error(&events(&refused)[0]).0,
-            "Cannot start a new thread: HTTP 404: Not found"
+            "Could not start a new thread, so the message was not sent: HTTP 404: Not found."
         );
         assert!(sent(&backend.requests(), "POST", "/chat").is_empty());
         // A dead token is said as one, with what to do about it.
@@ -1140,7 +1182,8 @@ mod tests {
         let said = error(&events(&refused)[0]).0.to_owned();
         assert!(
             said.starts_with(&format!(
-                "Cannot start a new thread: {} rejected the token (HTTP 401: Token expired)",
+                "Could not start a new thread, so the message was not sent: {} refused the token \
+                 (HTTP 401: Token expired)",
                 backend.base_url()
             )) && said.contains("Run /login"),
             "{said}"
@@ -1455,8 +1498,8 @@ mod tests {
         assert_eq!(outline(&updates), ["api_transport_error", "ended NotSent"]);
         assert_eq!(
             error(&events(&updates)[0]).0,
-            "The server refused the message: big.png is larger than the 5 MB an image may \
-             be for claude-x."
+            "The backend refused the message: big.png is larger than the 5 MB an image may be for \
+             claude-x."
         );
     }
 
@@ -1473,14 +1516,14 @@ mod tests {
                 "too_many_images",
                 json!({"code": "too_many_images", "limit": 4, "received": 6, "model": "m"})
             )),
-            "The server refused the message: it carries 6 images, more than the 4 allowed for m."
+            "The backend refused the message: it carries 6 images, more than the 4 allowed for m."
         );
         assert_eq!(
             super::too_large(&rejection(
                 "attachments_total_too_large",
                 json!({"code": "attachments_total_too_large", "limit_bytes": 33_554_432})
             )),
-            "The server refused the message: its files together are larger than the 32 MB \
+            "The backend refused the message: its files together are larger than the 32 MB \
              allowed."
         );
         assert_eq!(
@@ -1488,16 +1531,12 @@ mod tests {
                 "attachment_too_large",
                 json!({"code": "attachment_too_large", "limit_bytes": 3_932_160, "model": ""})
             )),
-            "The server refused the message: an image is larger than the 3.8 MB allowed."
+            "The backend refused the message: an image is larger than the 3.8 MB allowed."
         );
         assert_eq!(
             super::too_large(&rejection("other", json!({}))),
-            "The server refused the message as too large."
+            "The backend refused the message as too large."
         );
-        assert_eq!(super::size(1000), "1 KB");
-        assert_eq!(super::size(512 * 1024), "512 KB");
-        assert_eq!(super::size(1024 * 1024), "1 MB");
-        assert_eq!(super::size(1024 * 1024 + 1), "1 MB");
     }
 
     // A turn this client did not start (`watch`): drawn from its first

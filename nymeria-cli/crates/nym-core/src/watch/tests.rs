@@ -557,14 +557,32 @@ fn w6_the_notes_read_as_one_clean_line() {
         source: "Water\nthe \x1b[31mplants".to_owned(),
     };
     assert_eq!(
-        note.line(),
-        "A turn (Water the plants) is running on this thread and cannot be shown live: it \
-         carries on an earlier turn. Its reply will be in the thread's history."
+        note.line(THREAD),
+        "A turn (Water the plants) is running on this thread. It cannot be shown live (it \
+         carries on an earlier turn); its reply will be in the thread."
+    );
+    // A reason only this client's insides explain is left out.
+    let unexplained = Note::NotShown {
+        why: Why::NoBuffer,
+        source: String::new(),
+    };
+    assert_eq!(
+        unexplained.line(THREAD),
+        "A turn is running on this thread. It cannot be shown live; its reply will be in the \
+         thread."
     );
     let failed = Note::Ended {
         error: Some(" \n".to_owned()),
     };
-    assert_eq!(failed.line(), "The turn that was not shown failed.");
+    assert_eq!(failed.line(THREAD), "The turn that was not shown failed.");
+    let ended = Note::Ended { error: None };
+    assert!(
+        ended
+            .line("f54a\ne823")
+            .ends_with(" /thread switch f54a e823 opens the thread again and shows it."),
+        "the command, on one line: {}",
+        ended.line("f54a\ne823")
+    );
 }
 
 // W7: drawn from the feed.

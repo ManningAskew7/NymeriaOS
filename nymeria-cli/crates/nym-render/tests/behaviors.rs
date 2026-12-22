@@ -351,6 +351,7 @@ fn eb20_control_sequences_never_reach_a_span() {
         RenderCaps {
             unicode: false,
             hyperlinks: true,
+            color: true,
         },
     ] {
         let ctx = RenderCtx {

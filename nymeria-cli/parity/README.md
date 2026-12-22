@@ -79,7 +79,7 @@ is judged.
 | [D56](deviations/D56-settled-entries-never-change.md) | State | Settled entries never change; output after a finished turn opens a new reply |
 | [D57](deviations/D57-notices-carry-no-clock-time.md) | Rendering | `System` rules and autonomous headers show no time |
 | [D58](deviations/D58-stream-error-is-one-block.md) | Rendering | One indented `Error:` block in the reply, plain text, nothing on standard error |
-| [D59](deviations/D59-welcome-panel-fits-and-leaves-out-what-is-missing.md) | Rendering | Fits any width; facts without data (failed sections included) have no row |
+| [D59](deviations/D59-welcome-panel-fits-and-leaves-out-what-is-missing.md) | Rendering | Fits any width; facts without data (failed sections included) have no row; ends with what to do |
 | [D60](deviations/D60-status-bar-fitting-glyphs-and-startup-values.md) | Status bar | A short notice that fits shows; the server's words beside the activity are cut at 30 cells; `#`/`-` bar in ASCII; title, reasoning and context from the overview at startup |
 | [D61](deviations/D61-live-and-replayed-rows-are-the-same.md) | Rendering | Tool rows carry their artifacts; verbose reasoning as one document; a tool reload is one line under the reply; no payload rows, live or replayed |
 | [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn, or takes back a message only queued; shell exit statuses; a lost stream is rejoined, or said when it cannot be; `list` ends quietly on a closed pipe too |
@@ -87,7 +87,7 @@ is judged.
 | [D64](deviations/D64-transport-refuses-unsafe-addresses.md) | Transport | No user information in the address; loopback never proxied; certificate failures named |
 | [D65](deviations/D65-dropped-launch-flags.md) | Launch | Transport flags and positional threads are usage errors; `list` is a subcommand; contradicting flags are usage errors |
 | [D66](deviations/D66-a-mid-reply-notice-stays-where-it-came.md) | Rendering | A notice that arrives mid-reply stays where it came: the reply's later output goes on below it, in a second part of the same reply |
-| [D67](deviations/D67-lost-before-the-turn-started-is-not-adopted.md) | Transport | A stream lost before `turn_started` is not rejoined; the error says the reply will be in the thread's history |
+| [D67](deviations/D67-lost-before-the-turn-started-is-not-adopted.md) | Transport | A stream lost before `turn_started` is not rejoined; the error says to look in the thread before sending again |
 | [D68](deviations/D68-a-rejoined-turns-end-is-final.md) | Transport | A rejoin that delivered the turn's end is finished; no wait after the last attempt; replayed duplicates dropped |
 | [D69](deviations/D69-a-rejoin-is-said.md) | Transport | The bar says when a lost stream is being rejoined and when it is back |
 | [D70](deviations/D70-another-turn-on-the-thread-ends-a-rejoin.md) | Transport | A rejoin ends at once when another turn has the thread |
@@ -108,11 +108,11 @@ is judged.
 | [D89](deviations/D89-command-exchanges-live-in-the-transcript.md) | Rendering | A command's line and result are a transcript entry |
 | [D90](deviations/D90-command-output-look.md) | Rendering | Small differences in how command output is drawn |
 | [D91](deviations/D91-form-field-label-on-the-composer-rule.md) | Rendering | A form step's field label sits on the composer's top rule |
-| [D92](deviations/D92-panels-in-the-live-region.md) | Rendering | Panels give way by their own order and tag what Enter does |
+| [D92](deviations/D92-panels-in-the-live-region.md) | Rendering | Panels give way by their own order, tag what Enter does and name the keys; the name column grows with the width; a search field shows its placeholder alone |
 | [D93](deviations/D93-slash-panel-tags-are-five-words.md) | Input | Tags `form`, `args`, `asks`, `runs`, `shows` |
 | [D94](deviations/D94-commands-run-one-at-a-time-beside-the-turn.md) | Commands | One command out at a time, in order; the bar names it; leaving says it |
 | [D95](deviations/D95-a-thread-switch-starts-the-screen-again.md) | Commands | A switch replays from the new thread; queued messages come back; a message typed while it loads stays in the composer; an open form closes; a running turn is left running once its message reached the server |
-| [D96](deviations/D96-forms-in-the-session.md) | Forms | A step is echoed (secret ones by their words); closing says what happened to the step |
+| [D96](deviations/D96-forms-in-the-session.md) | Forms | A step is echoed (secret ones by their words); closing a form the user had begun, or whose step is out, says what happened to it, and closing any other says nothing |
 | [D97](deviations/D97-small-differences-of-commands-in-the-session.md) | Commands | A command before the first message uses the id that message claims; bare `help` shows the keys |
 | [D98](deviations/D98-look-commands-save-only-their-change.md) | Commands | `/theme`, `/toolicon`, `/statusbar` save only their change, never over an unreadable `cli.json` |
 | [D99](deviations/D99-details-small-differences.md) | Commands | `/details` adds a `diagnostic` target and shows payloads as text in a fence |
@@ -127,7 +127,7 @@ is judged.
 | [D108](deviations/D108-steering-holds-where-python-breaks-its-rules.md) | Queue | Three steering races keep their rules: a recall keeps each warning, a lost receipt never returns a text twice, nothing goes into a turn being stopped |
 | [D120](deviations/D120-file-tokens-quote-paths-and-plain-words-stay-text.md) | Input | `@"a path with spaces"` is one token, never a mention, never dropped (an unclosed quote is refused); an `@word` that names nothing and is no plain path stays text |
 | [D121](deviations/D121-attachment-types-come-from-the-shared-table.md) | Input | A file's type is the shared extension table's, the same on every machine; `~user` not looked up |
-| [D122](deviations/D122-the-queued-panel-gives-way-and-keeps-its-count.md) | Rendering | Short of room the queued panel lists fewer messages and keeps its count; above a slash or form panel |
+| [D122](deviations/D122-the-queued-panel-gives-way-and-keeps-its-count.md) | Rendering | Short of room the queued panel lists fewer messages and keeps its count; its last row names the key that takes the messages back; above a slash or form panel |
 | [D123](deviations/D123-a-lone-path-is-the-file-alone.md) | Input | A message that is one `@path` naming a file is that file alone (`[attachment]`) and Tab completes it; a leading `@file` before text is said to be a mention |
 | [D124](deviations/D124-retry-sends-its-files-again.md) | Commands | `/retry` rewinds only the message it names (history read first, by message id, refused when in doubt), sends the files again from their paths, keeps a new prompt as typed, waits for a running turn |
 | [D125](deviations/D125-undo-asks-in-a-step-and-keeps-scrollback.md) | Commands | `/undo` rewinds only the message it names, asks in a local step quoting its head, waits for a running turn, leaves scrollback alone and says so |
@@ -139,7 +139,7 @@ is judged.
 | [D131](deviations/D131-prompt-answers-go-over-rest.md) | Prompts | Answered over REST off the loop, nothing echoed; one line per record, every outcome worded, naming who when this answer did not take; a failed answer says why and is not retried |
 | [D132](deviations/D132-a-prompt-form-ignores-an-early-enter.md) | Prompts | Enter does nothing for 750 ms after a prompt's form opens or the editor or pager returns; no form opens under them; no typed filter |
 | [D133](deviations/D133-prompts-already-waiting-are-found-and-wait-their-turn.md) | Prompts | The waiting lists are read when a thread opens and when the feed comes back, the signed-in account's only; one form at a time, the rest wait; Escape leaves it pending |
-| [D134](deviations/D134-a-prompt-on-another-thread-is-a-notice.md) | Prompts | A prompt on another thread is a status notice naming it and its thread; several at once are counted in one |
+| [D134](deviations/D134-a-prompt-on-another-thread-is-a-notice.md) | Prompts | A prompt on another thread is a status notice naming the command that answers it, the tool and the thread; several at once are counted in one |
 | [D135](deviations/D135-small-differences-of-the-prompt-forms.md) | Prompts | Holds sent in exact seconds, refused holds not offered, `·` in the swap hint, server text on one line |
 | [D136](deviations/D136-ctrl-c-stops-a-turn-started-elsewhere.md) | Background turns | Ctrl+C stops a turn this client did not start; typing steers it as an own turn's |
 | [D137](deviations/D137-leaving-a-turn-started-elsewhere-never-asks.md) | Lifecycle | Leaving during a turn started elsewhere never asks; the way out says it runs on |
@@ -168,7 +168,7 @@ is judged.
 | [D177](deviations/D177-a-panic-on-any-thread-restores-and-ends-the-client.md) | Lifecycle | A panic on any thread restores the terminal and exits 101 |
 | [D178](deviations/D178-links-are-terminal-hyperlinks-where-known-to-work.md) | Rendering | OSC 8 hyperlinks on terminals known to take them, never in a multiplexer (tmux, Zellij, GNU screen) |
 | [D179](deviations/D179-the-queued-count-is-in-the-panel-and-the-bar-segment.md) | Queue | Held messages are counted by the queued panel and segment; no `Queued message` notice |
-| [D180](deviations/D180-a-request-left-queued-says-where-its-reply-goes.md) | Queue | A request whose stream ends while still queued says its reply will be in the thread's history |
+| [D180](deviations/D180-a-request-left-queued-says-where-its-reply-goes.md) | Queue | A request whose stream ends while still queued says its reply will be in the thread |
 | [D181](deviations/D181-no-log-file-and-no-log-level.md) | Files | No log file and no `--log-level` (dropped) |
 | [D182](deviations/D182-a-dumb-terminal-is-refused.md) | Modes | A dumb or unset `TERM` is refused before anything is drawn, exit 2, naming what works |
 | [D183](deviations/D183-sync-output-switches-the-frame-brackets.md) | Terminal | `NYMERIA_CLI_SYNC_OUTPUT` takes Python's spellings and switches the frame brackets; no probe |
@@ -184,6 +184,7 @@ is judged.
 | [D194](deviations/D194-export-from-the-command-line.md) | Launch | `nym --export` is `/export`: threads by title, the saved login, a working default format, `--force`, `-o -` for standard output; what is not a file is never written over |
 | [D195](deviations/D195-the-commands-own-row-while-its-arguments-are-typed.md) | Slash menu | While a command's arguments are typed the panel shows that command's row, not `No matching commands` |
 | [D196](deviations/D196-what-arrives-during-the-editor-is-kept.md) | Input | What comes back while the editor has the draft goes below its text; notices said meanwhile are said again after it |
+| [D197](deviations/D197-the-wording-of-this-clients-own-lines.md) | Wording | What this client says by itself is in its own words (one word for one thing, what happened first, no system error number); a notice too long for the bar is also written to the transcript, once; lines the shared corpus compares stay as they are |
 | [D198](deviations/D198-a-signal-always-ends-the-process.md) | Lifecycle | A signal ends the process within about five seconds also when the session is stuck: a second thread puts the terminal back and exits with 128 plus the signal |
 
 ## Open gaps

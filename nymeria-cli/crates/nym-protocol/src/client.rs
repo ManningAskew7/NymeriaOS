@@ -27,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
 
-use crate::error::{Error, Rejection};
+use crate::error::{Error, Rejection, without_os_code};
 use crate::sse::DEFAULT_MAX_LINE;
 use crate::stream::EventStream;
 use crate::wire::{
@@ -1034,7 +1034,7 @@ impl Download {
 
 fn too_large(limit: u64) -> Error {
     let bound = if limit >= 1 << 20 && limit.is_multiple_of(1 << 20) {
-        format!("{} MiB", limit >> 20)
+        format!("{} MB", limit >> 20)
     } else {
         format!("{limit} bytes")
     };
@@ -1049,7 +1049,7 @@ async fn exchange(request: reqwest::RequestBuilder, bounds: Bounds) -> Result<Ve
     if !response.status().is_success() {
         return Err(reject(response, &clock).await);
     }
-    let too_large = || Error::Protocol(format!("the answer is larger than {} MiB", MAX_BODY >> 20));
+    let too_large = || Error::Protocol(format!("the answer is larger than {} MB", MAX_BODY >> 20));
     let mut body = Vec::new();
     while let Some(chunk) = next_chunk(&mut response, &clock).await? {
         if body.len() + chunk.as_ref().len() > MAX_BODY {
@@ -1180,7 +1180,7 @@ pub fn shown_address(text: &str) -> String {
 fn base_url(text: &str) -> Result<Url, Error> {
     let invalid = || {
         Error::Invalid(
-            "the base URL must be an http or https URL without a query or fragment".to_owned(),
+            "it must start with http:// or https:// and hold no query or fragment".to_owned(),
         )
     };
     let url = Url::parse(text.trim()).map_err(|_| invalid())?;
@@ -1194,8 +1194,7 @@ fn base_url(text: &str) -> Result<Url, Error> {
         // reqwest would send them as `Authorization: Basic` in place of the
         // token.
         return Err(Error::Invalid(
-            "the base URL must not hold a user name or password; the token authenticates"
-                .to_owned(),
+            "it must not hold a user name or a password; the token is what signs in".to_owned(),
         ));
     }
     Ok(url)
@@ -1219,7 +1218,7 @@ fn is_loopback(url: &Url) -> bool {
 fn check_id(what: &str, id: &str) -> Result<(), Error> {
     if matches!(id, "" | "." | "..") {
         return Err(Error::Invalid(format!(
-            "{id:?} cannot be a {what}: the server could not address it"
+            "{id:?} cannot be a {what}: the backend could not address it"
         )));
     }
     Ok(())
@@ -1268,15 +1267,25 @@ fn is_tls(error: &(dyn std::error::Error + 'static)) -> bool {
     false
 }
 
-/// The innermost cause of a transport error ("Connection refused"), without
-/// the URL, which reqwest would otherwise print.
+/// The innermost cause of a transport error as the end of a sentence
+/// (`connection refused`), without the URL, which reqwest would otherwise
+/// print, and without the system's error number.
 pub(crate) fn root_cause(error: reqwest::Error) -> String {
     let error = error.without_url();
     let mut cause: &dyn std::error::Error = &error;
     while let Some(next) = cause.source() {
         cause = next;
     }
-    cause.to_string()
+    let text = cause.to_string();
+    let text = without_os_code(&text);
+    // Lower case, unless the first word is an abbreviation.
+    let mut characters = text.chars();
+    match (characters.next(), characters.next()) {
+        (Some(first), Some(second)) if second.is_lowercase() => {
+            format!("{}{}", first.to_lowercase(), &text[first.len_utf8()..])
+        }
+        _ => text.to_owned(),
+    }
 }
 
 /// TLS uses rustls on the ring provider. Installed once for the process;

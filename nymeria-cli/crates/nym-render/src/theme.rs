@@ -302,6 +302,9 @@ pub struct RenderCaps {
     /// OSC 8 hyperlinks. When false, or for a target that is not `http`,
     /// `https` or `mailto`, a link shows its URL as text after the link text.
     pub hyperlinks: bool,
+    /// Colors show. When false, what only a color would mark is marked with
+    /// a character too.
+    pub color: bool,
 }
 
 impl Default for RenderCaps {
@@ -309,6 +312,7 @@ impl Default for RenderCaps {
         Self {
             unicode: true,
             hyperlinks: false,
+            color: true,
         }
     }
 }

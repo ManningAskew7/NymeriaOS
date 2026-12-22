@@ -364,7 +364,10 @@ fn w6_a_turn_with_no_message_to_place_is_said_and_its_end_told_with_nothing_of_i
         .after(&stream_answers),
     );
     let session = open("watch-w6", &backend, 100);
-    session.wait_for_text("cannot be shown live: it carries on an earlier turn", WAIT);
+    session.wait_for_text(
+        "It cannot be shown live (it carries on an earlier turn)",
+        WAIT,
+    );
     assert_eq!(session.emu().count(IDLE_BAR), 1, "nothing of it on screen");
     stream_answers.open();
     session.wait_for_text("The turn that was not shown has ended.", WAIT);
@@ -536,7 +539,7 @@ fn w11_leaving_during_a_watched_turn_never_asks_and_says_the_turn_runs_on() {
     let hint = row_of(&lines, "Resume with: nym -r thread-1");
     assert_eq!(
         lines[hint - 1],
-        "The turn started elsewhere is still running on the server; its reply will be in the \
+        "The turn started elsewhere is still running on the backend; its reply will be in the \
          thread.",
         "{lines:#?}"
     );
@@ -633,7 +636,10 @@ fn p7_a_prompt_waiting_when_the_thread_opens_gets_a_form_and_one_elsewhere_a_not
     );
     let session = open("prompt-p7", &backend, 120);
     session.wait_for_text("Approve tool call bash_execute?  (1/2)", WAIT);
-    session.wait_for_text("Approval needed: web_fetch (thread thread-9)", WAIT);
+    session.wait_for_text(
+        "/hooks approvals: web_fetch waits on thread thread-9.",
+        WAIT,
+    );
     assert_eq!(session.emu().count("Approve tool call web_fetch"), 0);
     leave(session);
 }

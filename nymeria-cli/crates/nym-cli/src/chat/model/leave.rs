@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use nym_core::form::Form;
 use nym_core::steering::Ticket;
+use nym_core::text::{counted, sentence};
 use serde_json::json;
 
 use super::panels::Local;
@@ -36,10 +37,10 @@ pub(super) struct Quitting {
 }
 
 /// The way out's first line while the turn on screen runs on.
-const RUNNING: &str = "The turn is still running on the server; its reply will be in the thread.";
+const RUNNING: &str = "The turn is still running on the backend; its reply will be in the thread.";
 /// ...while the turn on screen is one this client did not start.
 const WATCHED: &str =
-    "The turn started elsewhere is still running on the server; its reply will be in the thread.";
+    "The turn started elsewhere is still running on the backend; its reply will be in the thread.";
 /// ...while the message's files were still being read.
 const READING: &str = "The message was not sent: its files were still being read.";
 const UNANSWERED: &str =
@@ -118,7 +119,7 @@ impl Chat {
         };
         self.saved_note = Some(match saved {
             Some(Ok(())) => format!("Saved in cli.json: leaving during a turn now {what}."),
-            Some(Err(reason)) => format!("The choice was not saved: {reason}"),
+            Some(Err(reason)) => sentence(&format!("The choice was not saved: {reason}")),
             None => "The choice was not saved: this session has no cli.json.".to_owned(),
         });
     }
@@ -205,7 +206,7 @@ impl Chat {
         let on_server = rows.iter().filter(|row| row.sent).count();
         if on_server > 0 {
             lines.push(format!(
-                "{} still queued on the server; the turn will pick {} up.",
+                "{} still queued on the backend; the turn will pick {} up.",
                 counted(on_server, "sent message is", "sent messages are"),
                 if on_server == 1 { "it" } else { "them" },
             ));
@@ -213,7 +214,7 @@ impl Chat {
         if let Some(words) = self.command_running() {
             // Sent, and the server finishes it: only its answer is lost.
             lines.push(format!(
-                "{words} is still running on the server; its result is not shown."
+                "{words} is still running on the backend; its result is not shown."
             ));
         }
         let commands = self.commands_waiting();
@@ -265,15 +266,6 @@ impl Chat {
     }
 }
 
-/// "1 thing is", "2 things are".
-fn counted(count: usize, one: &str, many: &str) -> String {
-    if count == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{count} {many}")
-    }
-}
-
 /// The question, as a list of this client's own: Enter is answered here,
 /// never sent.
 fn leave_form() -> Form {
@@ -290,7 +282,7 @@ fn leave_form() -> Form {
                 "key": "choice",
                 "options": [
                     option("running", "Leave it running", "its reply will be in the thread"),
-                    option("stop", "Stop it and leave", "what was queued comes back for next time"),
+                    option("stop", "Stop it and leave", "queued messages are kept; Up recalls them next time"),
                     option("stay", "Stay", ""),
                     option("always-running", "Always leave it running", "saved, not asked again"),
                     option("always-stop", "Always stop it and leave", "saved, not asked again"),

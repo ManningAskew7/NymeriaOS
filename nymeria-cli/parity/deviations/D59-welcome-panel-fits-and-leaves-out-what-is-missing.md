@@ -2,7 +2,7 @@
 
 - **Area:** Rendering
 - **Status:** implemented
-- **State:** `nym-render` `welcome.rs` (`welcome_panel`) and `overview.rs` (`WelcomeInfo::from_overview`); tests `overview_inputs.rs`, `transcript_properties.rs` (`the_welcome_panel_fits_at_every_width`, `any_overview_maps_to_a_panel_and_a_bar_that_fit`), snapshots `transcript_snapshots__welcome_*`.
+- **State:** `nym-render` `welcome.rs` (`welcome_panel`) and `overview.rs` (`WelcomeInfo::from_overview`); tests `overview_inputs.rs`, `transcript_properties.rs` (`the_welcome_panel_fits_at_every_width`, `any_overview_maps_to_a_panel_and_a_bar_that_fit`), `welcome.rs` (`one_of_a_thing_is_said_in_the_singular`), snapshots `transcript_snapshots__welcome_*`.
 
 ## Python client
 
@@ -20,8 +20,10 @@
 - A value of the wrong type leaves its fact out; a count must be a number.
 - The short id shows once.
 - The `User` row falls back to the overview's `user.id` (the client passes the overview and nothing else about the user).
-- The `WARNING` footer lists failed sections in name order (the protocol type keeps them in a sorted map).
+- The footer rows are labelled `Config` and `Warning`; the second reads `could not read <sections>`, in name order (the protocol type keeps them in a sorted map).
+- Counts agree with their noun (`1 tool`, `2 skills`), and the count of MCP tools is called that.
+- The panel ends with what to do: `Type a message. / lists the commands, help lists the keys.`, under a rule of its own, wrapped where it does not fit.
 
 ## Why
 
-R3: the panel renders at every width without exceeding it. A zero that reads as real is worse than a missing row next to a warning that says the fetch was incomplete. The order of failed sections carries no meaning.
+R3: the panel renders at every width without exceeding it. A zero that reads as real is worse than a missing row next to a warning that says the fetch was incomplete. The order of failed sections carries no meaning. The first screen is the one place every user reads, and nothing on it said where to begin.

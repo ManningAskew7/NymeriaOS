@@ -1370,14 +1370,13 @@ impl Steering {
                     screen.stop_wanted = !screen.dispatched && screen.queued.is_some();
                     self.notice(
                         Level::Info,
-                        "The message had already left the queue: it is being picked up.",
+                        "Already picked up: its reply will be in the thread.",
                     );
                 }
             }
-            WithdrawAnswer::Failed => self.notice(
-                Level::Warning,
-                "Could not reach the backend to take the message back; it is still queued.",
-            ),
+            WithdrawAnswer::Failed => {
+                self.notice(Level::Warning, "Still queued: the backend did not answer.")
+            }
         }
     }
 

@@ -22,11 +22,13 @@ use std::time::Duration;
 
 use nym_core::event::{Event, JsonMap, Parsed, QueueKind};
 use nym_core::oneshot::{self, OneShotJson, OneShotPlain};
+use nym_core::text::sentence;
 use nym_protocol::{Client, Error, StopOutcome, StopStatus, Withdrawal};
 use tokio::time::{Instant, sleep_until};
 
 use crate::app::{self, CLOSED_PIPE, FAILED, Settings, Target};
 use crate::args::{Args, Format};
+use crate::files::io_reason;
 use crate::signals::Signals;
 use crate::turn_io::{self, TurnRequest, TurnUpdate};
 use crate::{stdio, threads};
@@ -40,7 +42,7 @@ const STOP_WAIT: Duration = Duration::from_secs(5);
 pub async fn run(settings: &Settings, args: &Args, message: &str) -> u8 {
     let mut signals = match Signals::install() {
         Ok(signals) => signals,
-        Err(error) => return app::fail(&format!("could not start: {error}")),
+        Err(error) => return app::cannot_start(&error),
     };
 
     // Until the message is sent, a signal just ends the run. The claim of a
@@ -55,7 +57,7 @@ pub async fn run(settings: &Settings, args: &Args, message: &str) -> u8 {
                 live.client
                     .claim(&id)
                     .await
-                    .map_err(|error| format!("Cannot start a new thread: {error}"))?;
+                    .map_err(|error| sentence(&format!("Could not start a new thread: {error}")))?;
                 id
             }
         };
@@ -83,7 +85,7 @@ fn closed(error: &io::Error) -> u8 {
     if stdio::is_closed_pipe(error) {
         CLOSED_PIPE
     } else {
-        app::fail(&format!("could not write the reply: {error}"))
+        app::fail(&format!("Could not print the reply: {}.", io_reason(error)))
     }
 }
 
@@ -176,8 +178,8 @@ impl Stopping {
         }
         match &self.answer {
             Some(Some(Err(error))) => Some(format!(
-                "Warning: could not ask the backend to stop the turn ({error}); it may still be \
-                 running."
+                "Warning: the turn may still be running: could not ask the backend to stop it \
+                 ({error})."
             )),
             Some(None) => Some(STOP_LOST.to_owned()),
             // It found nothing, and no turn showed up in time to ask again.
@@ -209,6 +211,7 @@ async fn turn(
             steered: false,
             // As the Python client's `-m`: the text as given.
             files: Vec::new(),
+            comes_back: false,
         },
     );
     // Set by the first interrupt: what was asked and when to stop waiting
@@ -253,11 +256,11 @@ async fn turn(
                                 unanswered => {
                                     let why = match unanswered {
                                         Some(Err(error)) => error.to_string(),
-                                        _ => "the request failed inside this client".to_owned(),
+                                        _ => "nym lost the request".to_owned(),
                                     };
                                     stopping.not_withdrawn = Some(format!(
-                                        "Warning: could not take the message back out of the \
-                                         queue ({why}); it may still run."
+                                        "Warning: the message may still run: could not take it \
+                                         back out of the queue ({why})."
                                     ));
                                     break Exit::Left;
                                 }
@@ -322,7 +325,7 @@ async fn turn(
                     output.event(&parsed)?;
                 }
                 Some(TurnUpdate::Oversized) => stdio::err_line(
-                    "Warning: the backend sent a message too large to read; it was skipped.",
+                    "Warning: skipped part of the reply: too large to read.",
                 ),
                 Some(TurnUpdate::Rejoining { .. }) if stopping.is_some() => {
                     break Exit::StoppedUnseen;
@@ -368,19 +371,18 @@ const WITHDRAWN: &str =
     "Taken back out of the queue before it ran; the turn ahead of it keeps running.";
 /// What a run ended by another signal reports.
 const LEFT_RUNNING: &str = "Ended by a signal before the reply finished. The turn may still be running; its \
-                            result is saved to the thread.";
+                            reply will be in the thread.";
 
-/// What a run reports when the part of this client that follows the turn
-/// went away without a word.
-const DIED: &str = "The client stopped following this turn because of an internal error. The turn may still \
-                    be running; its result is saved to the thread.";
+/// What a run reports when the part of `nym` that follows the turn went
+/// away without a word.
+const DIED: &str = "nym stopped following this turn because of an internal error. The turn may still be \
+                    running; its reply will be in the thread.";
 
 /// The warning when the stop's answer did not settle it in time.
 const UNCONFIRMED: &str =
-    "Warning: the backend did not confirm the stop in time; the turn may still be running.";
-/// The warning when the stop request failed inside this client.
-const STOP_LOST: &str = "Warning: the stop request failed inside this client before the backend \
-                         answered; the turn may still be running.";
+    "Warning: the turn may still be running: the backend did not confirm the stop in time.";
+/// The warning when the stop request failed inside `nym`.
+const STOP_LOST: &str = "Warning: the turn may still be running: nym lost the stop request before the backend answered.";
 
 /// Asks the backend to stop whatever holds the thread.
 fn stop_request(
@@ -517,8 +519,8 @@ mod tests {
             assert_eq!(
                 stopping(Some(None)).warning(left).as_deref(),
                 Some(
-                    "Warning: the stop request failed inside this client before the backend \
-                     answered; the turn may still be running."
+                    "Warning: the turn may still be running: nym lost the stop request before the \
+                     backend answered."
                 )
             );
         }
@@ -526,7 +528,8 @@ mod tests {
         assert_eq!(
             stopping(None).warning(true).as_deref(),
             Some(
-                "Warning: the backend did not confirm the stop in time; the turn may still be running."
+                "Warning: the turn may still be running: the backend did not confirm the stop in \
+                 time."
             )
         );
         assert_eq!(stopping(None).warning(false), None);

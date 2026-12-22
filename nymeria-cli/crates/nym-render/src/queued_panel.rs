@@ -8,21 +8,28 @@
 //! queued 1: also check the logs
 //! queued 2: and the second host
 //! queued 3: then summarise
-//! +2 more queued
+//! +2 more queued (Down takes them back)
 //! ```
 //!
 //! A message is one row: its white space folded to single spaces, cut to
-//! the width with `...`, its text cleaned like every other row. It sits
+//! the width with `...`, its text cleaned like every other row. The last
+//! row ends with the key that takes them back, where there is room for it
+//! beside the message. The panel sits
 //! under the composer, above any slash or form panel, in the live region
 //! only: nothing here reaches scrollback.
 
 use nym_core::row::{Attrs, Row, Span, Style};
+
+use nym_core::text::width;
 
 use crate::footer::FooterCtx;
 use crate::plain::{collapse, fit_row, truncate};
 
 /// Messages listed at most; the rest are counted (`QUEUED_PANEL_MAX_ROWS`).
 pub const MAX_ROWS: usize = 3;
+
+/// The columns a message keeps before the key beside it gives way.
+const TEXT_MIN_WIDTH: usize = 16;
 
 /// The rows the panel takes for `count` queued messages when nothing is
 /// short of room: none for none, one per message up to three, and a count
@@ -52,7 +59,7 @@ pub fn queued_panel_rows<S: AsRef<str>>(
     max_rows: usize,
     ctx: &FooterCtx<'_>,
 ) -> Vec<Row> {
-    let width = ctx.width.max(1);
+    let columns = ctx.width.max(1);
     let theme = ctx.theme;
     let count = messages.len();
     let room = queued_panel_height(count).min(max_rows);
@@ -63,30 +70,43 @@ pub fn queued_panel_rows<S: AsRef<str>>(
     } else {
         room - 1
     };
+    let counted = shown < count && shown < room;
+    let hint = if count == 1 {
+        " (Down takes it back)"
+    } else {
+        " (Down takes them back)"
+    };
+    let quiet = Style::fg(theme.separator);
     let mut rows: Vec<Row> = messages[..shown]
         .iter()
         .enumerate()
         .map(|(index, message)| {
             let label = format!("queued {}: ", index + 1);
-            let text_room = width.saturating_sub(nym_core::text::width(&label));
-            let text = truncate(&collapse(message.as_ref()), text_room);
+            let left = columns.saturating_sub(width(&label));
+            let last = index + 1 == shown && !counted;
+            let hint = if last && left >= TEXT_MIN_WIDTH + width(hint) {
+                hint
+            } else {
+                ""
+            };
+            let text = truncate(&collapse(message.as_ref()), left - width(hint));
             fit_row(
                 [
                     Span::styled(label, Style::fg(theme.prompt_busy).attr(Attrs::BOLD)),
                     Span::styled(text, Style::fg(theme.status_fg)),
+                    Span::styled(hint, quiet),
                 ],
-                width,
+                columns,
             )
         })
         .collect();
-    let hidden = count - shown;
-    if hidden > 0 && shown < room {
+    if counted {
+        let more = format!("+{} more queued", count - shown);
+        let line = format!("{more}{hint}");
+        let line = if width(&line) <= columns { line } else { more };
         rows.push(fit_row(
-            [Span::styled(
-                truncate(&format!("+{hidden} more queued"), width),
-                Style::fg(theme.separator),
-            )],
-            width,
+            [Span::styled(truncate(&line, columns), quiet)],
+            columns,
         ));
     }
     rows

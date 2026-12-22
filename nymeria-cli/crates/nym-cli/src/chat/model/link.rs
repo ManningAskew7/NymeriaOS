@@ -20,11 +20,11 @@ use nym_protocol::{check_base_url, is_loopback_url};
 use serde_json::json;
 
 use super::panels::Local;
-use super::{Chat, Connected, Effect, Phase, Running};
+use super::{Chat, Connected, Effect, NOT_CONNECTED, Phase, Running, STILL_TRYING};
 use crate::login::{Place, Said, Secret, saved_token_cancel_note, saved_token_refused};
 use crate::nearby::same_place;
 
-const LOGIN_USAGE: &str = "Usage: /login [api-url] [--user-id <id>]";
+const LOGIN_USAGE: &str = "Usage: /login [address] [--user-id <id>]";
 
 /// A connection change for the loop to make. `first`: the session never
 /// connected, so the thread the launch asked for (`-r`, `-c`) opens with it.
@@ -96,8 +96,20 @@ pub(in crate::chat) enum Ask {
     },
 }
 
+impl Ask {
+    /// What the step's row says while nothing is typed.
+    pub(super) fn instruction(&self) -> String {
+        match self {
+            Self::Address { default, .. } => {
+                format!("type or paste the address above · Enter alone keeps {default}")
+            }
+            Self::Token { .. } => "type or paste the token above".to_owned(),
+        }
+    }
+}
+
 impl Chat {
-    /// `/login [api-url] [--user-id <id>]`.
+    /// `/login [address] [--user-id <id>]`.
     pub(super) fn login(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
         if self.link_refused(Owned::Login, now) {
             return Vec::new();
@@ -106,10 +118,7 @@ impl Chat {
         // place: it is not kept, and the transcript shows `/login` only.
         let words = match split_words(args) {
             Ok(words) => words,
-            Err(error) => {
-                let output = format!("Could not parse command: {error}");
-                return self.answer_unkept(text, "/login", output, CommandLevel::Error);
-            }
+            Err(output) => return self.answer_unkept(text, "/login", output, CommandLevel::Error),
         };
         let (url, user) = match login_args(&words) {
             Ok(parsed) => parsed,
@@ -119,7 +128,7 @@ impl Chat {
         let Some(url) = url else {
             let effects = self.accept(text);
             let default = self.api_url.clone();
-            let form = local_form("API URL", &default, false);
+            let form = local_form("Backend address", "Enter continue · Esc cancel", false);
             self.open_form_asking(
                 form,
                 Some(Local::Login(Ask::Address {
@@ -135,7 +144,7 @@ impl Chat {
             Err(error) => self.answer_unkept(
                 text,
                 "/login",
-                format!("Cannot use that address: {error}"),
+                format!("Cannot use that address: {error}."),
                 CommandLevel::Error,
             ),
             Ok(api_url) => {
@@ -178,7 +187,7 @@ impl Chat {
             }
             None => String::new(),
         };
-        let form = local_form("API token", "empty to cancel", true);
+        let form = local_form("Token", "Enter sign in · Esc cancel", true);
         self.open_form_asking(
             form,
             Some(Local::Login(Ask::Token {
@@ -222,7 +231,7 @@ impl Chat {
                     Err(error) => {
                         self.show_answer(
                             &echo,
-                            format!("Cannot use that address: {error}"),
+                            format!("Cannot use that address: {error}."),
                             CommandLevel::Error,
                         );
                         Vec::new()
@@ -236,8 +245,7 @@ impl Chat {
                 echo,
             } => {
                 if typed.is_empty() {
-                    let output = with_note("Login cancelled: API token is required.", &cancel_note);
-                    self.show_answer(&echo, output, CommandLevel::Error);
+                    self.login_cancelled(&echo, &cancel_note);
                     return Vec::new();
                 }
                 let first = self.identity.is_none();
@@ -262,8 +270,18 @@ impl Chat {
                 echo, cancel_note, ..
             } => (echo, cancel_note.as_str()),
         };
-        let output = with_note("Login cancelled.", note);
-        self.show_answer(&echo.clone(), output, CommandLevel::Error);
+        self.login_cancelled(echo, note);
+    }
+
+    /// Escape on a step, or Enter on an empty token: the user's choice, so
+    /// not an error.
+    fn login_cancelled(&mut self, echo: &str, note: &str) {
+        let output = if note.is_empty() {
+            "Login cancelled.".to_owned()
+        } else {
+            format!("Login cancelled. {note}")
+        };
+        self.show_answer(echo, output, CommandLevel::Info);
     }
 
     /// `/logout`.
@@ -314,8 +332,11 @@ impl Chat {
             return Vec::new();
         }
         if self.phase != Phase::Ready {
-            let output = "Not connected: /login connects first.".to_owned();
-            return self.answer(text, output, CommandLevel::Error);
+            let output = match self.phase {
+                Phase::Connecting | Phase::Waiting => STILL_TRYING,
+                _ => NOT_CONNECTED,
+            };
+            return self.answer(text, output.to_owned(), CommandLevel::Error);
         }
         let mut effects = self.accept(text);
         effects.extend(self.start_link(
@@ -330,9 +351,9 @@ impl Chat {
     /// true when it cannot.
     fn link_refused(&mut self, command: Owned, now: Duration) -> bool {
         let what = if self.busy.is_some() || self.steering.busy() {
-            "a reply is streaming".to_owned()
+            "a turn is running".to_owned()
         } else if self.leaving.is_some() {
-            "a message is still on its way to the server".to_owned()
+            "a message is being sent".to_owned()
         } else if self.steering.stop_out().is_some() {
             "a stop is on its way".to_owned()
         } else if let Some(out) = &self.command_out {
@@ -469,10 +490,13 @@ impl Chat {
         // Under the answer, in the transcript that is on screen from now on.
         if returned > 0 {
             self.note_where_shown(format!(
-                "{returned} waiting line{} returned to the composer: {} was meant for the \
-                 connection before.",
-                if returned == 1 { "" } else { "s" },
-                if returned == 1 { "it" } else { "they" },
+                "{} back in the composer: {} meant for the connection before.",
+                if returned == 1 {
+                    "A queued message is".to_owned()
+                } else {
+                    format!("{returned} queued messages are")
+                },
+                if returned == 1 { "it was" } else { "they were" },
             ));
         }
         if first || moved {
@@ -537,7 +561,7 @@ fn login_args(words: &[String]) -> Result<(Option<String>, Option<String>), Stri
         } else if word.starts_with("--") {
             // The option's name only: its value may be a token.
             let name = word.split_once('=').map_or(word.as_str(), |(name, _)| name);
-            return Err(format!("Unknown login option: {name}"));
+            return Err(format!("There is no option {name}. {LOGIN_USAGE}"));
         } else if url.is_some() {
             return Err(LOGIN_USAGE.to_owned());
         } else {
@@ -553,28 +577,21 @@ fn login_args(words: &[String]) -> Result<(Option<String>, Option<String>), Stri
     Ok((blank(url), blank(user)))
 }
 
-fn with_note(text: &str, note: &str) -> String {
-    if note.is_empty() {
-        text.to_owned()
-    } else {
-        format!("{text} {note}")
-    }
-}
-
-/// One of `/login`'s steps: a form of one text field.
-fn local_form(label: &str, placeholder: &str, secret: bool) -> Form {
+/// One of `/login`'s steps: a form of one text field, its row of keys
+/// `keys`. What to type is [`Ask::instruction`].
+fn local_form(label: &str, keys: &str, secret: bool) -> Form {
     let payload = json!({
         "version": 1,
         "title": "Login",
         // Never sent: Enter on this form is answered here.
         "submit": {"command": "login"},
+        "footer_hint": keys,
         "tabs": [{
             "label": label,
             "fields": [{
                 "kind": "text",
                 "key": "value",
                 "label": label,
-                "placeholder": placeholder,
                 "secret": secret,
             }],
         }],

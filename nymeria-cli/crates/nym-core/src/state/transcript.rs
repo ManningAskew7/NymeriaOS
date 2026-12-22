@@ -112,7 +112,7 @@ pub struct CommandExchange {
     pub output: String,
     pub level: CommandLevel,
     /// The client's own lines about a form, drawn dim under the output
-    /// (`Model - dismissed`, a form error). A form step's `notes` from the
+    /// (`Closed. Nothing was sent.`, a form error). A form step's `notes` from the
     /// server are output, not notes: they replace the markdown, as in the
     /// Python client.
     pub notes: Vec<String>,

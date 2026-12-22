@@ -12,17 +12,18 @@ use crate::args::{self, Args};
 use crate::chat::{self, ExportRequest};
 use crate::config::Ambient;
 use crate::export::{ExportArgs, Format};
+use crate::files::io_reason;
 use crate::signals::Signals;
 use crate::stdio;
 
 pub async fn run(settings: &Settings, args: &Args, reference: &str) -> u8 {
     let mut signals = match Signals::install() {
         Ok(signals) => signals,
-        Err(error) => return app::fail(&format!("could not start: {error}")),
+        Err(error) => return app::cannot_start(&error),
     };
     let work = async {
         let live = app::connect(settings).await?;
-        let thread = app::named(&live.client, reference, "export").await?;
+        let thread = app::named(&live.client, reference).await?;
         let request = ExportRequest {
             thread_id: thread.id,
             args: export_args(args),
@@ -33,12 +34,16 @@ pub async fn run(settings: &Settings, args: &Args, reference: &str) -> u8 {
             let printed = print(text).await;
             printed
                 .map(|()| stdio::err_line(&said))
-                .map_err(|error| ("could not write the export", error))
+                .map_err(|error| ("Could not write the export", error))
         } else {
             let home = Ambient::from_process().home;
             let said = chat::export(live.client, request, home).await?;
-            stdio::out(&format!("{said}\n"))
-                .map_err(|error| ("could not say where it was written", error))
+            stdio::out(&format!("{said}\n")).map_err(|error| {
+                (
+                    "The export was written, but nym could not print where",
+                    error,
+                )
+            })
         };
         Ok::<_, String>(written)
     };
@@ -47,7 +52,7 @@ pub async fn run(settings: &Settings, args: &Args, reference: &str) -> u8 {
         Ok(Err(reason)) => app::fail(&reason),
         Ok(Ok(Ok(()))) => 0,
         Ok(Ok(Err((_, error)))) if stdio::is_closed_pipe(&error) => CLOSED_PIPE,
-        Ok(Ok(Err((what, error)))) => app::fail(&format!("{what}: {error}")),
+        Ok(Ok(Err((what, error)))) => app::fail(&format!("{what}: {}.", io_reason(&error))),
     }
 }
 

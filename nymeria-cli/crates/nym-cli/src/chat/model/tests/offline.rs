@@ -190,7 +190,7 @@ fn a_reason_repeated_at_every_retry_is_said_once_whatever_was_said_since() {
     assert_eq!(
         said[..2],
         [
-            "Cannot reach http://backend.test. Waiting for it.",
+            "Cannot reach http://backend.test. Trying again; you can type meanwhile.",
             "A backend answers at http://127.0.0.1:8010. If that is the one you meant, /login \
              http://127.0.0.1:8010 connects to it."
         ]
@@ -205,7 +205,10 @@ fn a_reason_repeated_at_every_retry_is_said_once_whatever_was_said_since() {
         [(); 3].map(|()| chat.waiting("It is not ready yet.", true)),
         [true, false, false]
     );
-    assert_eq!(texts(&chat), ["It is not ready yet. Waiting for it."]);
+    assert_eq!(
+        texts(&chat),
+        ["It is not ready yet. Trying again; you can type meanwhile."]
+    );
 }
 
 // ----- /doctor api (CN19) -------------------------------------------------------
@@ -325,8 +328,7 @@ fn an_address_is_shown_without_what_may_be_a_secret_in_it() {
         run(&mut chat, "/doctor api", at(1));
         clean("/doctor api", &shown(&chat));
         run(&mut chat, "/login", at(2));
-        let form = chat.form().and_then(nym_core::form::Form::input);
-        clean("the address step", &format!("{form:?}"));
+        clean("the address step", &format!("{:?}", chat.form_view()));
     }
 }
 
@@ -439,7 +441,7 @@ fn help_without_a_connection_or_a_catalog_shows_the_keys() {
             });
         let said = note.unwrap_or_else(|| shown(&chat));
         assert!(
-            said.contains("Ctrl+D on an empty draft leaves"),
+            said.contains("| Ctrl+D | Leaves, on an empty draft |"),
             "{phase:?}: {said}"
         );
     }

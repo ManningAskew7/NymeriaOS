@@ -148,7 +148,7 @@ fn a_message_typed_while_files_are_checked_waits_in_the_composer() {
     assert_eq!(chat.composer.text(), "and this");
     assert_eq!(
         notice_text(&chat, at(12)),
-        "Not sent yet: the files of the message before are being checked."
+        "Not sent yet: the last message is being checked."
     );
     let effects = chat.checked(chat.check_ticket, checked("see", &[NOTES]), at(13));
     assert_eq!(sends(&effects)[0].message, "see");
@@ -241,7 +241,7 @@ fn commands_wait_while_a_messages_files_are_checked() {
         super::commands::run(&mut chat, line, at(12));
         assert_eq!(
             notice_text(&chat, at(12)),
-            format!("/{name} has to wait: a message's files are being checked.")
+            format!("/{name} has to wait: files are being checked.")
         );
     }
     // The message goes first, to the thread it was typed for, then the
@@ -271,7 +271,7 @@ fn a_thread_opened_while_its_files_were_checked_keeps_the_message() {
     assert_eq!(chat.composer.text(), "see @notes.md");
     assert_eq!(
         notice_text(&chat, at(13)),
-        "Thread thread-2 is opening: send this once it is open."
+        "Not sent: the thread is still opening. Try again."
     );
 }
 
