@@ -8,15 +8,36 @@ use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 
 use crate::config::Flags;
 
+/// Under the flags of `nym --help`: what no flag says.
+const AFTER_HELP: &str = "\
+Plain `nym` opens a new thread. It connects to the backend of the saved login,
+else to http://localhost:8000. The install is ~/.nymeria unless --root names it.
+
+These variables override the saved login, and a flag overrides them:
+  NYMERIA_API_URL       the backend's address
+  NYMERIA_CLI_API_KEY   the token
+  NYMERIA_PROJECT_ROOT  the install, as --root
+NO_COLOR turns color off, as --color never.
+
+Examples:
+  nym -c
+  nym -m \"text\"
+  nym --export <title> -o notes.md
+
+Inside: / lists the commands, help lists the keys.";
+
+/// The heading of the flags only the interactive session reads.
+const DRAWING: &str = "Drawing, in the interactive session only";
+
 /// The Nymeria terminal client.
 #[derive(Clone, Debug, Parser, PartialEq, Eq)]
-#[command(name = "nym", version, disable_help_subcommand = true)]
+#[command(name = "nym", version, disable_help_subcommand = true, after_help = AFTER_HELP)]
 pub struct Args {
-    /// Resume the most recently updated thread.
+    /// Open the most recently updated thread.
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     pub continue_last: bool,
 
-    /// Resume a thread by id prefix or title.
+    /// Open a thread by id, start of the id, title or part of the title.
     #[arg(short, long, value_name = "ID_OR_TITLE")]
     pub resume: Option<String>,
 
@@ -25,7 +46,7 @@ pub struct Args {
     #[arg(short, long, value_name = "TEXT", allow_hyphen_values = true)]
     pub message: Option<String>,
 
-    /// Write a thread to a file and exit: an id, an id prefix or a title.
+    /// Export a thread, named as for `-r`, to a file and exit.
     #[arg(
         long,
         value_name = "ID_OR_TITLE",
@@ -33,26 +54,25 @@ pub struct Args {
     )]
     pub export: Option<String>,
 
-    /// The file `--export` writes; its extension names the format. `-` is
+    /// Write the export here; the extension sets the format, `-` is
     /// standard output.
     #[arg(short, long, value_name = "PATH")]
     pub output: Option<String>,
 
-    /// Let `--export` replace a file that is there.
+    /// Replace the export file if it exists.
     #[arg(long)]
     pub force: bool,
 
-    /// Output of a one-shot message (plain or json; plain unless given), or
-    /// the format of an export (json, md or jsonl; json unless given or
-    /// named by the file).
+    /// Set the output format. With `-m`: plain (default) or json. With
+    /// `--export`: json (default), md or jsonl.
     #[arg(long, value_enum)]
     pub format: Option<Format>,
 
-    /// Backend URL.
+    /// Connect to the backend at this address.
     #[arg(long, value_name = "URL", global = true)]
     pub api_url: Option<String>,
 
-    /// Access token.
+    /// Sign in with this token.
     #[arg(long, value_name = "TOKEN", global = true)]
     pub api_key: Option<String>,
 
@@ -60,20 +80,26 @@ pub struct Args {
     #[arg(long, value_name = "ID", global = true)]
     pub user_id: Option<String>,
 
-    /// Install root whose env files name the backend.
+    /// Read the address and token from the install in this directory.
     #[arg(long, value_name = "DIR", global = true)]
     pub root: Option<PathBuf>,
 
-    /// No spinner or other animation.
-    #[arg(long)]
+    /// Turn off the spinner.
+    #[arg(long, help_heading = DRAWING)]
     pub no_animation: bool,
 
-    /// ASCII glyphs only.
-    #[arg(long)]
+    /// Draw with ASCII characters only.
+    #[arg(long, help_heading = DRAWING)]
     pub ascii: bool,
 
-    /// When to use color.
-    #[arg(long, value_enum, default_value_t = Color::Auto, value_name = "WHEN")]
+    /// Choose when to use color.
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = Color::Auto,
+        value_name = "WHEN",
+        help_heading = DRAWING
+    )]
     pub color: Color,
 
     #[command(subcommand)]
@@ -84,7 +110,8 @@ pub struct Args {
 pub enum Command {
     /// List the account's threads and exit.
     List,
-    /// The scripted engine demo of milestone 0.
+    /// Play a canned reply without a backend, to try the drawing on this
+    /// terminal (for work on `nym` itself).
     #[command(hide = true)]
     Demo,
 }
@@ -100,14 +127,14 @@ impl Command {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Format {
-    /// The reply text on standard output, everything else on standard error.
+    /// The reply on standard output, everything else on standard error.
     Plain,
-    /// A message: one JSON object per line on standard output. An export:
-    /// one JSON document.
+    /// With `-m`, one JSON object per line. With `--export`, one JSON
+    /// document.
     Json,
-    /// An export as Markdown.
+    /// Markdown.
     Md,
-    /// An export with one JSON object per line.
+    /// One JSON object per line.
     Jsonl,
 }
 
@@ -125,12 +152,14 @@ impl Args {
         Self::try_parse()?.checked()
     }
 
-    /// What the declarations cannot say. A flag that means something to one
-    /// mode only is an error in another, never dropped without a word: a
-    /// subcommand takes no thread or message, only an export writes a file,
-    /// and a message and an export have different formats. (The parser does
-    /// not report a missing `--export` to a flag that needs it beside
-    /// `--message`, which excludes it.)
+    /// What the declarations cannot say. A flag that says what to do is an
+    /// error in a mode that would not do it: a subcommand takes no thread or
+    /// message, only an export writes a file, and a message and an export
+    /// have different formats. The drawing flags (`--no-animation`,
+    /// `--ascii`, `--color`) are not checked: only the interactive session
+    /// reads them (`look.rs`), and every other mode ignores them. (The
+    /// parser does not report a missing `--export` to a flag that needs it
+    /// beside `--message`, which excludes it.)
     fn checked(self) -> Result<Self, clap::Error> {
         let given = |flags: &[(bool, &'static str)]| {
             flags
@@ -221,7 +250,8 @@ mod tests {
             said.contains("'--message'") && said.contains("'list'"),
             "{said}"
         );
-        // The flags that mean something to a subcommand still pass.
+        // A connection flag means something to a subcommand. A drawing flag
+        // does not, and is ignored, not refused.
         assert!(parse(&["--api-url", "http://x", "--ascii", "list"]).is_ok());
     }
 
@@ -388,5 +418,106 @@ mod tests {
         let text = help.to_string();
         assert!(text.contains("list"), "{text}");
         assert!(!text.contains("demo"), "the demo is hidden: {text}");
+    }
+
+    #[test]
+    fn every_flag_says_what_it_does_in_one_voice() {
+        let command = Args::command();
+        let said: Vec<(&str, String)> = command
+            .get_arguments()
+            .map(|flag| {
+                let name = flag.get_long().expect("every flag has a long name");
+                (name, flag.get_help().expect(name).to_string())
+            })
+            .collect();
+        let said: Vec<(&str, &str)> = said.iter().map(|(name, help)| (*name, &**help)).collect();
+        assert_eq!(
+            said,
+            [
+                ("continue", "Open the most recently updated thread"),
+                (
+                    "resume",
+                    "Open a thread by id, start of the id, title or part of the title"
+                ),
+                (
+                    "message",
+                    "Send one message, print the reply and exit. `-` reads the message from \
+                     standard input"
+                ),
+                (
+                    "export",
+                    "Export a thread, named as for `-r`, to a file and exit"
+                ),
+                (
+                    "output",
+                    "Write the export here; the extension sets the format, `-` is standard output"
+                ),
+                ("force", "Replace the export file if it exists"),
+                (
+                    "format",
+                    "Set the output format. With `-m`: plain (default) or json. With \
+                     `--export`: json (default), md or jsonl"
+                ),
+                ("api-url", "Connect to the backend at this address"),
+                ("api-key", "Sign in with this token"),
+                ("user-id", "Act as this user (admin tokens only)"),
+                (
+                    "root",
+                    "Read the address and token from the install in this directory"
+                ),
+                ("no-animation", "Turn off the spinner"),
+                ("ascii", "Draw with ASCII characters only"),
+                ("color", "Choose when to use color"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_help_says_how_to_start_and_what_overrides_the_saved_login() {
+        for flag in ["-h", "--help"] {
+            let text = parse(&[flag]).unwrap_err().to_string();
+            for said in [
+                "Plain `nym` opens a new thread.",
+                "http://localhost:8000",
+                "~/.nymeria",
+                "NYMERIA_API_URL",
+                "NYMERIA_CLI_API_KEY",
+                "NYMERIA_PROJECT_ROOT",
+                "NO_COLOR",
+                "  nym -c\n",
+                "  nym -m \"text\"\n",
+                "  nym --export <title> -o notes.md\n",
+            ] {
+                assert!(text.contains(said), "{flag}: no {said:?} in {text}");
+            }
+            assert!(
+                text.trim_end()
+                    .ends_with("\nInside: / lists the commands, help lists the keys."),
+                "{flag}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_flags_only_a_session_reads_are_listed_apart() {
+        let text = parse(&["--help"]).unwrap_err().to_string();
+        let (before, drawing) = text
+            .split_once("Drawing, in the interactive session only:\n")
+            .expect(&text);
+        for flag in ["--no-animation", "--ascii", "--color <WHEN>"] {
+            assert!(drawing.contains(flag), "{flag}: {text}");
+            assert!(!before.contains(flag), "{flag}: {text}");
+        }
+    }
+
+    #[test]
+    fn the_hidden_subcommand_says_what_it_is() {
+        let text = parse(&["demo", "--help"]).unwrap_err().to_string();
+        assert!(
+            text.starts_with(
+                "Play a canned reply without a backend, to try the drawing on this terminal"
+            ),
+            "{text}"
+        );
     }
 }
