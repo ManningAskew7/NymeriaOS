@@ -110,12 +110,7 @@ impl CodeCache {
     }
 }
 
-pub(crate) fn layout(
-    input: &Input<'_>,
-    ctx: &RenderCtx<'_>,
-    cache: &mut CodeCache,
-    wants_highlighter: &mut bool,
-) -> Laid {
+pub(crate) fn layout(input: &Input<'_>, ctx: &RenderCtx<'_>, cache: &mut CodeCache) -> Laid {
     let mut layout = Layout {
         input,
         ctx,
@@ -124,7 +119,6 @@ pub(crate) fn layout(
             caps: ctx.caps,
         },
         cache,
-        wants_highlighter,
         frames: vec![Frame {
             first: vec![Span::plain(GUTTER)],
             rest: vec![Span::plain(GUTTER)],
@@ -160,7 +154,6 @@ struct Layout<'a, 'b> {
     ctx: &'a RenderCtx<'b>,
     look: Look<'b>,
     cache: &'a mut CodeCache,
-    wants_highlighter: &'a mut bool,
     frames: Vec<Frame>,
     quote_depth: usize,
     /// Prefix of the blank row owed before the next leaf, if one is owed.
@@ -671,9 +664,6 @@ impl Layout<'_, '_> {
             lines.clear();
         }
         let ready = self.ctx.highlighter.ready();
-        if lang.is_some() && !ready {
-            *self.wants_highlighter = true;
-        }
         let lines_settle = lang.is_none() || ready;
 
         if unit == 0 {

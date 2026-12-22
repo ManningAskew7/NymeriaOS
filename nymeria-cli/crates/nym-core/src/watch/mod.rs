@@ -132,17 +132,22 @@ impl FeedEvent {
     /// event; `fanout` with Python's truth.
     #[must_use]
     pub fn read(payload: &str) -> Option<Self> {
-        let parsed = event::parse(payload, None)?;
-        let raw = serde_json::from_str::<Value>(payload).ok();
-        let field = |key: &str| raw.as_ref().and_then(|raw| raw.get(key));
+        let (fanout, task_id, parsed) = match event::read_object(payload)? {
+            Ok(raw) => {
+                let task_id = raw.get("task_id").and_then(Value::as_str);
+                (
+                    truthy(raw.get("fanout")),
+                    task_id.unwrap_or_default().to_owned(),
+                    event::typed(raw, None),
+                )
+            }
+            Err(diagnostic) => (false, String::new(), diagnostic),
+        };
         Some(Self {
-            fanout: truthy(field("fanout")),
-            task_id: field("task_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            size: payload.len(),
             parsed,
+            fanout,
+            task_id,
+            size: payload.len(),
         })
     }
 }

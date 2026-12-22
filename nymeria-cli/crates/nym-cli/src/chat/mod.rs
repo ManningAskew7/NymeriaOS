@@ -44,7 +44,7 @@ use nym_core::text::sanitize;
 use nym_protocol::{Client, CommandOutcome, Health, StopOutcome, ThreadOverview, Withdrawal};
 use nym_render::status::{cli_config_command, cli_config_save_failed};
 use nym_term::caps::Platform;
-use nym_term::engine::{Engine, Frame, ResizePolicy, fresh_line};
+use nym_term::engine::{Engine, Frame, fresh_line};
 use nym_term::io::{Input, InputStream, Terminal};
 use nym_term::modes::Modes;
 use tokio::sync::mpsc;
@@ -71,16 +71,12 @@ use crate::connect::Backend;
 use crate::export::Imported;
 use crate::login::{self, Place, Secret};
 use crate::look::{Appearance, AppearanceEdit, Look};
-use crate::pump::{Paint, Pump};
-use crate::signals::Signals;
+use crate::pump::{Paint, Pump, resize_policy};
+use crate::signals::{Guarded, is_the_terminals};
 use crate::stdio;
 use crate::threads::{self, ThreadRef};
 use crate::turn_io::{self, TurnUpdate};
 
-/// The signals a terminal sends to everything in the foreground: while
-/// another program has the terminal they are that program's to act on.
-const INTERRUPT: u8 = 2;
-const QUIT_SIGNAL: u8 = 3;
 /// How long a pager asked to end is given to put the terminal back.
 const PAGER_GRACE: Duration = Duration::from_secs(1);
 
@@ -104,6 +100,17 @@ pub fn run(args: &Args, settings: Settings) -> ExitCode {
     if let Err(status) = app::check_terminal() {
         return ExitCode::from(status);
     }
+    // Handlers first: a signal that arrives once the terminal is in raw mode
+    // must find them installed, or the default action kills the process
+    // with the terminal still raw.
+    let clean_up = || {
+        script_io::kill_live();
+        handoff::remove_live();
+    };
+    let mut signals = match Guarded::install(clean_up) {
+        Ok(signals) => signals,
+        Err(error) => return ExitCode::from(app::fail(&format!("could not start: {error}"))),
+    };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -111,7 +118,7 @@ pub fn run(args: &Args, settings: Settings) -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => return ExitCode::from(app::fail(&format!("could not start: {error}"))),
     };
-    let outcome = runtime.block_on(session(args, settings));
+    let outcome = runtime.block_on(session(args, settings, &mut signals));
     // Tasks still at work end with the runtime, before anything is printed
     // below. Not waited for: a name lookup in flight runs on a blocking
     // thread that nothing can interrupt, and leaving must not hang on it.
@@ -208,11 +215,7 @@ enum Report {
 }
 
 #[allow(clippy::too_many_lines)] // One loop: every source the session listens to, in one place.
-async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
-    // Handlers first: a signal that arrives once the terminal is in raw mode
-    // must find them installed, or the default action kills the process
-    // with the terminal still raw.
-    let mut signals = Signals::install().map_err(|error| format!("could not start: {error}"))?;
+async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Result<Left, String> {
     let look = Look::detect(args);
     let modes = Modes::for_terminal(Platform::CURRENT, &look.info);
     let (written_sender, mut written) = mpsc::unbounded_channel::<bool>();
@@ -299,7 +302,8 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         bytes,
         cursor_row: first.cursor_row,
     });
-    let mut pump = Pump::after_first_frame(resize_policy());
+    let mut pump =
+        Pump::after_first_frame(resize_policy(|name| std::env::var(name).ok(), "NYM_RESIZE"));
 
     let (update_sender, mut updates) = mpsc::unbounded_channel();
     let loader = tokio::spawn(loader::load(
@@ -395,7 +399,9 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                 tokio::select! {
                     done = &mut work => break done.unwrap_or_else(|_| lost()),
                     // The terminal sent these to the program too.
-                    number = signals.next() => if !matches!(number, INTERRUPT | QUIT_SIGNAL) {
+                    number = signals.next() => if is_the_terminals(number) {
+                        signals.ignored();
+                    } else {
                         // A pager is asked to end and given a moment to put
                         // back its own screen, then ended; the editor is
                         // left as it was.
@@ -1158,16 +1164,6 @@ async fn next_feed(feed: &mut Option<Feed>) -> Option<FeedItem> {
     match feed {
         Some(feed) => feed.next().await,
         None => std::future::pending().await,
-    }
-}
-
-/// What a change of window size does: `NYM_RESIZE` (`keep`, `replay`,
-/// `smart`), else smart.
-fn resize_policy() -> ResizePolicy {
-    match std::env::var("NYM_RESIZE").as_deref() {
-        Ok("keep") => ResizePolicy::Keep,
-        Ok("replay") => ResizePolicy::Replay,
-        _ => ResizePolicy::Smart,
     }
 }
 

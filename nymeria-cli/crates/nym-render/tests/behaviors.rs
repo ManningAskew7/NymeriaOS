@@ -209,7 +209,6 @@ fn eb16_code_waits_for_the_highlighter_then_commits_highlighted() {
             vec!["one".to_owned(), "two".to_owned()]
         )
     );
-    assert!(stream.wants_highlighter());
     assert!(stream.is_flushed());
     assert!(!stream.is_finished());
 
@@ -231,7 +230,6 @@ fn eb16_unhighlighted_code_does_not_wait() {
     let mut stream = MarkdownStream::new();
     stream.push("```\nplain\n");
     assert_eq!(frame_texts(&mut stream, &ctx).0, ["code", "plain"]);
-    assert!(!stream.wants_highlighter());
 }
 
 #[test]
@@ -574,19 +572,4 @@ fn a_character_too_wide_for_the_terminal_keeps_its_line_joined() {
             .collect::<Vec<_>>(),
         [true, true, false]
     );
-}
-
-#[test]
-fn the_highlighter_request_clears_once_it_is_ready() {
-    let theme = Theme::default();
-    let highlighter = FakeHighlighter::default();
-    highlighter.not_ready.set(true);
-    let ctx = ctx(40, &theme, &highlighter);
-    let mut stream = MarkdownStream::new();
-    stream.push("```demo\nx\n");
-    let _ = stream.frame(&ctx);
-    assert!(stream.wants_highlighter());
-    highlighter.not_ready.set(false);
-    let _ = stream.frame(&ctx);
-    assert!(!stream.wants_highlighter());
 }

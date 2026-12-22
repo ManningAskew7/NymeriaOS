@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use crate::nearby::same_place;
+
 /// The file's name beside `cli.json`.
 const FILE_NAME: &str = "nym_catalog.json";
 /// The file's own format.
@@ -58,13 +60,9 @@ pub struct Cached {
 
 /// Whether a stored entry is the pair's.
 fn is_pair(entry: &Value, api_url: &str, user: &str) -> bool {
-    entry.get("api_url").and_then(Value::as_str) == Some(address(api_url))
+    let stored = entry.get("api_url").and_then(Value::as_str);
+    stored.is_some_and(|stored| same_place(stored, api_url))
         && entry.get("user").and_then(Value::as_str) == Some(user)
-}
-
-/// The address as stored: without a trailing slash.
-fn address(api_url: &str) -> &str {
-    api_url.trim_end_matches('/')
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,7 +88,7 @@ impl CatalogCache {
         let text = self.read()?;
         let entries: Vec<Object<'_>> = serde_json::from_str(catalogs(&text)?).ok()?;
         let entry = entries.iter().find(|entry| {
-            member(entry, "api_url").as_deref() == Some(address(api_url))
+            member(entry, "api_url").is_some_and(|stored| same_place(&stored, api_url))
                 && member(entry, "user").as_deref() == Some(user)
         })?;
         Some(Cached {
@@ -105,7 +103,7 @@ impl CatalogCache {
     /// file already leads with exactly this.
     pub fn save(&self, key: &Key<'_>, commands: &[Value]) {
         let entry = json!({
-            "api_url": address(key.api_url),
+            "api_url": key.api_url,
             "user": key.user,
             "identity": key.identity,
             "backend_version": key.backend_version,
@@ -210,14 +208,20 @@ mod tests {
         assert_eq!(exact(&cache, &KEY), None, "no file yet");
         cache.save(&KEY, &catalog("thread"));
         assert_eq!(exact(&cache, &KEY), Some(catalog("thread")));
-        let slash = Key {
-            api_url: "http://localhost:8000/",
-            ..KEY
-        };
-        assert_eq!(exact(&cache, &slash), Some(catalog("thread")));
+        for same in ["http://localhost:8000/", "http://127.0.0.1:8000"] {
+            let respelled = Key {
+                api_url: same,
+                ..KEY
+            };
+            assert_eq!(exact(&cache, &respelled), Some(catalog("thread")), "{same}");
+        }
         for other in [
             Key {
                 api_url: "http://localhost:8010",
+                ..KEY
+            },
+            Key {
+                api_url: "http://localhost:8000/nymeria",
                 ..KEY
             },
             Key {
@@ -266,12 +270,20 @@ mod tests {
         assert_eq!(exact(&cache, &user("a")), None);
         assert_eq!(exact(&cache, &upgraded), Some(catalog("a2")));
         assert_eq!(exact(&cache, &user("b")), Some(catalog("b")));
+        // So does the same backend's under its other spelling.
+        let respelled = Key {
+            api_url: "http://127.0.0.1:8000",
+            ..upgraded
+        };
+        cache.save(&respelled, &catalog("a3"));
+        assert_eq!(exact(&cache, &upgraded), Some(catalog("a3")));
+        assert_eq!(cache.entries().map(|entries| entries.len()), Some(2));
         for name in ["c", "d", "e"] {
             cache.save(&user(name), &catalog(name));
         }
         // Four pairs at most: "b" was the oldest.
         assert_eq!(exact(&cache, &user("b")), None);
-        assert_eq!(exact(&cache, &upgraded), Some(catalog("a2")));
+        assert_eq!(exact(&cache, &upgraded), Some(catalog("a3")));
         assert_eq!(exact(&cache, &user("e")), Some(catalog("e")));
     }
 

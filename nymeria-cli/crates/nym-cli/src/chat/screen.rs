@@ -345,6 +345,7 @@ impl Screen {
                 },
                 busy: open.is_busy() || chat.running(),
             },
+            None if chat.submit_refused() => PromptState::Error,
             None if chat.running() => PromptState::Busy,
             None => PromptState::Idle,
         };
@@ -864,6 +865,60 @@ mod tests {
             emu.cell_colors(prompt_row(&emu), 0).0,
             rgb(theme.prompt_busy)
         );
+    }
+
+    /// AT12, D91: a file that cannot be sent keeps the draft and colors the
+    /// prompt, also while a turn runs, until the next submit.
+    #[test]
+    fn the_prompt_takes_the_error_color_when_a_submit_is_refused_for_its_files() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        let mut look = crate::look::Appearance::default();
+        look.colors
+            .insert("prompt_error".to_owned(), "#FF0000".to_owned());
+        chat.customized("/theme set prompt_error #ff0000", "Set.", Ok(look));
+        chat.composer_width = screen.composer_width();
+        let theme = Theme::default();
+        let error = rgb(Color::Rgb(255, 0, 0));
+        let mut emu = Emu::new(80, 30);
+        let mut prompt = |chat: &mut Chat| {
+            emu.feed(&screen.frame(chat, ms(50)).bytes);
+            emu.cell_colors(prompt_row(&emu), 0).0
+        };
+        let submit = |chat: &mut Chat, text: &str| {
+            for character in text.chars() {
+                chat.key(Key::char(character), ms(10));
+            }
+            let effects = chat.key(Key::plain(KeyCode::Enter), ms(10));
+            effects.into_iter().find_map(|effect| match effect {
+                Effect::Check { ticket, .. } => Some(ticket),
+                _ => None,
+            })
+        };
+        let refuse = |chat: &mut Chat, ticket: Option<u64>| {
+            let ticket = ticket.expect("the disk is asked");
+            chat.checked(
+                ticket,
+                Err("Attachment not found: gone.txt".to_owned()),
+                ms(20),
+            );
+        };
+
+        let ticket = submit(&mut chat, "read @gone.txt");
+        assert_eq!(prompt(&mut chat), rgb(theme.prompt), "not refused yet");
+        refuse(&mut chat, ticket);
+        assert_eq!(chat.composer.text(), "read @gone.txt");
+        assert_eq!(prompt(&mut chat), error);
+        chat.key(Key::char('!'), ms(30));
+        assert_eq!(prompt(&mut chat), error, "typing does not answer it");
+
+        // A submit that is taken does, and a turn has its own color.
+        chat.composer.load("");
+        submit(&mut chat, "hello");
+        assert_eq!(prompt(&mut chat), rgb(theme.prompt_busy));
+        let ticket = submit(&mut chat, "and @gone.txt");
+        refuse(&mut chat, ticket);
+        assert_eq!(prompt(&mut chat), error, "over a turn's");
     }
 
     #[test]

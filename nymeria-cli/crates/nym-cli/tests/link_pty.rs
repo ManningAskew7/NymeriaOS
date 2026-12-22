@@ -12,6 +12,8 @@ mod support;
 use std::os::unix::fs::PermissionsExt as _;
 
 use nym_testkit::backend::{MockBackend, Reply};
+use nym_testkit::payloads;
+use nym_testkit::script::executable;
 use support::{IDLE_BAR, READY, WAIT, fresh_home, leave, serve};
 
 const TYPED: &str = "nym_pty_typed_secret";
@@ -146,6 +148,80 @@ fn a_first_login_takes_over_from_the_launchs_connection_attempt() {
     assert_eq!(feeds(&launch), 0, "the launch's connection was not used");
     assert_eq!(feeds(&other), 1, "the login's feed");
     leave(session);
+}
+
+/// D12: whatever makes the first connection, a code block that names a
+/// language is printed and so is what follows it. Without the syntax
+/// definitions everything from the block on would stay under the composer's
+/// edge, out of reach.
+#[test]
+fn a_thread_prints_past_a_code_block_however_the_session_first_connected() {
+    let mut reply = String::from("Before the code.\n\n```python\nfirst_code_line = 1\n```\n\n");
+    for number in 0..60 {
+        reply.push_str(&format!("after-{number:02}\n\n"));
+    }
+    let history = payloads::history(
+        "thread-1",
+        &[payloads::user("hi", "m-1"), payloads::assistant(&reply)],
+    );
+    for way in ["launch", "login", "reconnect"] {
+        let backend = MockBackend::start();
+        let _feed = serve(&backend);
+        backend.respond("GET", "/me/tokens", Reply::json(200, "[]"));
+        backend.respond(
+            "GET",
+            "/threads/thread-1/history",
+            Reply::json(200, history.to_string()),
+        );
+        let test = format!("code-block-{way}");
+        let home = fresh_home(&test);
+        let url = backend.base_url();
+        // No token: only this machine's own sign-in connects by itself.
+        let helper = home.join("nymeria");
+        if way == "launch" {
+            executable(
+                &helper,
+                "#!/bin/sh\nprintf 'nym_from_this_install_0123456789\\n'\n",
+            );
+        }
+        let environment = [
+            ("NYMERIA_API_URL", url.as_str()),
+            ("NYMERIA_CLI_HELPER", helper.to_str().expect("a UTF-8 path")),
+        ];
+        let mut session = support::start(&test, "-r thread-1", &environment, 100, 30);
+        if way != "launch" {
+            session.wait_for_text("Not signed in", WAIT);
+        }
+        match way {
+            "login" => {
+                session.send(format!("/login {url}\r").as_bytes());
+                session.wait_for_text("API token", WAIT);
+                session.send(format!("{TYPED}\r").as_bytes());
+            }
+            "reconnect" => {
+                // Another terminal has signed in meanwhile.
+                let login = serde_json::json!({
+                    "version": 1,
+                    "active_profile": "default",
+                    "profiles": {"default": {
+                        "api_url": url, "api_key": TYPED, "user_id": "default",
+                    }},
+                });
+                std::fs::write(home.join("cli.json"), login.to_string()).expect("saved");
+                session.send(b"/reconnect\r");
+            }
+            _ => {}
+        }
+        session.wait_for_text(IDLE_BAR, WAIT);
+        session.wait_for("the whole reply", WAIT, |emu| {
+            let printed = emu.count("Before the code.") == 1
+                && emu.count("first_code_line = 1") == 1
+                && (0..60).all(|number| emu.count(&format!("after-{number:02}")) == 1);
+            // Printed, not drawn over and over under a count of hidden rows.
+            printed && emu.count("rows above") == 0
+        });
+        leave(session);
+    }
 }
 
 #[test]

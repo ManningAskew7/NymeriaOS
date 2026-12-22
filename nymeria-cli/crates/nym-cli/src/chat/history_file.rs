@@ -291,20 +291,17 @@ mod tests {
             raw.push_str(&format!("\"entry {index}\"\n"));
         }
         std::fs::write(&file.path, raw).expect("write");
-        // Someone planted links where a temporary file might go.
+        // Someone planted links where the temporary file goes first.
         let victim = directory.join("victim");
         std::fs::write(&victim, "precious").expect("write");
-        for name in [
-            "nym_history.tmp".to_owned(),
-            format!(".nym_history.{}.tmp", std::process::id()),
-        ] {
-            std::os::unix::fs::symlink(&victim, directory.join(name)).expect("symlink");
-        }
+        let planted = directory.join(format!(".nym_history.{}-0.tmp", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &planted).expect("symlink");
         assert_eq!(file.load().len(), KEEP);
         assert_eq!(
             std::fs::read_to_string(&victim).expect("the victim"),
             "precious"
         );
+        assert!(planted.is_symlink(), "the link is not taken over either");
         // The history is still a file of its own, and was tidied.
         assert!(
             !std::fs::symlink_metadata(&file.path)

@@ -1,11 +1,11 @@
 //! Syntax highlighting behind a trait, so the renderer itself never loads
 //! anything.
 //!
-//! The syntax set is loaded lazily, on the runtime's blocking pool, the first
-//! time a code block names a language (`MarkdownStream::wants_highlighter`).
-//! Until it is ready, the lines of such a block wait in the live tail instead
-//! of being committed, so a reply streamed live and the same reply replayed
-//! later are highlighted the same.
+//! The caller loads the syntax set ([`load_syntaxes`]) before it draws a
+//! reply. Until it is ready, the lines of a code block that names a language
+//! wait in the live tail instead of being committed, and everything after
+//! them, so a reply streamed live and the same reply replayed later are
+//! highlighted the same.
 
 use nym_core::row::Span;
 

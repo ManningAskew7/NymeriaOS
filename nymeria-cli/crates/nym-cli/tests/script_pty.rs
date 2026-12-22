@@ -21,7 +21,7 @@ use nym_testkit::pty::PtySession;
 use nym_testkit::script::executable;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
-use support::{IDLE_BAR, READY, TOKEN, WAIT, assert_restored, fresh_home, serve, start};
+use support::{IDLE_BAR, READY, TOKEN, WAIT, assert_restored, fresh_home, get_stuck, serve, start};
 
 /// A command that hangs with a child of its own, and writes the two ids to
 /// `$HOME/groups`, a line a run. Both are deaf to the hangup the
@@ -388,4 +388,22 @@ fn every_way_out_kills_the_running_commands_and_restores_the_terminal() {
             ids.iter().all(|pid| !alive(*pid))
         });
     }
+}
+
+#[test]
+fn a_stuck_session_ended_by_a_signal_leaves_no_command_running() {
+    // D198: the runner's own time limit is stuck with the session.
+    let home = home_with("script-stuck", &[HANGS]);
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let mut session = open("script-stuck", &backend);
+    // From the run's start: the session is stuck before its time is up.
+    let ids = a_run(&home);
+    get_stuck(&mut session, &home);
+    session.signal_children("TERM");
+    session.wait_for_text("exit=143", WAIT);
+    assert_restored(&session);
+    until("the command and its child gone", || {
+        ids.iter().all(|pid| !alive(*pid))
+    });
 }

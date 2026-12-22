@@ -15,7 +15,7 @@ Never opens the account store. For a backend on this machine and no configured t
 The same rules as the Python client's own sign-in hold:
 
 - Only for a loopback address, never after a sign-out (`local_auto_login: false`), and never in place of a token or an address the user gave for this run.
-- A token another terminal saved to `cli.json` since this launch began is used first, so two clients waiting on one backend share it and the second mints none.
+- A token another terminal saved to `cli.json` for this backend (either spelling of its address: D101) since this launch began is used first, so two clients waiting on one backend share it and the second mints none.
 - A saved token that the saved local backend refuses with 401 is replaced once.
 
 The command runs in a process group of its own, so a Ctrl+C or a closing terminal ends `nym` and not a sign-in in mid-flight. `nym` waits 60 seconds for it and never kills it; the command has its own 20 second deadline, and a token it minted is either printed whole or revoked, whatever ends the run.

@@ -155,6 +155,7 @@ impl Chat {
     /// A line the composer submitted (`text`, as typed).
     pub(super) fn submit(&mut self, text: &str, now: Duration) -> Vec<Effect> {
         let line = text.trim();
+        self.submit_refused = false;
         match route(line, &self.catalog) {
             Route::Message => match line.to_ascii_lowercase().as_str() {
                 "exit" | "quit" | "q" => {

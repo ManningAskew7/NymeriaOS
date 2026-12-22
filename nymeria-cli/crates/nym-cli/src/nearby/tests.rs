@@ -159,9 +159,15 @@ fn one_place_is_one_scheme_machine_port_and_path() {
         "http://127.0.0.1:8000",
         "http://localhost:8000/",
         "http://LOCALHOST:8000",
+        "HTTP://127.0.0.1:8000/",
     ] {
         assert!(same_place("http://localhost:8000", same), "{same}");
+        assert!(same_place(same, "http://127.0.0.1:8000"), "{same}");
     }
+    assert!(same_place(
+        "http://localhost:8000/Nymeria/",
+        "http://127.0.0.1:8000/Nymeria"
+    ));
     for other in [
         "http://localhost:8010",
         "http://localhost",
@@ -169,9 +175,28 @@ fn one_place_is_one_scheme_machine_port_and_path() {
         "http://localhost:8000/nymeria",
         "http://localhost.example:8000",
         "http://192.168.1.5:8000",
+        "http://[::1]:8000",
         "",
     ] {
-        assert!(!same_place("http://localhost:8000", other), "{other}");
+        for here in ["http://localhost:8000", "http://127.0.0.1:8000"] {
+            assert!(!same_place(here, other), "{here} and {other}");
+            assert!(!same_place(other, here), "{other} and {here}");
+        }
+    }
+    // A name that only begins as this machine's is another machine's, and
+    // a path's letters count.
+    for (one, other) in [
+        ("http://localhost.example", "http://127.0.0.1.example"),
+        (
+            "http://localhost:8000/Nymeria",
+            "http://localhost:8000/nymeria",
+        ),
+        (
+            "http://localhost:8000/localhost",
+            "http://localhost:8000/127.0.0.1",
+        ),
+    ] {
+        assert!(!same_place(one, other), "{one} and {other}");
     }
 }
 

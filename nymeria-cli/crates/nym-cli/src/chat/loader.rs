@@ -4,9 +4,10 @@
 //! that is not there yet is waited for (when the address was not chosen for
 //! this run) and connected to when it appears.
 //!
-//! [`open`] reads one thread (its history, status and overview); the launch
-//! uses it, and so do a thread switch a command asks for and the watcher's
-//! opening the thread again in place.
+//! [`settle`] is the one way a proven connection becomes the session's, the
+//! launch's and one a command made alike. [`open`] reads one thread (its
+//! history, status and overview); it uses that, and so do a thread switch a
+//! command asks for and the watcher's opening the thread again in place.
 
 use std::time::Duration;
 
@@ -19,8 +20,8 @@ use super::model::{Connected, Opened};
 use super::watch_io;
 use crate::app::{self, Target};
 use crate::args::Args;
-use crate::config::{Connection, Origin, Sourced};
-use crate::connect::{Backend, Problem, ProblemKind, connect};
+use crate::config::{Connection, Origin, Source, Sourced};
+use crate::connect::{Backend, Live, Problem, ProblemKind, connect};
 use crate::local_signin::LocalSignIn;
 use crate::login::Secret;
 use crate::nearby::{self, Nearby};
@@ -90,43 +91,66 @@ pub async fn load(
             },
         }
     };
-    let target = match app::target(&live.client, &args).await {
-        Ok(target) => target,
-        Err(reason) => {
-            let _ = updates.send(Update::Fatal(reason));
-            return;
-        }
-    };
-    // Code is highlighted, in the history and in replies to come; the syntax
-    // definitions load beside the requests.
+    let settled = settle(live, connection.api_url.source.clone(), Some(&args)).await;
+    let _ = updates.send(match settled.unopened {
+        Some(reason) => Update::Fatal(reason),
+        None => Update::Ready(Box::new((settled.client, settled.token, settled.connected))),
+    });
+}
+
+/// A proven connection as the session takes it.
+pub struct Settled {
+    pub client: Client,
+    /// The token the client carries.
+    pub token: Sourced<Secret>,
+    /// What the model takes.
+    pub connected: Connected,
+    /// Why the thread the launch asked for is not open.
+    pub unopened: Option<String>,
+}
+
+/// Makes `live` the session's connection, its address set by `address`.
+/// `asked`: the launch, when the thread it asked for is still to be opened.
+pub async fn settle(live: Live, address: Source, asked: Option<&Args>) -> Settled {
+    // Code is highlighted, in the history and in replies to come: without
+    // the syntax definitions a code block that names a language would wait
+    // for good, and everything after it (D12). They load beside the
+    // requests, once a process.
     let syntaxes = tokio::task::spawn_blocking(nym_render::highlight::load_syntaxes);
-    let opened = match target {
-        Target::New => None,
-        Target::Existing(thread) => match open(&live.client, thread).await {
-            Ok(opened) => Some(opened),
-            Err(reason) => {
-                let _ = updates.send(Update::Fatal(reason));
-                return;
-            }
-        },
+    let opened = match asked {
+        Some(args) => open_target(&live.client, args).await,
+        None => Ok(None),
     };
     let _ = syntaxes.await;
+    let (opened, unopened) = match opened {
+        Ok(opened) => (opened, None),
+        Err(reason) => (None, Some(reason)),
+    };
     let connected = Connected {
         identity: live.identity,
         latency_ms: live.latency_ms,
         warnings: live.warnings,
         backend_version: live.backend_version,
         origin: Origin {
-            address: connection.api_url.source.clone(),
+            address,
             token: Some(live.token.source.clone()),
         },
         opened,
     };
-    let _ = updates.send(Update::Ready(Box::new((
-        live.client,
-        live.token,
+    Settled {
+        client: live.client,
+        token: live.token,
         connected,
-    ))));
+        unopened,
+    }
+}
+
+/// The thread the launch asked for (`-r`, `-c`), read; `None` for a new one.
+async fn open_target(client: &Client, args: &Args) -> Result<Option<Opened>, String> {
+    match app::target(client, args).await? {
+        Target::New => Ok(None),
+        Target::Existing(thread) => open(client, thread).await.map(Some),
+    }
 }
 
 /// Reads `thread`: its history with the hidden anchors, its status (the

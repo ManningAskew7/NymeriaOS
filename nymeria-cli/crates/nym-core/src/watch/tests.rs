@@ -1091,6 +1091,23 @@ fn a_feed_event_reads_its_fanout_mark_and_task_with_pythons_truth() {
     assert!(!plain.fanout);
     assert_eq!(plain.task_id, "");
     assert_eq!(FeedEvent::read("not json"), None);
+    // Python writes a figure that is no number as a bare `NaN`; the marks
+    // beside it still count, and so does what the event holds.
+    let odd = r#"{"type": "response", "thread_id": "t", "task_id": "todo-1", "content": "x",
+        "fanout": true, "cost": NaN, "rate": [-Infinity]}"#;
+    let event = FeedEvent::read(odd).expect("read");
+    assert!(event.fanout, "still a copy of another turn's event");
+    assert_eq!(event.task_id, "todo-1");
+    assert_eq!(event.size, odd.len());
+    assert_eq!(event.parsed.thread_id.as_deref(), Some("t"));
+    assert!(
+        matches!(&event.parsed.event, Event::Response { content } if content == "x"),
+        "{:?}",
+        event.parsed.event
+    );
+    // What is no object has no marks.
+    let list = FeedEvent::read(r#"["fanout", "task_id"]"#).expect("a diagnostic");
+    assert!(!list.fanout && list.task_id.is_empty());
 }
 
 // The session's three extra inputs: a thread made by this client's first

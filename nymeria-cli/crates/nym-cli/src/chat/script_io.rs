@@ -9,8 +9,9 @@
 //!
 //! On Unix a command runs in a process group of its own, so what it starts
 //! goes with it: the group is killed when a run takes too long, when the
-//! session ends ([`Scripts`] dropped), and by a panic on any thread (the
-//! hook [`Scripts::start`] installs). A command that fails, takes too long
+//! session ends ([`Scripts`] dropped), and when the process ends without
+//! that: by a panic on any thread (the hook [`Scripts::start`] installs) or
+//! by a signal the session does not hear ([`kill_live`]). A command that fails, takes too long
 //! or prints nothing keeps the last line it gave; one that never gave one
 //! shows nothing.
 
@@ -263,17 +264,20 @@ fn kill_on_panic() {
     INSTALL.call_once(|| {
         let earlier = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            // Never waits: a panic while the list is held must not hang.
-            match LIVE.try_lock() {
-                Ok(mut listed) => kill_listed(&mut listed, None),
-                Err(TryLockError::Poisoned(poisoned)) => {
-                    kill_listed(&mut poisoned.into_inner(), None);
-                }
-                Err(TryLockError::WouldBlock) => {}
-            }
+            kill_live();
             earlier(info);
         }));
     });
+}
+
+/// Kills every command running, for a process about to end without its
+/// destructors. Never waits: a panic while the list is held must not hang.
+pub fn kill_live() {
+    match LIVE.try_lock() {
+        Ok(mut listed) => kill_listed(&mut listed, None),
+        Err(TryLockError::Poisoned(poisoned)) => kill_listed(&mut poisoned.into_inner(), None),
+        Err(TryLockError::WouldBlock) => {}
+    }
 }
 
 /// Kills the groups of runner `owner` (of every runner for `None`) and

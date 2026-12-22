@@ -311,38 +311,54 @@ const NOTICE_TYPES: [&str; 11] = [
 /// a `done` with a non-finite figure still ends its turn.
 #[must_use]
 pub fn parse(payload: &str, default_thread_id: Option<&str>) -> Option<Parsed> {
+    Some(match read_object(payload)? {
+        Ok(outer) => typed(outer, default_thread_id),
+        Err(diagnostic) => diagnostic,
+    })
+}
+
+/// [`parse`]'s first half: the payload as the object it holds, for a reader
+/// that needs a mark the typed event does not carry. `Err` is the
+/// diagnostic that stands for a payload that is no readable object.
+pub(crate) fn read_object(payload: &str) -> Option<Result<JsonMap, Parsed>> {
     let value: Value = match serde_json::from_str(payload) {
         Ok(value) => value,
         Err(error) => match non_finite_as_null(payload).map(|text| serde_json::from_str(&text)) {
             Some(Ok(value)) => value,
-            Some(Err(retry)) if too_deep(&retry) => return Some(nested_too_deeply(payload)),
-            _ if too_deep(&error) => return Some(nested_too_deeply(payload)),
+            Some(Err(retry)) if too_deep(&retry) => {
+                return Some(Err(nested_too_deeply(payload)));
+            }
+            _ if too_deep(&error) => return Some(Err(nested_too_deeply(payload))),
             _ => return None,
         },
     };
-    let outer = match value {
-        Value::Null => return None,
-        Value::Object(outer) => outer,
+    match value {
+        Value::Null => None,
+        Value::Object(outer) => Some(Ok(outer)),
         other => {
             let mut detail = JsonMap::new();
             detail.insert("value".to_owned(), Value::String(pyjson::dumps(&other)));
-            return Some(malformed(
+            Some(Err(malformed(
                 "Malformed stream event: expected a mapping.",
                 detail,
-            ));
+            )))
         }
-    };
+    }
+}
+
+/// [`parse`]'s second half: the event `outer` is.
+pub(crate) fn typed(outer: JsonMap, default_thread_id: Option<&str>) -> Parsed {
     let seq = outer.get("seq").and_then(Value::as_u64);
     let payload = envelope_payload(outer);
     let thread_id = opt_text(first(&payload, &["thread_id", "threadId"]))
         .or(default_thread_id.map(str::to_owned));
     let event_type = text(first(&payload, &["type"]));
     let event = event_from(&event_type, &payload);
-    Some(Parsed {
+    Parsed {
         thread_id,
         seq,
         event,
-    })
+    }
 }
 
 /// The nesting `serde_json` reads: 127 levels, the payload object included.

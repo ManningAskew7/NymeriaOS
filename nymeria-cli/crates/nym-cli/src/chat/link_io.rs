@@ -10,10 +10,9 @@ use nym_core::text::sanitize;
 use nym_protocol::{Client, is_loopback_url, shown_address};
 
 use super::loader;
-use super::model::{Connected, Link, LinkOutcome, Linked, Opened};
-use crate::app::{self, Target};
+use super::model::{Link, LinkOutcome, Linked};
 use crate::args::Args;
-use crate::config::{self, CliConfig, Connection, Origin, Profile, Source, Sourced};
+use crate::config::{self, CliConfig, Connection, Profile, Source, Sourced};
 use crate::connect::{Backend, Live, connect};
 use crate::local_signin::LocalSignIn;
 use crate::login::{self, Place, Refusal, Said, Secret};
@@ -306,49 +305,19 @@ async fn finish(
     first: bool,
     here: &Here,
 ) -> Done {
-    let opened = if first {
-        match open_target(&live.client, &here.args).await {
-            Ok(opened) => opened,
-            Err(reason) => {
-                said.push((format!("{reason} A new thread is open instead."), true));
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let Live {
-        client,
-        token,
-        identity,
-        warnings,
-        latency_ms,
-        backend_version,
-    } = live;
-    let connected = Connected {
-        identity,
-        latency_ms,
-        warnings,
-        backend_version,
-        origin: Origin {
-            address: address_from,
-            token: Some(token.source.clone()),
-        },
-        opened,
-    };
+    let settled = loader::settle(live, address_from, first.then_some(&here.args)).await;
+    if let Some(reason) = settled.unopened {
+        said.push((format!("{reason} A new thread is open instead."), true));
+    }
     let linked = Linked {
         place,
-        connected,
+        connected: settled.connected,
         said,
     };
-    (LinkOutcome::Linked(Box::new(linked)), Some((client, token)))
-}
-
-async fn open_target(client: &Client, args: &Args) -> Result<Option<Opened>, String> {
-    match app::target(client, args).await? {
-        Target::New => Ok(None),
-        Target::Existing(thread) => loader::open(client, thread).await.map(Some),
-    }
+    (
+        LinkOutcome::Linked(Box::new(linked)),
+        Some((settled.client, settled.token)),
+    )
 }
 
 /// `/logout`'s write: what was removed (`Ok`, the answer) or why nothing

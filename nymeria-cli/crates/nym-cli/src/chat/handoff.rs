@@ -6,7 +6,8 @@
 //! suspend the terminal, run the program on the blocking pool, and
 //! afterwards the reverse. The loop keeps the file while the program runs,
 //! so it is removed on every way out, also when a signal ends the session
-//! with the program still open, and when a panic does ([`remove_on_panic`]).
+//! with the program still open, and when the process ends without the loop
+//! ([`remove_on_panic`], [`remove_live`]).
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -48,8 +49,9 @@ impl Ran {
 }
 
 /// The directories of the files alive now. A panic ends the process
-/// without running destructors (the terminal's panic hook exits), so the
-/// hook [`remove_on_panic`] installs removes these.
+/// without running destructors (the terminal's panic hook exits), and so
+/// does a signal the session does not hear, so [`remove_live`] removes
+/// these.
 static LIVE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
 /// Has a panic remove every [`TempFile`] alive, before the hooks installed
@@ -59,10 +61,16 @@ pub fn remove_on_panic() {
     INSTALL.call_once(|| {
         let earlier = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            remove_all(&LIVE);
+            remove_live();
             earlier(info);
         }));
     });
+}
+
+/// Removes every [`TempFile`] alive, for a process about to end without
+/// its destructors. Never waits.
+pub fn remove_live() {
+    remove_all(&LIVE);
 }
 
 /// Removes every directory listed. Never waits: a panic while the list is

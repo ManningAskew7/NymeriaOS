@@ -8,12 +8,15 @@
 //! disconnected and is retried. With no token and a backend on this machine,
 //! the launch signs itself in through the install's own command (D20).
 
+use std::borrow::Cow;
+
 use nym_core::text::sanitize;
 use nym_protocol::{Client, ClientConfig, Error, Health, Identity, VersionWarning};
 
 use crate::config::{CliConfig, Connection, Profile, Source, Sourced, save_active_profile};
 use crate::local_signin::{LocalSignIn, SignIn};
 use crate::login::{Secret, may_not_act_as};
+use crate::nearby::same_place;
 
 /// A backend that answered and accepted the token.
 #[derive(Debug)]
@@ -228,9 +231,8 @@ async fn saved_meanwhile(
 ) -> Option<Live> {
     let config = CliConfig::load(&local.cli_config);
     let saved = config.active()?;
-    let same_backend =
-        saved.api_url.trim_end_matches('/') == connection.api_url.value.trim_end_matches('/');
-    if saved.api_key.is_empty() || !same_backend || Some(saved.api_key.as_str()) == refused {
+    let here = same_place(&saved.api_url, &connection.api_url.value);
+    if saved.api_key.is_empty() || !here || Some(saved.api_key.as_str()) == refused {
         return None;
     }
     let client = client_for(connection, Some(&saved.api_key)).ok()?;
@@ -247,9 +249,15 @@ async fn saved_meanwhile(
 
 const SIGN_IN_ADVICE: &str = "Run /login in nym, pass --api-key, or set NYMERIA_CLI_API_KEY.";
 
+/// The address as a message shows it: it is the user's text, taken as it
+/// came, and may hold an escape sequence.
+fn shown(url: &Sourced<String>) -> Cow<'_, str> {
+    sanitize(&url.value)
+}
+
 /// The address and what set it, for a message about it.
 fn addressed(url: &Sourced<String>) -> String {
-    format!("{} ({})", url.value, url.source.phrase())
+    format!("{} ({})", shown(url), sanitize(&url.source.phrase()))
 }
 
 /// No token, and no way for this machine to get one.
@@ -280,7 +288,7 @@ fn client_for(connection: &Connection, token: Option<&str>) -> Result<Client, Pr
     Client::new(config).map_err(|error| Problem {
         message: format!(
             "Cannot use the backend address {}: {error}",
-            url.source.phrase()
+            sanitize(&url.source.phrase())
         ),
         kind: fatal_if(connection.explicit()),
         backend: Backend::Fine,
@@ -318,7 +326,7 @@ async fn sign_in(
             note.push_str(&format!(
                 "Signed in to the local backend at {} with a token from this install. Not the \
                  one you meant? /login connects to a different backend.",
-                url.value
+                shown(url)
             ));
             let saved = save_active_profile(
                 &local.cli_config,
@@ -346,7 +354,10 @@ async fn sign_in(
             backend: Backend::Silent,
         }),
         SignIn::Cannot(reason) => Err(Problem {
-            message: format!("Not signed in to {}: {reason}. {SIGN_IN_ADVICE}", url.value),
+            message: format!(
+                "Not signed in to {}: {reason}. {SIGN_IN_ADVICE}",
+                shown(url)
+            ),
             kind: ProblemKind::Stuck,
             backend: Backend::Fine,
         }),
@@ -402,9 +413,9 @@ fn rejected_problem(connection: &Connection, token: &Source, error: &Error) -> P
             Some(user) if rejection.status == 403 => format!(
                 "{} To use this token's own account, pass --user-id default, or run /login \
                  --user-id default in nym.",
-                may_not_act_as(&url.value, &sanitize(user), rejection)
+                may_not_act_as(&shown(url), &sanitize(user), rejection)
             ),
-            _ => format!("{} refused the sign-in check: {rejection}", url.value),
+            _ => format!("{} refused the sign-in check: {rejection}", shown(url)),
         };
         return Problem {
             message,
@@ -437,7 +448,7 @@ fn rejected_problem(connection: &Connection, token: &Source, error: &Error) -> P
             format!("in {var}"),
             format!(
                 "It is set in {}; fix it there or pass --api-key.",
-                path.display()
+                sanitize(&path.display().to_string())
             ),
             ProblemKind::Fatal,
         ),
@@ -450,7 +461,7 @@ fn rejected_problem(connection: &Connection, token: &Source, error: &Error) -> P
     Problem {
         message: format!(
             "{} refused the token {which}: {rejection}. {advice}",
-            url.value
+            shown(url)
         ),
         kind,
         backend: Backend::Fine,
@@ -623,6 +634,77 @@ mod tests {
                 message.starts_with(&format!("Not signed in to {dead} ({phrase}). ")),
                 "{message}"
             );
+        }
+    }
+
+    /// What `connect` says at `<backend>/<ending>`, whichever way it goes
+    /// wrong or right, with `ending` also in the paths the messages name.
+    async fn everything_said_about(ending: &str) -> Vec<String> {
+        let under = format!("/{}", ending.replace('\u{1b}', "%1B"));
+        let answering = |health: (u16, &str), me: (u16, &str)| {
+            let backend = MockBackend::start();
+            backend.respond(
+                "GET",
+                &format!("{under}/health"),
+                Reply::json(health.0, health.1),
+            );
+            backend.respond("GET", &format!("{under}/me"), Reply::json(me.0, me.1));
+            let url = format!("{}/{ending}", backend.base_url());
+            (backend, url)
+        };
+        let file = |var| Source::EnvFile {
+            var,
+            path: PathBuf::from(format!("/srv/{ending}/.env")),
+        };
+        let mut said = Vec::new();
+
+        let dead = format!("{}/{ending}", dead_url());
+        for token in [None, Some(Source::Saved)] {
+            let connection = connection(&dead, file("NYMERIA_API_URL"), token);
+            said.push(problem(&connection).await.message);
+        }
+        for (health, me) in [
+            ((200, r#"{"status": "booting"}"#), (200, ME)),
+            ((200, r#"{"hello": "world"}"#), (200, ME)),
+            ((200, HEALTH), (500, r#"{"detail": "broken"}"#)),
+            (
+                (200, HEALTH),
+                (403, r#"{"detail": "Act-As requires admin"}"#),
+            ),
+            ((200, HEALTH), (401, r#"{"detail": "Invalid API key"}"#)),
+        ] {
+            let (_backend, url) = answering(health, me);
+            let token = file("NYMERIA_SERVICE_TOKEN");
+            let mut connection = connection(&url, Source::Flag("--api-url"), Some(token));
+            connection.user_id = Sourced::new("kim".to_owned(), Source::Flag("--user-id"));
+            said.push(problem(&connection).await.message);
+        }
+        // This machine's own sign-in: refused, then done.
+        for (body, signs_in) in [("exit 5", false), (PRINT_TOKEN, true)] {
+            let (_backend, url) = answering((200, HEALTH), (200, ME));
+            let helper = Helper::new("escapes", body);
+            let connection = connection(&url, Source::Flag("--api-url"), None);
+            match connect(&connection, Some(&helper.sign_in)).await {
+                Ok(live) => said.extend(live.warnings),
+                Err(problem) => said.push(problem.message),
+            }
+            assert_eq!(helper.saved().is_some(), signs_in);
+        }
+        said
+    }
+
+    #[tokio::test]
+    async fn an_escape_sequence_in_an_address_never_reaches_the_terminal() {
+        // The second one has no end: only itself goes, not the rest of the
+        // sentence.
+        for (ending, shown) in [("\u{1b}[31mred", "red"), ("\u{1b}]0;title", "")] {
+            let said = everything_said_about(ending).await;
+            assert_eq!(said.len(), 9, "{said:#?}");
+            for message in said {
+                assert!(!message.contains('\u{1b}'), "{message:?}");
+                let named = |end| message.contains(&format!("/{shown}{end}"));
+                assert!(named(' ') || named(':'), "{message:?}");
+            }
         }
     }
 
@@ -1399,61 +1481,80 @@ mod tests {
 
     #[tokio::test]
     async fn a_login_another_terminal_saved_meanwhile_is_used_and_none_is_minted() {
-        let backend = backend();
-        let helper = Helper::new("shared", PRINT_TOKEN);
-        let url = backend.base_url();
-        // This launch found no token; by the time it connects there is one.
-        save_login(
-            &helper,
-            &format!("{url}/"),
-            "nym_saved_by_the_other_terminal",
-        );
-        let live = connect(
-            &connection(&url, Source::Default, None),
-            Some(&helper.sign_in),
-        )
-        .await
-        .expect("connected");
+        // Spelled the other way, it is the same backend (D101).
+        for (saved_at, launched_at) in [
+            ("127.0.0.1", "127.0.0.1"),
+            ("localhost", "127.0.0.1"),
+            ("127.0.0.1", "localhost"),
+        ] {
+            let backend = backend();
+            let helper = Helper::new("shared", PRINT_TOKEN);
+            let at = |host: &str| backend.base_url().replace("127.0.0.1", host);
+            // This launch found no token; by the time it connects there is
+            // one.
+            save_login(
+                &helper,
+                &format!("{}/", at(saved_at)),
+                "nym_saved_by_the_other_terminal",
+            );
+            let live = connect(
+                &connection(&at(launched_at), Source::Default, None),
+                Some(&helper.sign_in),
+            )
+            .await
+            .expect("connected");
 
-        assert_eq!(live.identity.id, "sam");
-        assert_eq!(live.token.source, Source::Saved);
-        assert_eq!(helper.arguments(), None, "the command never ran");
-        let bearers: Vec<Option<String>> = backend
-            .requests()
-            .iter()
-            .filter(|r| r.path == "/me")
-            .map(|r| r.header("authorization").map(str::to_owned))
-            .collect();
-        assert_eq!(
-            bearers,
-            [Some("Bearer nym_saved_by_the_other_terminal".to_owned())]
-        );
-        // The same token again: a later request of this client carries it.
-        let _ = live.client.threads().await;
-        assert_eq!(
-            backend
+            assert_eq!(live.identity.id, "sam");
+            assert_eq!(live.token.source, Source::Saved);
+            assert_eq!(helper.arguments(), None, "the command never ran");
+            let bearers: Vec<Option<String>> = backend
                 .requests()
-                .last()
-                .expect("a request")
-                .header("authorization"),
-            Some("Bearer nym_saved_by_the_other_terminal")
-        );
-        assert!(live.warnings.is_empty(), "{:?}", live.warnings);
+                .iter()
+                .filter(|r| r.path == "/me")
+                .map(|r| r.header("authorization").map(str::to_owned))
+                .collect();
+            assert_eq!(
+                bearers,
+                [Some("Bearer nym_saved_by_the_other_terminal".to_owned())]
+            );
+            // The same token again: a later request of this client carries
+            // it.
+            let _ = live.client.threads().await;
+            assert_eq!(
+                backend
+                    .requests()
+                    .last()
+                    .expect("a request")
+                    .header("authorization"),
+                Some("Bearer nym_saved_by_the_other_terminal")
+            );
+            assert!(live.warnings.is_empty(), "{:?}", live.warnings);
+        }
     }
 
     #[tokio::test]
     async fn a_saved_login_for_another_backend_is_not_sent_here() {
         let backend = backend();
-        let helper = Helper::new("elsewhere", PRINT_TOKEN);
-        save_login(&helper, "http://127.0.0.1:1", "nym_for_the_other_backend");
-        connect(
-            &connection(&backend.base_url(), Source::Default, None),
-            Some(&helper.sign_in),
-        )
-        .await
-        .expect("connected");
-
-        assert!(helper.arguments().is_some(), "it signed in afresh");
+        let here = backend.base_url();
+        for elsewhere in [
+            dead_url(),
+            here.replace("http://", "https://"),
+            format!("{here}/nymeria"),
+            here.replace("127.0.0.1", "127.0.0.2"),
+        ] {
+            let helper = Helper::new("elsewhere", PRINT_TOKEN);
+            save_login(&helper, &elsewhere, "nym_for_the_other_backend");
+            connect(
+                &connection(&here, Source::Default, None),
+                Some(&helper.sign_in),
+            )
+            .await
+            .expect("connected");
+            assert!(
+                helper.arguments().is_some(),
+                "{elsewhere}: it signed in afresh"
+            );
+        }
         assert!(
             backend
                 .requests()

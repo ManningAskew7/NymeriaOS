@@ -163,6 +163,31 @@ pub fn wait_at_rest(session: &PtySession) {
     });
 }
 
+/// Puts a pipe with nobody at its other end in a file's place: a program
+/// that opens it waits there for good.
+pub fn block(file: &Path) {
+    let _ = std::fs::remove_file(file);
+    let made = std::process::Command::new("mkfifo")
+        .arg(file)
+        .status()
+        .expect("run mkfifo");
+    assert!(made.success(), "mkfifo {}", file.display());
+}
+
+/// Gets the main thread of a session at rest stuck for good, where no
+/// signal reaches it: the next line entered is added to the history file of
+/// its `home`, and that never opens ([`block`]). (One real cause, a terminal
+/// closed as a key arrives, cannot be had on demand.)
+pub fn get_stuck(session: &mut PtySession, home: &Path) {
+    wait_at_rest(session);
+    block(&home.join("nym_history"));
+    // Stuck before the line is shown sent; what is typed after it is not
+    // seen either.
+    session.send(b"/help\rnot seen");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(session.emu().count("not seen"), 0, "the session is stuck");
+}
+
 /// Leaves a session at rest with Ctrl+D and looks at what it left.
 pub fn leave(mut session: PtySession) -> PtySession {
     wait_at_rest(&session);

@@ -21,8 +21,8 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant as TokioInstant, sleep_until};
 
 use crate::app;
-use crate::pump::{Paint, Pump};
-use crate::signals::Signals;
+use crate::pump::{Paint, Pump, resize_policy};
+use crate::signals::Guarded;
 
 /// Rows a replay prints at most.
 const REPLAY_ROW_CAP: usize = 3000;
@@ -316,19 +316,18 @@ impl Demo {
     }
 }
 
-fn policy_from_env() -> ResizePolicy {
-    match std::env::var("NYM_DEMO_RESIZE").as_deref() {
-        Ok("keep") => ResizePolicy::Keep,
-        Ok("replay") => ResizePolicy::Replay,
-        _ => ResizePolicy::Smart,
-    }
-}
-
 /// Runs the demo until the user leaves.
 pub fn run() -> ExitCode {
     if let Err(status) = app::check_terminal() {
         return ExitCode::from(status);
     }
+    // Handlers first: a signal that arrives once the terminal is in raw mode
+    // must find them installed, or the default action kills the process
+    // with the terminal still raw.
+    let mut signals = match Guarded::install(|| {}) {
+        Ok(signals) => signals,
+        Err(error) => return fail(&format!("could not start: {error}")),
+    };
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -336,7 +335,7 @@ pub fn run() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => return fail(&format!("could not start: {error}")),
     };
-    let outcome = runtime.block_on(session());
+    let outcome = runtime.block_on(session(&mut signals));
     // By now the terminal is restored and the live region erased, so this
     // lands where the footer was.
     match outcome {
@@ -365,11 +364,7 @@ enum Ending {
     Signal(u8),
 }
 
-async fn session() -> Result<Ending, String> {
-    // Handlers first: a signal that arrives once the terminal is in raw mode
-    // must find them installed, or the default action kills the process
-    // with the terminal still raw.
-    let mut signals = Signals::install().map_err(|error| format!("could not start: {error}"))?;
+async fn session(signals: &mut Guarded) -> Result<Ending, String> {
     let (written_sender, mut written) = mpsc::unbounded_channel::<bool>();
     let info = TerminalInfo::detect(|name| std::env::var(name).ok());
     let modes = Modes::for_terminal(Platform::CURRENT, &info);
@@ -388,7 +383,7 @@ async fn session() -> Result<Ending, String> {
         .map_or(Duration::from_millis(25), Duration::from_millis);
     let mut demo = Demo {
         engine: Engine::new(info, size),
-        policy: policy_from_env(),
+        policy: resize_policy(|name| std::env::var(name).ok(), "NYM_DEMO_RESIZE"),
         transcript: Vec::new(),
         pending: Vec::new(),
         tail: String::new(),

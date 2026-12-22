@@ -100,7 +100,6 @@ struct Block {
     done: bool,
     /// The tool row was committed early, as it stood.
     forced: bool,
-    wants_highlighter: bool,
 }
 
 impl Block {
@@ -111,7 +110,6 @@ impl Block {
             final_rows,
             live_rows,
             forced: false,
-            wants_highlighter: false,
         }
     }
 }
@@ -203,7 +201,6 @@ pub(crate) fn render(
         };
         let block = render_block(message, index, open, state, force, ctx);
         let lead_done = state.lead_done;
-        sink.wants_highlighter |= block.wants_highlighter;
         let has_rows = !block.final_rows.is_empty() || !block.live_rows.is_empty();
         // The reload line sits right under the reply (Python's replay).
         let lead = if block.kind == Kind::Reload && started {
@@ -445,7 +442,6 @@ fn markdown(
         final_rows,
         live_rows,
         forced: false,
-        wants_highlighter: stream.wants_highlighter(),
     }
 }
 

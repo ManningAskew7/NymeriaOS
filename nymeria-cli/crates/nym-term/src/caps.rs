@@ -157,8 +157,8 @@ impl TerminalInfo {
         // `on`, `auto` and anything else leave the brackets on: this client
         // has no probe to run (TH08), and a typo must not switch them off.
         info.synchronized_output =
-            !get("NYMERIA_CLI_SYNC_OUTPUT").is_some_and(|value| is_off(&value));
-        info.animation = !get("NYMERIA_CLI_ANIMATION").is_some_and(|value| is_off(&value));
+            !switch(&env, "NYMERIA_CLI_SYNC_OUTPUT").is_some_and(|value| is_off(&value));
+        info.animation = !switch(&env, "NYMERIA_CLI_ANIMATION").is_some_and(|value| is_off(&value));
         let family = term.split('-').next().unwrap_or_default();
         info.title = platform != Platform::Windows && !matches!(family, "dumb" | "linux" | "eterm");
 
@@ -182,7 +182,7 @@ impl TerminalInfo {
         // A refusal needs both signs: a tmux over SSH also calls itself
         // `screen`, and a terminal started from inside screen inherits STY.
         let surely_screen = term.starts_with("screen") && get("STY").is_some();
-        info.clipboard = if get("NYM_CLIPBOARD").as_deref() == Some("osc52") {
+        info.clipboard = if switch(&env, "NYM_CLIPBOARD").as_deref() == Some("osc52") {
             // The user's word that the terminal takes them; tmux still needs
             // its own route.
             if tmux {
@@ -235,7 +235,7 @@ impl TerminalInfo {
         // Where no paste event arrives: console input records on Windows,
         // and the Linux console, which ignores bracketed paste. Elsewhere a
         // terminal that ignores it too can be named with NYM_PASTE_BURST.
-        info.paste_bursts = match get("NYM_PASTE_BURST").as_deref() {
+        info.paste_bursts = match switch(&env, "NYM_PASTE_BURST").as_deref() {
             Some("on") => true,
             Some("off") => false,
             _ => platform == Platform::Windows || term == "linux",
@@ -265,13 +265,20 @@ pub fn unusable(platform: Platform, env: impl Fn(&str) -> Option<String>) -> Opt
     }
 }
 
-/// A variable's value that switches something off, in the spellings the
-/// Python client takes: `0`, `false`, `no`, `off`, any case.
+/// The value of an environment variable that switches something, as every
+/// one of them is read: without the white space around it, in lower case.
+/// `None` when it is not set or blank.
+#[must_use]
+pub fn switch(env: impl Fn(&str) -> Option<String>, name: &str) -> Option<String> {
+    env(name)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+}
+
+/// A [`switch`]'s value that switches something off, in the spellings the
+/// Python client takes.
 fn is_off(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "0" | "false" | "no" | "off"
-    )
+    matches!(value, "0" | "false" | "no" | "off")
 }
 
 /// The terminal program the environment names, for a diagnostic; `None`
@@ -380,7 +387,7 @@ fn detect_color(
     // `CLICOLOR_FORCE` is not read: it asks for color where there would be
     // none, and only NO_COLOR and FORCE_COLOR, which outrank it, answer
     // "none" here (D161).
-    if let Some(force) = get("FORCE_COLOR") {
+    if let Some(force) = switch(get, "FORCE_COLOR") {
         return match force.as_str() {
             "0" | "false" => ColorDepth::None,
             "1" | "true" => ColorDepth::Ansi16,
@@ -531,6 +538,30 @@ mod tests {
         assert_eq!(detect(&[("FORCE_COLOR", "true")]).color, ColorDepth::Ansi16);
         assert_eq!(detect(&[("FORCE_COLOR", "2")]).color, ColorDepth::Ansi256);
         assert_eq!(detect(&[("FORCE_COLOR", "3")]).color, ColorDepth::TrueColor);
+    }
+
+    #[test]
+    fn every_switch_is_read_without_its_case_or_the_space_around_it() {
+        for off in ["Off", " OFF ", "off"] {
+            assert!(
+                !detect_on(Platform::Windows, &[("NYM_PASTE_BURST", off)]).paste_bursts,
+                "{off:?}"
+            );
+            assert!(!detect(&[("NYMERIA_CLI_ANIMATION", off)]).animation);
+            assert!(!detect(&[("NYMERIA_CLI_SYNC_OUTPUT", off)]).synchronized_output);
+        }
+        assert!(detect(&[("TERM", "xterm"), ("NYM_PASTE_BURST", " On")]).paste_bursts);
+        for osc52 in ["OSC52", " osc52\t", "Osc52"] {
+            assert_eq!(
+                detect(&[("TERM_PROGRAM", "Apple_Terminal"), ("NYM_CLIPBOARD", osc52)]).clipboard,
+                Clipboard::Accepts,
+                "{osc52:?}"
+            );
+        }
+        let forced = |value| detect(&[("COLORTERM", "truecolor"), ("FORCE_COLOR", value)]).color;
+        assert_eq!(forced("False"), ColorDepth::None);
+        assert_eq!(forced(" TRUE "), ColorDepth::Ansi16);
+        assert_eq!(forced("always"), ColorDepth::TrueColor, "no value it knows");
     }
 
     #[test]

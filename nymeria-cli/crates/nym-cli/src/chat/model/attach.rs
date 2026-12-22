@@ -101,6 +101,7 @@ impl Chat {
         let mut effects = match (checking, answer) {
             // The draft stays, and Enter did nothing.
             (Checking::Message(_), Err(reason)) => {
+                self.submit_refused = true;
                 self.warn(&reason, now);
                 Vec::new()
             }

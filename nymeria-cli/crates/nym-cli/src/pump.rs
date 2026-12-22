@@ -12,6 +12,7 @@
 
 use std::time::Duration;
 
+use nym_term::caps::switch;
 use nym_term::engine::{Engine, ResizeAction, ResizePolicy, Size, resize_action};
 use tokio::time::Instant;
 
@@ -21,6 +22,16 @@ const RESIZE_DEBOUNCE: Duration = Duration::from_millis(120);
 /// finds a terminal that has certainly drawn that frame. Sooner than that
 /// (while a reply streams, say) the frame may still have been on its way.
 const SETTLE: Duration = Duration::from_millis(200);
+
+/// What a change of window size does, as the variable `name` says (`keep`,
+/// `replay`, `smart`), else smart.
+pub fn resize_policy(env: impl Fn(&str) -> Option<String>, name: &str) -> ResizePolicy {
+    match switch(env, name).as_deref() {
+        Some("keep") => ResizePolicy::Keep,
+        Some("replay") => ResizePolicy::Replay,
+        _ => ResizePolicy::Smart,
+    }
+}
 
 /// What the loop should write now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -197,6 +208,27 @@ mod tests {
         let mut pump = Pump::after_first_frame(policy);
         pump.written();
         pump
+    }
+
+    #[test]
+    fn the_resize_policy_is_named_in_any_case_and_anything_else_is_smart() {
+        let policy = |value: Option<&str>| {
+            resize_policy(
+                |name| value.filter(|_| name == "NYM_RESIZE").map(str::to_owned),
+                "NYM_RESIZE",
+            )
+        };
+        for (value, says) in [
+            ("keep", ResizePolicy::Keep),
+            (" Keep", ResizePolicy::Keep),
+            ("REPLAY\n", ResizePolicy::Replay),
+            ("Smart", ResizePolicy::Smart),
+            ("always", ResizePolicy::Smart),
+            ("", ResizePolicy::Smart),
+        ] {
+            assert_eq!(policy(Some(value)), says, "{value:?}");
+        }
+        assert_eq!(policy(None), ResizePolicy::Smart);
     }
 
     #[test]

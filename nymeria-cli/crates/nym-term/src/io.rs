@@ -70,6 +70,9 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
 /// writer which gets the lock first after a timed-out restore still stops.
 static RESTORING: AtomicBool = AtomicBool::new(false);
 
+/// Another program has the terminal ([`Terminal::suspend`]).
+static HANDED_OUT: AtomicBool = AtomicBool::new(false);
+
 fn shared() -> MutexGuard<'static, Shared> {
     // A panic while the lock was held does not make the state unusable:
     // every field is valid at every point.
@@ -172,6 +175,26 @@ pub fn restore() {
     }
     let _ = crossterm::terminal::disable_raw_mode();
     launch::put_back();
+}
+
+/// Whether another program has the terminal ([`Terminal::suspend`]).
+#[must_use]
+pub fn handed_out() -> bool {
+    HANDED_OUT.load(Ordering::SeqCst)
+}
+
+/// [`restore`] for a thread that is about to end the process in place of
+/// one that does not: it comes back in a bounded time, also when a write
+/// blocks that has nobody to interrupt it. For a terminal that is this
+/// program's: one [`handed_out`] is the other program's to put back.
+pub fn restore_or_give_up() {
+    let (done, restored) = mpsc::channel();
+    // Not started: `done` is dropped with it, and nothing is waited for.
+    let _ = std::thread::Builder::new().spawn(move || {
+        restore();
+        let _ = done.send(());
+    });
+    let _ = restored.recv_timeout(2 * STUCK_WRITE_PATIENCE);
 }
 
 /// The terminal's settings when the session began. Raw mode is undone to
@@ -309,6 +332,7 @@ impl Terminal {
         self.send(Message::Quiet(erase));
         self.drain();
         restore();
+        HANDED_OUT.store(true, Ordering::SeqCst);
         write_now(modes::SAVE_CURSOR);
     }
 
@@ -347,6 +371,7 @@ impl Terminal {
     }
 
     fn activate(&self) -> io::Result<()> {
+        HANDED_OUT.store(false, Ordering::SeqCst);
         crossterm::terminal::enable_raw_mode()?;
         let mut state = shared();
         if state.out.is_none() {
@@ -534,10 +559,10 @@ impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
 
     /// The library's next event. A closed terminal is the end, and the
     /// library is not asked: it would read that terminal again and again
-    /// inside this one call, and with the session's thread in there no
-    /// signal ends the client either. What is left is a terminal closed
-    /// between the two calls below: 5 of 4,000 closed right behind a key,
-    /// where it was half of them.
+    /// inside this one call. What is left is a terminal closed between the
+    /// two calls below (5 of 4,000 closed right behind a key, where it was
+    /// half of them): the caller's thread never comes back from that, so a
+    /// signal has to be heard on another one.
     fn poll_event(&mut self, context: &mut Context<'_>) -> Poll<Option<io::Result<Event>>> {
         if (self.closed)() {
             return Poll::Ready(None);

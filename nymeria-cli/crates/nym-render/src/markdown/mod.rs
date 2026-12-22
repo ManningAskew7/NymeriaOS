@@ -52,7 +52,6 @@ pub struct MarkdownStream {
     closed: bool,
     /// The kind of the leaf at `mark`, for the check in `check_mark`.
     mark_kind: Option<Kind>,
-    wants_highlighter: bool,
     /// What the last commit saw, to skip re-rendering when only the
     /// incomplete last line changed.
     last_commit: Option<CommitKey>,
@@ -276,20 +275,10 @@ impl MarkdownStream {
         self.closed && self.mark.segment >= self.segments.len()
     }
 
-    /// A code block names a language and the highlighter was not ready at
-    /// the last frame: time to load the syntax set (on a blocking pool).
-    #[must_use]
-    pub fn wants_highlighter(&self) -> bool {
-        self.wants_highlighter
-    }
-
     /// Hands out the rows that became final. Also returns the rows after
     /// them when the render that produced them saw the whole source, so
     /// `frame` can use them as the tail instead of rendering again.
     fn advance(&mut self, ctx: &RenderCtx<'_>) -> (Vec<Row>, Option<Vec<Row>>) {
-        if ctx.highlighter.ready() {
-            self.wants_highlighter = false;
-        }
         let mut out = Vec::new();
         while self.mark.segment < self.segments.len() {
             let index = self.mark.segment;
@@ -395,7 +384,7 @@ impl MarkdownStream {
             partial: judge == Some(true),
             boundary_blank,
         };
-        layout::layout(&input, ctx, &mut segment.code, &mut self.wants_highlighter)
+        layout::layout(&input, ctx, &mut segment.code)
     }
 }
 

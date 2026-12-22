@@ -16,13 +16,12 @@ fn loads_lazily_and_highlights_with_state_across_lines() {
     let ctx = ctx(60, &theme, &highlighter);
     let source = "```rust\n/* a comment\nstill the comment */\nfn main() { let x = 1; }\n```\n";
 
-    // Before the load, the lines wait and the stream asks for the load.
+    // Before the load, the lines wait.
     let mut stream = MarkdownStream::new();
     stream.push(source);
     stream.flush();
     assert!(!highlighter.ready());
     assert_eq!(texts(&stream.frame(&ctx).0), ["rust"]);
-    assert!(stream.wants_highlighter());
 
     highlight::load_syntaxes();
     assert!(highlighter.ready());

@@ -430,6 +430,9 @@ pub struct Chat {
     /// The last check sent out: an answer to an earlier one, let go, is
     /// dropped.
     check_ticket: u64,
+    /// The last submit was refused for its files, and the draft kept: the
+    /// prompt says so until the next submit.
+    submit_refused: bool,
     /// `/undo` or `/retry`: the rewind on its way, and what follows it.
     rewinding: Option<Rewinding>,
     pub busy: Option<Busy>,
@@ -577,6 +580,7 @@ impl Chat {
             attached: BTreeMap::new(),
             checking: None,
             check_ticket: 0,
+            submit_refused: false,
             rewinding: None,
             busy: None,
             leaving: None,
@@ -772,6 +776,11 @@ impl Chat {
             ReplyPhase::ProcessingResults => ActivityPhase::ProcessingResults,
         };
         working(phase, String::new())
+    }
+
+    /// Whether the last submit was refused for its files.
+    pub const fn submit_refused(&self) -> bool {
+        self.submit_refused
     }
 
     /// Whether the bar animates a spinner.

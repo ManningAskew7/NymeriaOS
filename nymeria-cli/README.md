@@ -44,14 +44,8 @@ model; without `thread` it changes the default for every thread**
 
 [Platforms](#platforms) has the details. Everything else the Python client
 does is here, or left out on purpose ([`parity/`](parity/README.md) lists
-it all). Two limits to know on Linux:
-
-- **Signing itself in needs the Python install's `nymeria` command.** With
-  only `nym` on the machine, use `/login`.
-- **A terminal closed at the very moment a key arrives** can, rarely (about
-  one time in a thousand of those), leave `nym` running with nothing to
-  read, and then only `kill -9` ends it. The cause is in the input library,
-  which reads a closed terminal without end.
+it all). One limit to know on Linux: **signing itself in needs the Python
+install's `nymeria` command.** With only `nym` on the machine, use `/login`.
 
 ## Keys
 
@@ -285,7 +279,9 @@ terminal, `kill`) never asks.
 The reply so far stays in scrollback. The lines printed on the way out say
 what is still running on the backend, what is still queued there, and what was
 not sent (Up recalls it next time). Every way out puts your terminal back as
-it was, except `kill -9`: run `reset` in the shell after that.
+it was, except `kill -9`: run `reset` in the shell after that. A signal ends
+`nym` with status 128 plus its number, after about five seconds if `nym`
+itself is stuck.
 
 ## The status bar
 
@@ -416,7 +412,7 @@ ignore them, and after the word `list` they are an error.
 | 1 | An error, a backend that could not be reached included. |
 | 2 | Flags that do not go together, or a terminal the session cannot draw on. |
 | 130 | You stopped `nym -m` with Ctrl+C. The backend is asked to stop the turn. |
-| 128 plus a number | Another signal of that number. The turn of a `nym -m` runs on. |
+| 128 plus a number | Another signal of that number. The turn of a `nym -m` runs on. (`nym list` and `nym -m` do not hear a signal while what reads their output has stopped reading.) |
 | 141 | What read standard output has gone (`\| head`). An export to a file is written all the same. |
 
 ## Terminals
@@ -426,6 +422,9 @@ ignore them, and after the word `list` they are an error.
 `3` 24-bit); `--color always` or `never` wins over both.
 `NYMERIA_CLI_ANIMATION=0` is `--no-animation`. With a locale that is not UTF-8
 (`LC_ALL`, `LC_CTYPE`, `LANG`) `nym` draws in ASCII, as with `--ascii`.
+
+The values of the `NYM_` and `NYMERIA_CLI_` variables in this section are
+read in any case (`OFF` is `off`), and one that is not known is ignored.
 
 **A window made narrower.** `nym` clears the screen and prints the transcript
 again, where the terminal allows it. `NYM_RESIZE=keep` never prints it again;

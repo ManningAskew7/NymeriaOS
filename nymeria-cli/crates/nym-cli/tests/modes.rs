@@ -251,6 +251,23 @@ fn a_reader_that_went_away_ends_list_quietly_with_the_shell_status_for_it() {
 }
 
 #[test]
+fn an_escape_sequence_in_the_address_is_not_written_to_the_terminal() {
+    let backend = MockBackend::start();
+    let run = run(
+        "escaped-address",
+        &backend,
+        &["--api-url", "http://127.0.0.1:1/\u{1b}[31mred", "list"],
+    );
+    assert_eq!((run.status, run.stdout.as_str()), (1, ""));
+    assert!(
+        run.stderr
+            .starts_with("Error: Cannot reach http://127.0.0.1:1/red (set by --api-url): "),
+        "{:?}",
+        run.stderr
+    );
+}
+
+#[test]
 fn list_with_a_rejected_token_exits_one_with_the_servers_reason() {
     let backend = backend();
     backend.respond(

@@ -22,6 +22,7 @@ use serde_json::json;
 use super::panels::Local;
 use super::{Chat, Connected, Effect, Phase, Running};
 use crate::login::{Place, Said, Secret, saved_token_cancel_note, saved_token_refused};
+use crate::nearby::same_place;
 
 const LOGIN_USAGE: &str = "Usage: /login [api-url] [--user-id <id>]";
 
@@ -405,30 +406,23 @@ impl Chat {
             said,
         } = linked;
         let mut effects = Vec::new();
+        let mut returned = 0;
         let api_url = sanitize(place.api_url.trim_end_matches('/')).into_owned();
         let first = self.identity.is_none();
         let moved = !first
-            && (self.api_url.trim_end_matches('/') != api_url
+            && (!same_place(&self.api_url, &api_url)
                 || self.identity.as_ref().map(|identity| &identity.id)
                     != Some(&connected.identity.id));
         if moved {
             // What waits here was meant for the thread on the connection
             // before; nothing was sent, since a change waits for the turn.
-            let returned = self.steering.count() + self.recall_commands();
+            returned = self.steering.count() + self.recall_commands();
             self.new_thread = None;
             let thread_id = self.new_thread_id();
             effects.extend(self.steer_thread(now, |machine| machine.thread_switched(&thread_id)));
             // Nothing of the thread left is drawn on the new place (W12).
             effects.extend(self.watch_left(now));
             self.prompts.left_thread(&thread_id);
-            if returned > 0 {
-                self.note_where_shown(format!(
-                    "{returned} waiting line{} returned to the composer: {} was meant for the \
-                     connection before.",
-                    if returned == 1 { "" } else { "s" },
-                    if returned == 1 { "it" } else { "they" },
-                ));
-            }
             self.thread = None;
             self.title = None;
             self.overview = None;
@@ -472,6 +466,15 @@ impl Chat {
             CommandLevel::Success
         };
         self.show_answer(echo, output, level);
+        // Under the answer, in the transcript that is on screen from now on.
+        if returned > 0 {
+            self.note_where_shown(format!(
+                "{returned} waiting line{} returned to the composer: {} was meant for the \
+                 connection before.",
+                if returned == 1 { "" } else { "s" },
+                if returned == 1 { "it" } else { "they" },
+            ));
+        }
         if first || moved {
             effects.extend(self.fetch_catalog());
         }

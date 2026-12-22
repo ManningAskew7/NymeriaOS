@@ -335,6 +335,34 @@ fn the_same_backend_and_identity_keep_the_thread() {
 }
 
 #[test]
+fn another_spelling_of_the_same_address_keeps_the_thread_and_another_address_does_not() {
+    // L8, D101: `localhost` and `127.0.0.1` on one port are one backend.
+    let thread_after = |from: &str, to: &str| {
+        let mut chat = signed_in();
+        chat.api_url = from.to_owned();
+        run(&mut chat, "/reconnect", at(1));
+        let effects = chat.linked(proven(to, "default", "sam", None), at(2));
+        let thread = chat.thread.as_ref().map(|thread| thread.id.clone());
+        assert_eq!(effects.contains(&Effect::NewThread), thread.is_none());
+        assert_eq!(chat.api_url, to, "the address used from now on");
+        thread
+    };
+    let (localhost, address) = ("http://localhost:8000", "http://127.0.0.1:8000");
+    for (from, to) in [(localhost, address), (address, localhost)] {
+        assert_eq!(thread_after(from, to).as_deref(), Some(THREAD), "{to}");
+    }
+    for elsewhere in [
+        "http://127.0.0.1:8010",
+        "https://127.0.0.1:8000",
+        "http://127.0.0.1:8000/nymeria",
+        "http://192.168.1.5:8000",
+    ] {
+        assert_eq!(thread_after(localhost, elsewhere), None, "{elsewhere}");
+        assert_eq!(thread_after(elsewhere, localhost), None, "{elsewhere}");
+    }
+}
+
+#[test]
 fn another_backend_or_identity_starts_a_new_thread_and_hands_back_what_waited() {
     // L8, W1, W3.
     let mut chat = signed_in();
@@ -351,6 +379,16 @@ fn another_backend_or_identity_starts_a_new_thread_and_hands_back_what_waited() 
         "the waiting command is not run as robin"
     );
     assert_eq!(chat.composer.text(), "/status");
+    // Said in the transcript on screen from now on, under the answer.
+    let shown = exchanges(&chat);
+    let [answer, returned] = shown.as_slice() else {
+        panic!("the answer and what came back: {shown:?}");
+    };
+    assert_eq!(answer.line, "/account switch robin");
+    assert_eq!(
+        returned.notes,
+        ["1 waiting line returned to the composer: it was meant for the connection before."]
+    );
     assert!(chat.thread.is_none());
     assert_eq!(chat.user_id, "robin");
     assert_eq!(

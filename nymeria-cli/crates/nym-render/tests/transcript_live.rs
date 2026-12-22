@@ -274,7 +274,7 @@ fn a_resumed_history_is_committed_whole_in_its_first_frame() {
             let frame =
                 TranscriptView::new().frame(&session.transcript, session.settled_len(), &ctx);
             assert!(
-                frame.live.is_empty() && !frame.wants_highlighter,
+                frame.live.is_empty(),
                 "{} at {width}: {:?}",
                 fixture.id,
                 frame.live
@@ -325,7 +325,6 @@ fn a_settled_code_block_waits_for_the_highlighter() {
     let mut view = TranscriptView::new();
     let first = view.frame(&entries, entries.len(), &ctx);
     assert_eq!(texts(&first.committed), ["  Run this:", "", "rust"]);
-    assert!(first.wants_highlighter);
     assert_eq!(
         texts(&first.live),
         ["fn main() {}", "", "  Then rebuild."],
@@ -333,7 +332,7 @@ fn a_settled_code_block_waits_for_the_highlighter() {
     );
     highlighter.0.set(false);
     let second = view.frame(&entries, entries.len(), &ctx);
-    assert!(second.live.is_empty() && !second.wants_highlighter);
+    assert!(second.live.is_empty());
     let mut printed = first.committed;
     printed.extend(second.committed);
     assert_rows(

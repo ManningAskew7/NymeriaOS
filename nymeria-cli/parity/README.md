@@ -184,6 +184,7 @@ is judged.
 | [D194](deviations/D194-export-from-the-command-line.md) | Launch | `nym --export` is `/export`: threads by title, the saved login, a working default format, `--force`, `-o -` for standard output; what is not a file is never written over |
 | [D195](deviations/D195-the-commands-own-row-while-its-arguments-are-typed.md) | Slash menu | While a command's arguments are typed the panel shows that command's row, not `No matching commands` |
 | [D196](deviations/D196-what-arrives-during-the-editor-is-kept.md) | Input | What comes back while the editor has the draft goes below its text; notices said meanwhile are said again after it |
+| [D198](deviations/D198-a-signal-always-ends-the-process.md) | Lifecycle | A signal ends the process within about five seconds also when the session is stuck: a second thread puts the terminal back and exits with 128 plus the signal |
 
 ## Open gaps
 

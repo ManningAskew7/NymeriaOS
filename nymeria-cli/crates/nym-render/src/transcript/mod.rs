@@ -102,9 +102,6 @@ pub struct Frame {
     pub committed: Vec<Row>,
     /// Rows that can still change: paint them in the live region.
     pub live: Vec<Row>,
-    /// A code block names a language and the highlighter is not ready:
-    /// time to load it (`MarkdownStream::wants_highlighter`).
-    pub wants_highlighter: bool,
 }
 
 /// The render state of a transcript: how far rows were handed out. Keep
@@ -211,7 +208,6 @@ impl TranscriptView {
                 return Frame {
                     committed,
                     live: sink.live,
-                    wants_highlighter: sink.wants_highlighter,
                 };
             }
         }
@@ -230,7 +226,6 @@ impl TranscriptView {
         Frame {
             committed: sink.committed,
             live: sink.live,
-            wants_highlighter: sink.wants_highlighter,
         }
     }
 
@@ -472,7 +467,6 @@ struct Sink {
     blocked: bool,
     spacing: Spacing,
     committed_spacing: Spacing,
-    wants_highlighter: bool,
 }
 
 impl Sink {
@@ -484,7 +478,6 @@ impl Sink {
             blocked: false,
             spacing,
             committed_spacing: spacing,
-            wants_highlighter: false,
         }
     }
 

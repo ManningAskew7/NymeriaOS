@@ -170,19 +170,29 @@ pub fn hint(address: &str) -> String {
     )
 }
 
-/// Whether two addresses name one backend, as far as their text can say. A
-/// token saved for one goes unasked only to the same place.
+/// Whether two addresses name one backend, as far as their text can say:
+/// one scheme, machine, port and path. The rule for every comparison of two
+/// addresses, since it decides where a saved token goes unasked.
 pub fn same_place(one: &str, other: &str) -> bool {
     spelling(one) == spelling(other)
 }
 
-/// One spelling for an address: `localhost` and `127.0.0.1` are the same
-/// machine.
+/// One spelling for an address: the scheme and the host in lower case, a
+/// host called `localhost` as `127.0.0.1` (the same machine), the path as
+/// it is but for a trailing slash.
 fn spelling(url: &str) -> String {
-    url.trim()
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
-        .replacen("://localhost", "://127.0.0.1", 1)
+    let url = url.trim().trim_end_matches('/');
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let (name, port) = host.split_at(host.find(':').unwrap_or(host.len()));
+    let name = if name.eq_ignore_ascii_case("localhost") {
+        "127.0.0.1"
+    } else {
+        name
+    };
+    format!("{scheme}://{name}{port}").to_ascii_lowercase() + path
 }
 
 /// Whether a backend at `url` says it is up. Nothing identifies the user or

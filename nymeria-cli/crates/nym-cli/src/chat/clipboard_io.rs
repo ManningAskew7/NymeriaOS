@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use nym_term::caps::Platform;
+use nym_term::caps::{Platform, switch};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 use tokio::time::{Instant, timeout_at};
@@ -134,7 +134,7 @@ impl Native {
                 tools
             }
         };
-        let order = match env("NYM_CLIPBOARD").as_deref() {
+        let order = match switch(&env, "NYM_CLIPBOARD").as_deref() {
             Some("native") => Order::Program,
             Some("terminal") => Order::Terminal("NYM_CLIPBOARD=terminal"),
             // A screen session keeps the environment it was started with,
@@ -318,7 +318,14 @@ mod tests {
         let order = |vars: &[(&str, &str)]| native(Platform::Unix, vars).order;
         assert_eq!(order(&[]), Order::Unsure);
         assert_eq!(order(&[("NYM_CLIPBOARD", "osc52")]), Order::Unsure);
-        assert_eq!(order(&[("NYM_CLIPBOARD", "native")]), Order::Program);
+        for native in ["native", "Native", " NATIVE "] {
+            assert_eq!(order(&[("NYM_CLIPBOARD", native)]), Order::Program);
+        }
+        assert_eq!(order(&[("NYM_CLIPBOARD", "natives")]), Order::Unsure);
+        assert_eq!(
+            order(&[("NYM_CLIPBOARD", "Terminal")]),
+            Order::Terminal("NYM_CLIPBOARD=terminal")
+        );
         for platform in [Platform::Unix, Platform::Mac, Platform::Windows] {
             assert_eq!(
                 native(platform, &[("NYM_CLIPBOARD", "terminal")]).order,
