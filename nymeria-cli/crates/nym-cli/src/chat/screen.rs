@@ -15,7 +15,7 @@ use nym_core::event::JsonMap;
 use nym_core::form::Input;
 use nym_core::row::Row;
 use nym_core::script::Snapshot;
-use nym_core::state::{Entry, Notice, NoticeKind};
+use nym_core::state::{CommandExchange, Entry, Notice, NoticeKind};
 use nym_protocol::ThreadOverview;
 use nym_render::composer::{PromptState, composer_rows, composer_text_width};
 use nym_render::footer::{
@@ -34,7 +34,7 @@ use nym_term::caps::TerminalInfo;
 use nym_term::encode::encode_row;
 use nym_term::engine::{Caret, Engine, Frame};
 
-use super::model::{Chat, Phase, SPINNER_TICK};
+use super::model::{Chat, Note, Phase, SPINNER_TICK};
 use crate::look::Look;
 
 /// Rows a replay prints at most.
@@ -94,7 +94,10 @@ impl Screen {
             thread_id: chat.thread_or_new().unwrap_or_default(),
             thread_label: input.thread.as_deref().unwrap_or_default(),
             connection_label: &connection.bar_label(),
-            disconnected: connection == Connection::Disconnected,
+            // A launch that waits for a backend is not connected, also
+            // when something answers there (`api error`).
+            disconnected: connection == Connection::Disconnected
+                || matches!(chat.phase, Phase::Waiting | Phase::Stuck),
             busy: chat.running(),
             context_stats: &chat.session.context_stats,
             usage: &chat.session.usage,
@@ -126,15 +129,22 @@ impl Screen {
         }
     }
 
-    /// A line the client says above the transcript, in the voice of a
-    /// system notice.
-    fn note_rows(&self, chat: &Chat, text: &str) -> Vec<Row> {
-        let note = Entry::Notice(Notice {
-            kind: NoticeKind::System,
-            text: text.to_owned(),
-            dedupe_key: None,
-            details: JsonMap::new(),
-        });
+    /// What the client says above the transcript: a line in the voice of a
+    /// system notice, a command's answer as a command's output.
+    fn note_rows(&self, chat: &Chat, note: &Note) -> Vec<Row> {
+        let note = match note {
+            Note::Said(text) => Entry::Notice(Notice {
+                kind: NoticeKind::System,
+                text: text.clone(),
+                dedupe_key: None,
+                details: JsonMap::new(),
+            }),
+            Note::Answer { output, level } => Entry::Command(CommandExchange {
+                output: output.clone(),
+                level: *level,
+                ..CommandExchange::default()
+            }),
+        };
         render_transcript(&[note], 1, &self.transcript_ctx(chat))
     }
 
@@ -611,6 +621,7 @@ mod tests {
         let effects = chat.connected(
             Connected {
                 identity: Identity::default(),
+                origin: crate::config::Origin::default(),
                 latency_ms: 1,
                 warnings: warnings.iter().map(|text| (*text).to_owned()).collect(),
                 opened: None,
@@ -683,6 +694,33 @@ mod tests {
         emu.feed(&screen.replay(&mut chat, Duration::ZERO).bytes);
         assert_eq!(emu.count("older than this client"), 1);
         assert!(row_of(&emu, "older than this client") < row_of(&emu, "N Y M E R I A"));
+    }
+
+    /// A command's answer before the connection is drawn as one, not as the
+    /// markdown it is written in.
+    #[test]
+    fn an_answer_before_the_connection_is_drawn_as_a_commands_output() {
+        let (mut screen, mut chat) = screen_and_chat();
+        chat.stuck("Not signed in.", false, Duration::ZERO);
+        for character in "/help theme".chars() {
+            chat.key(Key::char(character), Duration::ZERO);
+        }
+        chat.key(Key::plain(KeyCode::Enter), Duration::ZERO);
+        let mut emu = Emu::new(100, 40);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        let all = emu.all_text().join("\n");
+        assert!(all.contains("Set one color"), "the card's table: {all}");
+        assert!(
+            !all.contains("| ---") && !all.contains("## /theme"),
+            "{all}"
+        );
+        // The same again in a replay.
+        emu.feed(&screen.replay(&mut chat, Duration::ZERO).bytes);
+        let all = emu.all_text().join("\n");
+        assert!(
+            all.contains("Set one color") && !all.contains("| ---"),
+            "{all}"
+        );
     }
 
     #[test]
@@ -1527,6 +1565,7 @@ mod tests {
         chat.connected(
             Connected {
                 identity: Identity::default(),
+                origin: crate::config::Origin::default(),
                 latency_ms: 1,
                 warnings: Vec::new(),
                 opened: Some(super::super::model::Opened {
@@ -1605,6 +1644,16 @@ mod tests {
         connect(&mut chat, &[]);
         assert_eq!(snapshot(&screen, &chat)["thread"]["id"], json!("id"));
         assert_eq!(snapshot(&screen, &chat)["busy"], json!(false));
+        // A launch still waiting is disconnected, also when something
+        // answers at the address and the bar reads `api error`.
+        let (screen, mut chat) = screen_and_chat();
+        for failing in [true, false] {
+            chat.waiting("Not ready yet.", failing);
+            let shown = snapshot(&screen, &chat);
+            assert_eq!(shown["connection"]["disconnected"], json!(true), "{shown}");
+            let label = if failing { "api error" } else { "disconnected" };
+            assert_eq!(shown["connection"]["label"], json!(label));
+        }
         // A thread opened while a turn started elsewhere runs on it.
         let (screen, mut chat) = screen_and_chat();
         chat.phase = Phase::Connecting;
@@ -1620,6 +1669,7 @@ mod tests {
         chat.connected(
             Connected {
                 identity: Identity::default(),
+                origin: crate::config::Origin::default(),
                 latency_ms: 1,
                 warnings: Vec::new(),
                 opened: Some(super::super::model::Opened {

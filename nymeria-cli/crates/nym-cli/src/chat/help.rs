@@ -10,11 +10,17 @@
 //! server's text whole and gets the client's commands as a table of their
 //! own at the end. `/help <command>` for a command of this client's is
 //! answered here by [`card`]; for any other command it is the server's card.
+//!
+//! With no connection the same listings are made here from the catalog at
+//! hand ([`from_catalog`], D81), in the server's shapes, so [`merge`] reads
+//! them as it reads the server's.
 
-use nym_core::command::{OWNED, Owned, OwnedCommand};
+use nym_core::command::{Catalog, Command, OWNED, Owned, OwnedCommand};
 
 const TABLE_HEADER: &str = "| Command | Usage | Description |";
 const TABLE_RULE: &str = "| --- | --- | --- |";
+const SUBCOMMAND_HEADER: &str = "| Subcommand | Usage | Description |";
+const LISTING_TITLE: &str = "## Nymeria Slash Commands";
 const CATEGORY_TITLE: &str = "## Nymeria Slash Commands: ";
 
 /// The server's `/help` listing with the client's own commands added: a
@@ -53,6 +59,154 @@ pub fn merge(markdown: &str) -> String {
     lines.join("\n")
 }
 
+/// What `/help <args>` shows from the catalog kept from the last connection:
+/// the index, the full table (`all`), one category's table (`all <category>`)
+/// or one command's card, with this client's own commands in the listings.
+/// A card has less than the server's: the catalog's entry is all there is.
+pub fn from_catalog(catalog: &Catalog, args: &str) -> String {
+    let commands = catalog.commands();
+    let mut words = args.split_whitespace();
+    let text = match words.next() {
+        None => merge(&index(commands)),
+        Some(all) if all.eq_ignore_ascii_case("all") => {
+            let category = words.collect::<Vec<_>>().join(" ");
+            let mut names = names(commands);
+            if !category.is_empty() {
+                names.retain(|name| name.eq_ignore_ascii_case(&category));
+            }
+            match names.as_slice() {
+                [] => format!("No category named {category}: /help all lists them."),
+                [name] if !category.is_empty() => {
+                    let mut lines = vec![format!("{CATEGORY_TITLE}{name}"), String::new()];
+                    lines.extend(category_table(commands, name));
+                    merge(&lines.join("\n"))
+                }
+                names => {
+                    let mut lines = vec![LISTING_TITLE.to_owned()];
+                    for name in names {
+                        lines.extend([String::new(), format!("### {name}"), String::new()]);
+                        lines.extend(category_table(commands, name));
+                    }
+                    merge(&lines.join("\n"))
+                }
+            }
+        }
+        Some(_) => match catalog_card(catalog, args) {
+            Some(card) => card,
+            None => format!("No command named {}: /help lists them.", args.trim()),
+        },
+    };
+    format!(
+        "{text}\n\nNot connected: this is the list kept from the last connection, so it may be out \
+         of date."
+    )
+}
+
+/// The categories of `commands`, sorted as the server sorts them.
+fn names(commands: &[Command]) -> Vec<&str> {
+    let mut names: Vec<&str> = commands
+        .iter()
+        .map(|command| command.category.as_str())
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup();
+    names
+}
+
+/// The server's `/help`: the root commands by category.
+fn index(commands: &[Command]) -> String {
+    let mut lines = vec![LISTING_TITLE.to_owned(), String::new()];
+    for name in names(commands) {
+        let mut roots: Vec<String> = commands
+            .iter()
+            .filter(|command| command.category == name)
+            .map(|command| format!("`{}`", root(command)))
+            .collect();
+        roots.sort();
+        roots.dedup();
+        lines.push(format!("**{name}:** {}", roots.join(", ")));
+    }
+    lines.push(String::new());
+    lines.push(
+        "Type `/help <command>` for one command's usage and subcommands, or `/help all` for the \
+         full table."
+            .to_owned(),
+    );
+    lines.join("\n")
+}
+
+/// The first word of a command, as typed: `/thread`.
+fn root(command: &Command) -> String {
+    let spelling = command.spelling();
+    spelling
+        .split_once(' ')
+        .map_or(spelling.clone(), |(root, _)| root.to_owned())
+}
+
+/// One category's table, as the server lays it out.
+fn category_table(commands: &[Command], category: &str) -> Vec<String> {
+    let mut lines = vec![TABLE_HEADER.to_owned(), TABLE_RULE.to_owned()];
+    lines.extend(
+        commands
+            .iter()
+            .filter(|command| command.category == category)
+            .map(|command| {
+                format!(
+                    "| `{}` | `{}` | {} |",
+                    command.spelling(),
+                    escape(&command.usage),
+                    escape(&command.description)
+                )
+            }),
+    );
+    lines
+}
+
+/// The card for the command, or the family, that `args` name.
+fn catalog_card(catalog: &Catalog, args: &str) -> Option<String> {
+    let line = format!("/{}", args.trim().trim_start_matches('/'));
+    let found = catalog.lookup(&line);
+    let family = match found {
+        Some(command) => command.spelling(),
+        None => line.split_whitespace().next()?.to_lowercase(),
+    };
+    let below = format!("{family} ");
+    let mut children: Vec<(String, &Command)> = catalog
+        .commands()
+        .iter()
+        .filter_map(|command| {
+            let name = command.spelling().strip_prefix(&below)?.to_owned();
+            Some((name, command))
+        })
+        .collect();
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut lines = vec![format!("## {family}"), String::new()];
+    match found {
+        Some(command) => lines.extend([
+            command.description.clone(),
+            String::new(),
+            format!("Usage: `{}`", command.usage),
+        ]),
+        None if children.is_empty() => return None,
+        None => lines.push(format!("`{family}` requires a subcommand.")),
+    }
+    if !children.is_empty() {
+        lines.extend([
+            String::new(),
+            SUBCOMMAND_HEADER.to_owned(),
+            TABLE_RULE.to_owned(),
+        ]);
+        lines.extend(children.iter().map(|(name, command)| {
+            format!(
+                "| {name} | `{}` | {} |",
+                escape(&command.usage),
+                escape(&command.description)
+            )
+        }));
+    }
+    Some(lines.join("\n"))
+}
+
 /// The card for one of this client's own commands, in the shape of the
 /// server's cards.
 pub fn card(command: Owned) -> String {
@@ -79,7 +233,7 @@ pub fn card(command: Owned) -> String {
     }
     if !spec.subcommands.is_empty() {
         lines.push(String::new());
-        lines.push("| Subcommand | Usage | Description |".to_owned());
+        lines.push(SUBCOMMAND_HEADER.to_owned());
         lines.push(TABLE_RULE.to_owned());
         for sub in spec.subcommands {
             lines.push(format!(
@@ -393,6 +547,87 @@ mod tests {
         assert!(merged.starts_with("Something else entirely.\n"));
         assert!(merged.contains("### This terminal"));
         assert!(merged.contains("| `/cls` |"));
+    }
+
+    /// A catalog of three commands in two categories (OC03).
+    fn kept() -> Catalog {
+        let entries = serde_json::json!([
+            {"path": ["thread", "create"], "usage": "/thread create [title]",
+             "description": "Create a thread", "category": "Thread"},
+            {"path": ["think"], "usage": "/think [on|off]",
+             "description": "Set reasoning", "category": "LLM", "aliases": ["/t"]},
+            {"path": ["thread", "delete"], "usage": "/thread delete <id>",
+             "description": "Delete a thread", "category": "Thread"},
+        ]);
+        Catalog::new(entries.as_array().expect("a list"))
+    }
+
+    const KEPT: &str = "Not connected: this is the list kept from the last connection, so it may \
+                        be out of date.";
+
+    #[test]
+    fn the_kept_catalog_makes_the_servers_listings() {
+        let index = from_catalog(&kept(), "");
+        let lines: Vec<&str> = index.lines().collect();
+        assert_eq!(lines[0], "## Nymeria Slash Commands");
+        assert!(lines.contains(&"**LLM:** `/think`"), "{index}");
+        // A family is one root, with this client's own beside it.
+        let thread = lines.iter().find(|line| line.starts_with("**Thread:**"));
+        let thread = thread.expect("the thread line");
+        assert_eq!(thread.matches("`/thread`").count(), 1, "{thread}");
+        assert!(thread.contains("`/undo`"), "{thread}");
+        assert_eq!(lines.last(), Some(&KEPT));
+
+        let full = from_catalog(&kept(), "all");
+        for row in [
+            "### LLM",
+            "| `/think` | `/think [on\\|off]` | Set reasoning |",
+            "### Thread",
+            "| `/thread create` | `/thread create [title]` | Create a thread |",
+            "| `/thread delete` | `/thread delete <id>` | Delete a thread |",
+            "| `/undo` |",
+            "### System",
+        ] {
+            assert!(full.contains(row), "{row} in\n{full}");
+        }
+
+        let one = from_catalog(&kept(), "ALL thread");
+        assert!(
+            one.starts_with("## Nymeria Slash Commands: Thread\n\n| Command |"),
+            "{one}"
+        );
+        assert!(
+            one.contains("| `/thread delete` |") && one.contains("| `/undo` |"),
+            "{one}"
+        );
+        assert!(
+            !one.contains("/think") && !one.contains("| `/cls` |"),
+            "{one}"
+        );
+        assert!(one.ends_with(KEPT), "{one}");
+        assert!(from_catalog(&kept(), "all pets").starts_with("No category named pets: /help all"));
+    }
+
+    #[test]
+    fn the_kept_catalog_makes_a_card_for_a_command_and_for_a_family() {
+        let think = from_catalog(&kept(), "/t");
+        assert_eq!(
+            think,
+            format!("## /think\n\nSet reasoning\n\nUsage: `/think [on|off]`\n\n{KEPT}")
+        );
+        let thread = from_catalog(&kept(), "thread");
+        assert!(
+            thread.starts_with("## /thread\n\n`/thread` requires a subcommand.\n"),
+            "{thread}"
+        );
+        assert!(
+            thread.contains("| create | `/thread create [title]` | Create a thread |"),
+            "{thread}"
+        );
+        let delete = from_catalog(&kept(), "thread delete");
+        assert!(delete.contains("Usage: `/thread delete <id>`"), "{delete}");
+        assert!(!delete.contains("Subcommand"), "{delete}");
+        assert!(from_catalog(&kept(), "nonesuch").starts_with("No command named nonesuch: /help"),);
     }
 
     #[test]

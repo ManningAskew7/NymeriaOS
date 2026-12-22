@@ -33,6 +33,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::attach_io;
+use crate::login::request_failed;
 
 /// Why a stream that ended without the turn's end is rejoined (Python's
 /// wording, kept for the `turn_lost` details).
@@ -167,7 +168,8 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
     };
     if request.claim_first {
         if let Err(error) = client.claim(thread_id).await {
-            let content = format!("Cannot start a new thread: {error}");
+            let why = request_failed(client.base_url(), &error);
+            let content = format!("Cannot start a new thread: {why}");
             out.event(request_error(thread_id, &content, &error));
             return Delivery::NotSent;
         }
@@ -182,7 +184,7 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
         Err(error) => {
             let content = match &error {
                 Error::Rejected(rejection) if rejection.status == 413 => too_large(rejection),
-                _ => error.to_string(),
+                _ => request_failed(client.base_url(), &error),
             };
             out.event(request_error(thread_id, &content, &error));
             return delivery(&error);
@@ -747,6 +749,22 @@ mod tests {
             error(&events(&hung_up)[0])
                 .0
                 .contains("connection lost before the backend answered")
+        );
+
+        // A dead token says so and how to sign in again, as a command's
+        // answer does (SC18).
+        backend.respond(
+            "POST",
+            "/chat",
+            Reply::json(401, r#"{"detail": "Invalid API key"}"#),
+        );
+        let refused = events(&run(backend.base_url(), request(false)).await);
+        let said = error(&refused[0]).0;
+        assert!(
+            said.starts_with(&format!("{} rejected the token (", backend.base_url()))
+                && said.contains("Invalid API key")
+                && said.contains("Run /login"),
+            "{said}"
         );
 
         backend.respond(

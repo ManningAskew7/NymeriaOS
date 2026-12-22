@@ -32,11 +32,24 @@ fn chat() -> Chat {
 
 fn connection(opened: Option<Opened>) -> Connected {
     Connected {
+        origin: Origin::default(),
         identity: Identity::default(),
         latency_ms: 12,
         warnings: Vec::new(),
         opened,
         backend_version: "1.0.0".to_owned(),
+    }
+}
+
+fn said(text: &str) -> Note {
+    Note::Said(text.to_owned())
+}
+
+impl Note {
+    fn text(&self) -> &str {
+        match self {
+            Self::Said(text) | Self::Answer { output: text, .. } => text,
+        }
     }
 }
 
@@ -262,7 +275,7 @@ fn a_refused_claim_leaves_no_thread_and_hands_the_message_back() {
 fn messages_typed_before_the_connection_go_out_in_order_one_turn_at_a_time() {
     let mut chat = chat();
     assert_eq!(sends(&submit(&mut chat, "one", at(1))).len(), 0);
-    chat.waiting("The backend is not there.");
+    chat.waiting("The backend is not there.", false);
     assert_eq!(sends(&submit(&mut chat, "two", at(2))).len(), 0);
     assert_eq!(chat.steering.count(), 2);
     assert_eq!(
@@ -1243,20 +1256,22 @@ fn the_launch_says_where_it_stands() {
     // Typed while the backend is awaited: it waits for the connection.
     submit(&mut chat, "early", at(0));
     assert_eq!(chat.steering.count(), 1);
-    assert!(chat.waiting("Nothing answers at http://backend.test."));
+    assert!(chat.waiting("Nothing answers at http://backend.test.", false));
     // The loader repeats itself at every retry: that is not news.
-    assert!(!chat.waiting("Nothing answers at http://backend.test."));
+    assert!(!chat.waiting("Nothing answers at http://backend.test.", false));
     assert_eq!(notice_text(&chat, at(1)), "Waiting for the backend");
     assert_eq!(chat.connection(), LinkState::Disconnected);
     assert_eq!(
         chat.take_notes(),
-        ["Nothing answers at http://backend.test. Waiting for it."],
+        [said(
+            "Nothing answers at http://backend.test. Waiting for it."
+        )],
         "said once"
     );
-    assert_eq!(chat.take_notes(), Vec::<String>::new());
-    assert!(chat.stuck("The token was refused.", at(0)).is_some());
-    assert!(!chat.stuck("The token was refused.", at(0)).is_some());
-    assert_eq!(chat.take_notes(), ["The token was refused."]);
+    assert_eq!(chat.take_notes(), []);
+    assert!(chat.stuck("The token was refused.", false, at(0)).is_some());
+    assert!(!chat.stuck("The token was refused.", false, at(0)).is_some());
+    assert_eq!(chat.take_notes(), [said("The token was refused.")]);
     assert_eq!(chat.notes().len(), 2, "a replay prints them all again");
     // Nothing can be sent in this session: what waited is handed back, and
     // a message submitted now stays in the composer and is promised nothing.
@@ -1280,24 +1295,24 @@ fn help_before_the_connection_is_a_launch_note_and_leaves_the_transcript_alone()
     assert!(chat.session.transcript.is_empty());
     let notes = chat.take_notes();
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].contains("Ctrl+D"), "{}", notes[0]);
+    assert!(notes[0].text().contains("Ctrl+D"), "{notes:?}");
     // Once connected it is a line of the transcript like any other.
     let mut chat = ready();
     submit(&mut chat, "help", at(0));
     assert_eq!(chat.session.transcript.len(), 1);
-    assert_eq!(chat.take_notes(), Vec::<String>::new());
+    assert_eq!(chat.take_notes(), []);
 }
 
 #[test]
 fn notes_forgotten_by_clear_are_not_printed_again_and_later_ones_are() {
     let mut chat = chat();
-    assert!(chat.stuck("The token was refused.", at(0)).is_some());
-    assert_eq!(chat.take_notes(), ["The token was refused."]);
+    assert!(chat.stuck("The token was refused.", false, at(0)).is_some());
+    assert_eq!(chat.take_notes(), [said("The token was refused.")]);
     chat.forget_notes();
     assert!(chat.notes().is_empty(), "a replay prints none of them");
-    assert_eq!(chat.take_notes(), Vec::<String>::new());
-    assert!(chat.stuck("The backend went away.", at(0)).is_some());
-    assert_eq!(chat.take_notes(), ["The backend went away."]);
+    assert_eq!(chat.take_notes(), []);
+    assert!(chat.stuck("The backend went away.", false, at(0)).is_some());
+    assert_eq!(chat.take_notes(), [said("The backend went away.")]);
 }
 
 #[test]
@@ -1477,6 +1492,7 @@ mod commands;
 mod crossings;
 mod forms;
 mod lane;
+mod offline;
 mod own;
 mod pastes;
 mod prompts;

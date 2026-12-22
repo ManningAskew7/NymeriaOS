@@ -25,9 +25,27 @@ pub struct Args {
     #[arg(short, long, value_name = "TEXT", allow_hyphen_values = true)]
     pub message: Option<String>,
 
-    /// Output of a one-shot message.
-    #[arg(long, value_enum, default_value_t = Format::Plain, requires = "message")]
-    pub format: Format,
+    /// Write a thread to a file and exit: an id, an id prefix or a title.
+    #[arg(
+        long,
+        value_name = "ID_OR_TITLE",
+        conflicts_with_all = ["continue_last", "resume", "message"]
+    )]
+    pub export: Option<String>,
+
+    /// The file `--export` writes; its extension names the format.
+    #[arg(short, long, value_name = "PATH")]
+    pub output: Option<String>,
+
+    /// Let `--export` replace a file that is there.
+    #[arg(long)]
+    pub force: bool,
+
+    /// Output of a one-shot message (plain or json; plain unless given), or
+    /// the format of an export (json, md or jsonl; json unless given or
+    /// named by the file).
+    #[arg(long, value_enum)]
+    pub format: Option<Format>,
 
     /// Backend URL.
     #[arg(long, value_name = "URL", global = true)]
@@ -79,13 +97,17 @@ impl Command {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Format {
     /// The reply text on standard output, everything else on standard error.
-    #[default]
     Plain,
-    /// One JSON object per line on standard output.
+    /// A message: one JSON object per line on standard output. An export:
+    /// one JSON document.
     Json,
+    /// An export as Markdown.
+    Md,
+    /// An export with one JSON object per line.
+    Jsonl,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -102,25 +124,56 @@ impl Args {
         Self::try_parse()?.checked()
     }
 
-    /// What the declarations cannot say: a subcommand takes no thread or
-    /// message of its own, and one given before it must not be dropped
-    /// without a word.
+    /// What the declarations cannot say. A flag that means something to one
+    /// mode only is an error in another, never dropped without a word: a
+    /// subcommand takes no thread or message, only an export writes a file,
+    /// and a message and an export have different formats. (The parser does
+    /// not report a missing `--export` to a flag that needs it beside
+    /// `--message`, which excludes it.)
     fn checked(self) -> Result<Self, clap::Error> {
-        let stray = [
+        let given = |flags: &[(bool, &'static str)]| {
+            flags
+                .iter()
+                .find_map(|(given, flag)| given.then_some(*flag))
+        };
+        let thread_or_message = given(&[
             (self.continue_last, "--continue"),
             (self.resume.is_some(), "--resume"),
             (self.message.is_some(), "--message"),
-        ]
-        .into_iter()
-        .find_map(|(given, flag)| given.then_some(flag));
-        match (self.command, stray) {
-            (Some(command), Some(flag)) => Err(Self::command().error(
+            (self.export.is_some(), "--export"),
+        ]);
+        if let (Some(command), Some(flag)) = (self.command, thread_or_message) {
+            let name = command.name();
+            return wrong(
                 ErrorKind::ArgumentConflict,
-                format!(
-                    "the argument '{flag}' cannot be used with '{}'",
-                    command.name()
-                ),
-            )),
+                &format!("the argument '{flag}' cannot be used with '{name}'"),
+            );
+        }
+        let for_a_file = given(&[(self.output.is_some(), "--output"), (self.force, "--force")]);
+        if let (None, Some(flag)) = (&self.export, for_a_file) {
+            return wrong(
+                ErrorKind::MissingRequiredArgument,
+                &format!("the argument '{flag}' needs '--export'"),
+            );
+        }
+        let Some(format) = self.format else {
+            return Ok(self);
+        };
+        let of_a_file = matches!(format, Format::Json | Format::Md | Format::Jsonl);
+        let of_a_message = matches!(format, Format::Plain | Format::Json);
+        match (&self.message, &self.export) {
+            (None, None) => wrong(
+                ErrorKind::MissingRequiredArgument,
+                "the argument '--format' needs '--message' or '--export'",
+            ),
+            (Some(_), _) if !of_a_message => wrong(
+                ErrorKind::InvalidValue,
+                "the '--format' of a message is plain or json",
+            ),
+            (None, Some(_)) if !of_a_file => wrong(
+                ErrorKind::InvalidValue,
+                "the '--format' of an export is json, md or jsonl",
+            ),
             _ => Ok(self),
         }
     }
@@ -134,6 +187,11 @@ impl Args {
             root: self.root.clone(),
         }
     }
+}
+
+/// A usage error of this client's own, as the parser reports its own.
+fn wrong(kind: ErrorKind, text: &str) -> Result<Args, clap::Error> {
+    Err(Args::command().error(kind, text))
 }
 
 #[cfg(test)]
@@ -179,7 +237,7 @@ mod tests {
         assert_eq!(args.message, None);
         assert!(!args.continue_last);
         assert_eq!(args.flags(), Flags::default());
-        assert_eq!((args.format, args.color), (Format::Plain, Color::Auto));
+        assert_eq!((args.format, args.color), (None, Color::Auto));
     }
 
     #[test]
@@ -225,13 +283,58 @@ mod tests {
         );
         let args = parse(&["-r", "notes", "-m", "hi", "--format", "json"]).unwrap();
         assert_eq!(args.resume.as_deref(), Some("notes"));
-        assert_eq!(args.format, Format::Json);
+        assert_eq!(args.format, Some(Format::Json));
     }
 
     #[test]
-    fn a_format_without_a_message_is_refused() {
+    fn a_format_without_a_message_or_an_export_is_refused() {
         let error = parse(&["--format", "json"]).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+        assert_eq!(error.exit_code(), 2);
+    }
+
+    #[test]
+    fn an_export_takes_a_thread_a_file_and_the_formats_a_file_has() {
+        // LF18, LF19.
+        let args = parse(&["--export", "Trip notes", "-o", "trip.md", "--force"]).unwrap();
+        assert_eq!(args.export.as_deref(), Some("Trip notes"));
+        assert_eq!(args.output.as_deref(), Some("trip.md"));
+        assert!(args.force && args.format.is_none());
+        for (word, format) in [
+            ("json", Format::Json),
+            ("md", Format::Md),
+            ("jsonl", Format::Jsonl),
+        ] {
+            let args = parse(&["--export", "1a2b", "--format", word]).unwrap();
+            assert_eq!(args.format, Some(format));
+        }
+        // What a message prints is no format of a file.
+        let error = parse(&["--export", "1a2b", "--format", "plain"]).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidValue);
+        assert!(error.to_string().contains("json, md or jsonl"), "{error}");
+    }
+
+    #[test]
+    fn an_export_is_a_mode_of_its_own_and_its_flags_mean_nothing_without_it() {
+        for line in [
+            &["--export", "x", "-m", "hi"][..],
+            &["--export", "x", "-r", "y"],
+            &["--export", "x", "-c"],
+            &["--export", "x", "list"],
+        ] {
+            let error = parse(line).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ArgumentConflict, "{line:?}");
+            assert_eq!(error.exit_code(), 2);
+        }
+        for line in [
+            &["-o", "x.md"][..],
+            &["--force"],
+            &["-m", "hi", "-o", "x.md"],
+            &["-m", "hi", "--force"],
+        ] {
+            let error = parse(line).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument, "{line:?}");
+        }
     }
 
     #[test]

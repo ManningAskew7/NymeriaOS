@@ -449,6 +449,8 @@ impl Chat {
         }
         self.phase = Phase::Ready;
         self.feed_down = false;
+        self.failing = false;
+        self.origin = connected.origin;
         self.api_url = api_url;
         self.user_id = place.user_id;
         self.backend_version = connected.backend_version;
@@ -486,6 +488,7 @@ impl Chat {
             Ok(said) => {
                 self.phase = Phase::SignedOut;
                 self.feed_down = false;
+                self.origin.token = None;
                 // No feed until a connection: what it misses meanwhile is
                 // looked for when one is up.
                 let lost = self.watch.feed_down();

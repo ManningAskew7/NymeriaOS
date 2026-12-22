@@ -42,7 +42,9 @@ use nym_core::composer::{
     Composer, Context, History, Key, Outcome as KeyOutcome, PasteBursts, paste_text,
 };
 use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
-use nym_core::state::{Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus};
+use nym_core::state::{
+    CommandLevel, Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus,
+};
 use nym_core::steering::{Message, MessageId, Steering, Ticket};
 use nym_core::text::sanitize;
 use nym_core::watch::{self, FeedEvent, Watch};
@@ -71,8 +73,9 @@ use self::watching::{Arrival, Opening, Watched};
 pub use self::watching::{Heard, WatchEffect};
 use super::clipboard_io::{Native, Order, Tool};
 use super::escape::{ESCAPE_WAIT, EscapeFilter, Filtered};
-use crate::config::LeaveChoice;
+use crate::config::{LeaveChoice, Origin};
 use crate::look::{Appearance, AppearanceEdit};
+use crate::nearby;
 use crate::threads::ThreadRef;
 use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
 
@@ -284,6 +287,7 @@ pub struct Connected {
     pub warnings: Vec<String>,
     /// As `GET /health` reported it; empty when it did not.
     pub backend_version: String,
+    pub origin: Origin,
     pub opened: Option<Opened>,
 }
 
@@ -369,6 +373,17 @@ pub struct Busy {
     reading: bool,
 }
 
+/// Something printed above the welcome panel and outside the transcript,
+/// which the thread's history replaces at the connection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// A line of this client's own.
+    Said(String),
+    /// What a command answered before the connection, drawn as a command's
+    /// output (a table, a card), without its line.
+    Answer { output: String, level: CommandLevel },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TimedNotice {
     notice: StatusNotice,
@@ -382,6 +397,8 @@ pub struct Chat {
     pub api_url: String,
     /// The user the session acts as (`default`: the token's own).
     pub user_id: String,
+    /// Where the address and the token came from, for `/doctor api`.
+    pub origin: Origin,
     /// Who the backend said this is, and how fast it answered.
     pub identity: Option<Identity>,
     pub latency_ms: Option<u64>,
@@ -433,11 +450,16 @@ pub struct Chat {
     copying: Option<(&'static str, String)>,
     /// The feed's state once connected; the launch's before.
     pub feed_down: bool,
+    /// The last health check was answered with a failure, and the backend
+    /// has answered nothing well since.
+    failing: bool,
+    /// Why the launch waits, as last said.
+    awaited: Option<String>,
     /// The feed's last error line that was about no thread, so that a
     /// repeating one is said once.
     feed_error: Option<String>,
-    /// Lines to print above everything else, in order, each once.
-    notes: Vec<String>,
+    /// What to print above everything else, in order, each once.
+    notes: Vec<Note>,
     /// How many of `notes` the screen has taken.
     notes_taken: usize,
     /// What the answer to the user's stop said became of the turn on
@@ -531,6 +553,7 @@ impl Chat {
             phase: Phase::Connecting,
             api_url,
             user_id: "default".to_owned(),
+            origin: Origin::default(),
             identity: None,
             latency_ms: None,
             thread: None,
@@ -555,6 +578,8 @@ impl Chat {
             clipboard_out: None,
             copying: None,
             feed_down: false,
+            failing: false,
+            awaited: None,
             feed_error: None,
             notes: Vec::new(),
             notes_taken: 0,
@@ -599,14 +624,14 @@ impl Chat {
     // ----- what the screen reads -------------------------------------------
 
     /// Notes not yet printed, marked as taken.
-    pub fn take_notes(&mut self) -> Vec<String> {
+    pub fn take_notes(&mut self) -> Vec<Note> {
         let fresh = self.notes[self.notes_taken..].to_vec();
         self.notes_taken = self.notes.len();
         fresh
     }
 
     /// Every note, for a replay.
-    pub fn notes(&self) -> &[String] {
+    pub fn notes(&self) -> &[Note] {
         &self.notes
     }
 
@@ -648,7 +673,10 @@ impl Chat {
         }
         match self.phase {
             Phase::Connecting => Some(info(&format!("Connecting to {}...", self.api_url))),
-            Phase::Waiting => Some(info("Waiting for the backend")),
+            Phase::Waiting => Some(StatusNotice {
+                level: NoticeLevel::Warning,
+                ..info("Waiting for the backend")
+            }),
             Phase::Stuck | Phase::Ready | Phase::SignedOut => None,
         }
     }
@@ -656,7 +684,10 @@ impl Chat {
     pub fn connection(&self) -> LinkState {
         match self.phase {
             Phase::Connecting => LinkState::Unknown,
-            Phase::Waiting | Phase::Stuck | Phase::SignedOut => LinkState::Disconnected,
+            Phase::SignedOut => LinkState::Disconnected,
+            // It answers, and not as it should (D191).
+            _ if self.failing => LinkState::Error,
+            Phase::Waiting | Phase::Stuck => LinkState::Disconnected,
             Phase::Ready if self.feed_down => LinkState::Disconnected,
             Phase::Ready => LinkState::Ok {
                 latency_ms: self.latency_ms,
@@ -1033,18 +1064,30 @@ impl Chat {
         }
     }
 
-    /// The loader reports.
+    /// The loader reports. `failing`: the backend answered, with a failure.
     /// Both say whether anything changed: a loader that repeats itself
-    /// every retry is not a reason to repaint.
-    pub fn waiting(&mut self, reason: &str) -> bool {
+    /// every retry is not a reason to repaint, nor to say again what was
+    /// said, whatever else was said since.
+    pub fn waiting(&mut self, reason: &str, failing: bool) -> bool {
         let phase = std::mem::replace(&mut self.phase, Phase::Waiting);
-        let noted = self.add_note(format!("{reason} Waiting for it."));
-        noted || phase != Phase::Waiting
+        self.failing = failing;
+        let news = self.awaited.as_deref() != Some(reason);
+        if news {
+            self.awaited = Some(reason.to_owned());
+            self.add_note(format!("{reason} Waiting for it."));
+        }
+        news || phase != Phase::Waiting
+    }
+
+    /// A backend answers at another address on this machine.
+    pub fn nearby(&mut self, address: &str) {
+        self.add_note(nearby::hint(address));
     }
 
     /// `None` when nothing changed.
-    pub fn stuck(&mut self, reason: &str, now: Duration) -> Option<Vec<Effect>> {
+    pub fn stuck(&mut self, reason: &str, failing: bool, now: Duration) -> Option<Vec<Effect>> {
         let phase = std::mem::replace(&mut self.phase, Phase::Stuck);
+        self.failing = failing;
         let noted = self.add_note(reason.to_owned());
         // What waited cannot be sent in this session: back where it can be
         // read and copied.
@@ -1058,6 +1101,8 @@ impl Chat {
     /// typed meanwhile go out now, in order.
     pub fn connected(&mut self, connected: Connected, now: Duration) -> Vec<Effect> {
         self.phase = Phase::Ready;
+        self.failing = false;
+        self.origin = connected.origin;
         for warning in connected.warnings {
             self.add_note(warning);
         }
@@ -1151,6 +1196,7 @@ impl Chat {
                 Vec::new()
             }
             TurnUpdate::Sent => {
+                self.failing = false;
                 if let Some(busy) = &mut self.busy {
                     busy.sent = true;
                 }
@@ -1369,8 +1415,9 @@ impl Chat {
         let effects = match item {
             FeedItem::Up | FeedItem::Down => {
                 let down = item == FeedItem::Down;
-                let changed = self.feed_down != down;
+                let changed = self.feed_down != down || (!down && self.failing);
                 self.feed_down = down;
+                self.failing &= down;
                 let effects = if down {
                     let lost = self.watch.feed_down();
                     self.carry_watch(lost, now)
@@ -1505,16 +1552,21 @@ impl Chat {
 
     /// Whether the note was new.
     fn add_note(&mut self, text: String) -> bool {
-        // The loader repeats itself while it waits: say each thing once.
-        let new = self.notes.last() != Some(&text);
+        self.push_note(Note::Said(text))
+    }
+
+    /// Whether the note was new: the same thing twice in a row is said once.
+    fn push_note(&mut self, note: Note) -> bool {
+        let new = self.notes.last() != Some(&note);
         if new {
-            self.notes.push(text);
+            self.notes.push(note);
         }
         new
     }
 
     /// Forgets the notes printed so far (`clear`).
     pub fn forget_notes(&mut self) {
+        self.awaited = None;
         self.notes.clear();
         self.notes_taken = 0;
     }

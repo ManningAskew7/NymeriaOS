@@ -5,6 +5,7 @@ use nym_testkit::backend::{MockBackend, Reply};
 use serde_json::Value;
 
 use super::*;
+use crate::config::Source;
 
 const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.8"}"#;
 const ME: &str =
@@ -28,8 +29,13 @@ fn place(backend: &MockBackend, user: &str) -> Place {
     }
 }
 
-fn typed() -> Secret {
-    Secret::new(TYPED.to_owned())
+fn typed() -> Sourced<Secret> {
+    Sourced::new(Secret::new(TYPED.to_owned()), Source::Login)
+}
+
+/// The one issued in its place, for the same login.
+fn fresh() -> Sourced<Secret> {
+    Sourced::new(Secret::new(FRESH.to_owned()), Source::Login)
 }
 
 /// The listing `GET /me/tokens` gives for the typed token, expiring then.
@@ -181,7 +187,7 @@ async fn a_short_lived_token_is_swapped_for_a_proven_new_one_as_its_owner() {
     let at = place(&backend, "robin");
     let live = prove(&at, &typed()).await.unwrap();
     let (live, said) = durable(&at, live, "nymeria-cli box", NOW, true, kept).await;
-    assert_eq!(live.token, Secret::new(FRESH.to_owned()));
+    assert_eq!(live.token, fresh());
     let [(note, warns)] = said.as_slice() else {
         panic!("{said:?}");
     };
@@ -227,7 +233,7 @@ async fn an_unreadable_expiry_counts_as_short_lived() {
     let at = place(&backend, "default");
     let live = prove(&at, &typed()).await.unwrap();
     let (live, said) = durable(&at, live, "nymeria-cli box", NOW, true, kept).await;
-    assert_eq!(live.token, Secret::new(FRESH.to_owned()));
+    assert_eq!(live.token, fresh());
     assert!(said[0].0.contains("has an expiry this CLI could not read"));
 }
 
@@ -317,7 +323,7 @@ async fn a_swapped_token_is_kept_or_revoked_never_left_live() {
         Err("The login could not be saved (disk full), so it lasts for this session.".to_owned())
     })
     .await;
-    assert_eq!(handed, [Secret::new(FRESH.to_owned())], "the issued one");
+    assert_eq!(handed, [fresh().value], "the issued one");
     assert_eq!(live.token, typed());
     assert_eq!(
         said,
@@ -374,7 +380,7 @@ async fn a_login_that_cannot_be_kept_is_not_swapped_and_says_why() {
         Err("No home.".to_owned())
     })
     .await;
-    assert_eq!((live.token, handed), (typed(), vec![typed()]));
+    assert_eq!((live.token, handed), (typed(), vec![typed().value]));
     assert_eq!(said, [("No home.".to_owned(), true)]);
     assert_eq!(backend.requests().len(), asked, "nothing asked");
 }
@@ -424,6 +430,32 @@ fn a_secret_never_shows_in_debug_output() {
     };
     let shown = format!("{:?}", (Some(&secret), &place, backend_said));
     assert!(!shown.contains(TYPED), "{shown}");
+}
+
+/// SC18: what a request of a running session says when the token has died.
+#[test]
+fn a_401_says_the_token_was_rejected_and_names_login_and_nothing_else_does() {
+    let url = "http://localhost:8010";
+    let failed = |status: u16, message: &str| {
+        let rejection = nym_protocol::Rejection {
+            status,
+            message: message.to_owned(),
+            code: None,
+            retry_after: None,
+        };
+        request_failed(url, &Error::Rejected(rejection))
+    };
+    // The backend's words are cleaned.
+    assert_eq!(
+        failed(401, "Invalid \u{1b}API key"),
+        "http://localhost:8010 rejected the token (HTTP 401: Invalid API key): it has probably \
+         expired or been revoked. Run /login in nym with a new one (mint one with `nymeria users \
+         issue-token <user-id>` on the host)."
+    );
+    // Only the token's own refusal blames the token.
+    for status in [403, 404, 429, 500] {
+        assert_eq!(failed(status, "no"), format!("HTTP {status}: no"));
+    }
 }
 
 #[test]

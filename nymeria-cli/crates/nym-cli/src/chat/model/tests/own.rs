@@ -527,7 +527,7 @@ fn before_the_connection_a_look_command_answers_in_a_launch_note() {
     assert!(
         chat.notes()
             .iter()
-            .any(|note| note.starts_with("Tool icon: ❖"))
+            .any(|note| note.text().starts_with("Tool icon: ❖"))
     );
 }
 

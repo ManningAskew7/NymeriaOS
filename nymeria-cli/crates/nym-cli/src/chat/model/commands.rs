@@ -22,7 +22,7 @@ use nym_core::steering::Message;
 use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, ThreadOverview};
 use serde_json::Value;
 
-use super::{Arrival, Chat, Effect, KEY_HELP, Opened, Phase, keeps_running};
+use super::{Arrival, Chat, Effect, KEY_HELP, Note, Opened, Phase, keeps_running};
 use crate::chat::help;
 
 /// A failed catalog fetch is tried again when the slash panel next shows an
@@ -256,7 +256,7 @@ impl Chat {
                 notes: Vec::new(),
             });
         } else {
-            self.add_note(output);
+            self.push_note(Note::Answer { output, level });
         }
     }
 
@@ -275,15 +275,21 @@ impl Chat {
     }
 
     /// `/help`: this client's card for one of its own commands; else the
-    /// server's cards, with this client's commands added to the listings.
+    /// server's cards, with this client's commands added to the listings,
+    /// or, with no connection, the same made from the catalog at hand.
     fn help(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
         let line = text.trim();
         if let Some(command) = self.owned_named(args) {
             let card = help::card(command);
             return self.answer(text, card, CommandLevel::Info);
         }
-        if matches!(self.phase, Phase::Stuck | Phase::SignedOut) {
-            // The server's cards cannot be had: the keys at least.
+        if matches!(self.phase, Phase::Waiting | Phase::Stuck | Phase::SignedOut) {
+            // The server's cards cannot be had: what the catalog at hand
+            // says, or the keys at least.
+            if !self.catalog.is_empty() {
+                let listing = help::from_catalog(&self.catalog, args);
+                return self.answer(text, listing, CommandLevel::Info);
+            }
             let effects = self.accept(text);
             self.key_help();
             return effects;
@@ -463,6 +469,9 @@ impl Chat {
         let Some(pending) = self.command_out.take() else {
             return Vec::new();
         };
+        if result.is_ok() {
+            self.failing = false;
+        }
         let mut effects = match result {
             Err(reason) => {
                 self.close_form_of(pending.origin);

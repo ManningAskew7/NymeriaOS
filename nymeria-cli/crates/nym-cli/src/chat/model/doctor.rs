@@ -14,6 +14,8 @@ use super::super::clipboard_io::{Order, names};
 use super::inspect::{aligned, fenced};
 use super::link::running;
 use super::{Chat, Effect, Phase, Terminal};
+use crate::config::Source;
+use crate::connect::Backend;
 
 impl Chat {
     /// `/doctor terminal`: nothing is asked of the terminal, nothing sent.
@@ -39,10 +41,8 @@ impl Chat {
             return self.answer(text, output, CommandLevel::Error);
         }
         if self.phase != Phase::Ready {
-            let rows = [
-                ("Address", address(&self.api_url)),
-                ("Connection", "not connected".to_owned()),
-            ];
+            let mut rows = self.origin_rows();
+            rows.push(("Connection", "not connected".to_owned()));
             let output = format!("Backend\n{}", fenced(&aligned(&rows)));
             return self.answer(text, output, CommandLevel::Warning);
         }
@@ -55,13 +55,34 @@ impl Chat {
         effects
     }
 
+    /// The address, and where it and the token came from: the setting's or
+    /// the file's name, never the token.
+    fn origin_rows(&self) -> Vec<(&'static str, String)> {
+        let from = |source: &Source| sanitize(&source.to_string()).into_owned();
+        vec![
+            ("Address", address(&self.api_url)),
+            ("Address from", from(&self.origin.address)),
+            (
+                "Token from",
+                self.origin
+                    .token
+                    .as_ref()
+                    .map_or_else(|| "(no token)".to_owned(), from),
+            ),
+        ]
+    }
+
     /// The health call answered: what it said and how long it took, in
-    /// milliseconds, or why it failed.
-    pub fn health_checked(&mut self, result: Result<(Health, u64), String>) {
+    /// milliseconds, or why it failed and what that says of the backend.
+    pub fn health_checked(&mut self, result: Result<(Health, u64), (String, Backend)>) {
+        self.failing = match &result {
+            Ok((health, _)) => !health.is_ok(),
+            Err((_, backend)) => *backend == Backend::Failing,
+        };
         let Some(running) = self.local.take() else {
             return;
         };
-        let mut rows = vec![("Address", address(&self.api_url))];
+        let mut rows = self.origin_rows();
         let level = match result {
             Ok((health, took)) => {
                 rows.push(("Status", sanitize(&health.status).into_owned()));
@@ -79,7 +100,7 @@ impl Chat {
                     CommandLevel::Warning
                 }
             }
-            Err(reason) => {
+            Err((reason, _)) => {
                 rows.push(("Health call", format!("failed: {reason}")));
                 CommandLevel::Error
             }

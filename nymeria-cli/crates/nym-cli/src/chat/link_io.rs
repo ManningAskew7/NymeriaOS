@@ -13,24 +13,42 @@ use super::loader;
 use super::model::{Connected, Link, LinkOutcome, Linked, Opened};
 use crate::app::{self, Target};
 use crate::args::Args;
-use crate::config::{self, CliConfig, Connection, Profile, Source, Sourced};
-use crate::connect::{Live, connect};
+use crate::config::{self, CliConfig, Connection, Origin, Profile, Source, Sourced};
+use crate::connect::{Backend, Live, connect};
 use crate::local_signin::LocalSignIn;
 use crate::login::{self, Place, Refusal, Said, Secret};
+use crate::nearby::{self, Nearby};
 use crate::utc;
 
 /// What a connection change starts from: the session as it is.
 pub struct Here {
     pub cli_config: Option<PathBuf>,
     pub local: Option<LocalSignIn>,
+    pub nearby: Nearby,
     pub args: Args,
-    /// The session's address and user now, and its token when connected.
+    /// The session's address and user now, where the address came from, and
+    /// its token when connected.
     pub place: Place,
-    pub token: Option<Secret>,
+    pub address_from: Source,
+    pub token: Option<Sourced<Secret>>,
+}
+
+impl Here {
+    /// `message`, with the hint at a backend elsewhere on this machine when
+    /// `failed` is here and did not answer as it should.
+    async fn failed(&self, failed: &str, message: String) -> Done {
+        // The session's own backend is no news to it.
+        let in_use = self.token.as_ref().map(|_| self.place.api_url.as_str());
+        let text = match self.nearby.look(failed, in_use).await {
+            Some(address) => format!("{message} {}", nearby::hint(&address)),
+            None => message,
+        };
+        (LinkOutcome::Failed(text), None)
+    }
 }
 
 /// How it went, and the connection to use from now on when it held.
-pub type Done = (LinkOutcome, Option<(Client, Secret)>);
+pub type Done = (LinkOutcome, Option<(Client, Sourced<Secret>)>);
 
 /// Makes the change `link` asks for.
 pub async fn run(link: Link, here: Here) -> Done {
@@ -50,7 +68,7 @@ pub async fn run(link: Link, here: Here) -> Done {
 async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) -> Done {
     let typed = token.is_some();
     let token = match token {
-        Some(token) => token,
+        Some(token) => Sourced::new(token, Source::Login),
         None => {
             let saved = here
                 .cli_config
@@ -59,7 +77,7 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
                 .and_then(|config| config.active().cloned())
                 .filter(|profile| !profile.api_key.is_empty());
             match saved {
-                Some(profile) => Secret::new(profile.api_key),
+                Some(profile) => Sourced::new(Secret::new(profile.api_key), Source::Saved),
                 None => {
                     return (
                         LinkOutcome::AskToken {
@@ -78,6 +96,7 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
             let refused = Some((status, detail));
             return (LinkOutcome::AskToken { place, refused }, None);
         }
+        Err(Refusal::Unreachable(message)) => return here.failed(&place.api_url, message).await,
         Err(refusal) => return (LinkOutcome::Failed(refusal.message().to_owned()), None),
     };
     // A new token is issued only for a login that can be saved: one never
@@ -109,7 +128,7 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
         false,
     )];
     said.extend(notes);
-    finish(place, live, said, first, here).await
+    finish(place, Source::Login, live, said, first, here).await
 }
 
 /// `/reconnect`: the session's own address and token, proven again. With
@@ -125,13 +144,17 @@ async fn reconnect(first: bool, here: &Here) -> Done {
         match login::prove(&place, token).await {
             Ok(live) => {
                 let said = vec![(reconnected(&place), false)];
-                return finish(place, live, said, first, here).await;
+                let from = here.address_from.clone();
+                return finish(place, from, live, said, first, here).await;
             }
             Err(Refusal::Token {
                 status: 401,
                 message,
                 ..
-            }) => refused = Some((token, message)),
+            }) => refused = Some((&token.value, message)),
+            Err(Refusal::Unreachable(message)) => {
+                return here.failed(&place.api_url, message).await;
+            }
             Err(refusal) => return (LinkOutcome::Failed(refusal.message().to_owned()), None),
         }
     }
@@ -170,7 +193,7 @@ async fn reconnect(first: bool, here: &Here) -> Done {
             }
             (
                 Connection {
-                    api_url: Sourced::new(here.place.api_url.clone(), Source::Default),
+                    api_url: Sourced::new(here.place.api_url.clone(), here.address_from.clone()),
                     token: None,
                     user_id: Sourced::new(here.place.user_id.clone(), Source::Default),
                 },
@@ -184,13 +207,18 @@ async fn reconnect(first: bool, here: &Here) -> Done {
                 Some((_, message)) => format!("{message} Then {used} failed: {}", problem.message),
                 None => problem.message,
             };
-            (LinkOutcome::Failed(text), None)
+            if problem.backend == Backend::Fine {
+                (LinkOutcome::Failed(text), None)
+            } else {
+                here.failed(&connection.api_url.value, text).await
+            }
         }
         Ok(mut live) => {
             let place = Place {
                 api_url: connection.api_url.value,
                 user_id: connection.user_id.value,
             };
+            let from = connection.api_url.source;
             let mut said = vec![(reconnected(&place), false)];
             if refused.is_some() {
                 let text = format!("The session's token was refused, so {used} was used.");
@@ -198,7 +226,7 @@ async fn reconnect(first: bool, here: &Here) -> Done {
             }
             // A sign-in's own note says what it did: part of the answer.
             said.extend(live.warnings.drain(..).map(|warning| (warning, true)));
-            finish(place, live, said, first, here).await
+            finish(place, from, live, said, first, here).await
         }
     }
 }
@@ -245,7 +273,8 @@ async fn switch(user_id: String, here: &Here) -> Done {
                 ),
                 false,
             )];
-            finish(place, live, said, false, here).await
+            let from = here.address_from.clone();
+            finish(place, from, live, said, false, here).await
         }
     }
 }
@@ -253,7 +282,14 @@ async fn switch(user_id: String, here: &Here) -> Done {
 /// A proven connection as the model takes it. For the session's first, the
 /// thread the launch asked for is read too; one that cannot be read is said,
 /// and a new thread is open instead.
-async fn finish(place: Place, live: Live, mut said: Vec<Said>, first: bool, here: &Here) -> Done {
+async fn finish(
+    place: Place,
+    address_from: Source,
+    live: Live,
+    mut said: Vec<Said>,
+    first: bool,
+    here: &Here,
+) -> Done {
     let opened = if first {
         match open_target(&live.client, &here.args).await {
             Ok(opened) => opened,
@@ -278,6 +314,10 @@ async fn finish(place: Place, live: Live, mut said: Vec<Said>, first: bool, here
         latency_ms,
         warnings,
         backend_version,
+        origin: Origin {
+            address: address_from,
+            token: Some(token.source.clone()),
+        },
         opened,
     };
     let linked = Linked {

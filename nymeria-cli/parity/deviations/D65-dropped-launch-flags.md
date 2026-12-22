@@ -2,7 +2,7 @@
 
 - **Area:** Launch
 - **Status:** implemented
-- **State:** Built and tested in milestone 1 (`nym-cli` `args.rs`). Tests: `args.rs` (`unknown_values_and_dropped_flags_are_errors`, `continue_and_resume_exclude_each_other`, `a_thread_or_a_message_given_with_a_subcommand_is_an_error_not_dropped`, `a_format_without_a_message_is_refused`).
+- **State:** Built and tested in milestone 1 (`nym-cli` `args.rs`). Tests: `args.rs` (`unknown_values_and_dropped_flags_are_errors`, `continue_and_resume_exclude_each_other`, `a_thread_or_a_message_given_with_a_subcommand_is_an_error_not_dropped`, `a_format_without_a_message_or_an_export_is_refused`).
 
 ## Python client
 
@@ -12,8 +12,8 @@
 ## Rust client
 
 - `nym` is an API client only (D19), so the transport flags do not exist and are usage errors that say so. `--keep-db-backend`, `--renderer` and `--rich-scroll-region` are dropped (PLAN 4.14) and refused as unknown.
-- A thread is named with `-r`/`--resume` or `-c`/`--continue`, never positionally. `list` is a subcommand. `--format` is accepted only with `-m`.
-- Contradicting flags are usage errors, exit 2: `-c` with `-r`, and `-c`, `-r` or `-m` with `list`, each naming both flags; a `--format` value the one-shot does not write (`md`, `jsonl`) is refused as an invalid value.
+- A thread is named with `-r`/`--resume` or `-c`/`--continue`, never positionally. `list` is a subcommand. `--format` is accepted only with `-m` or `--export` (D194).
+- Contradicting flags are usage errors, exit 2: `-c` with `-r`, and `-c`, `-r` or `-m` with `list`, each naming both flags; a `--format` value the mode does not write (`md` and `jsonl` with `-m`, `plain` with `--export`) is refused as an invalid value.
 
 ## Why
 

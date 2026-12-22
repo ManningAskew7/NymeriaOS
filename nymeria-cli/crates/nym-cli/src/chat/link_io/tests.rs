@@ -42,12 +42,19 @@ fn here(scratch: &Scratch, url: &str, token: Option<&str>) -> Here {
     Here {
         cli_config: Some(scratch.config()),
         local: None,
+        nearby: Nearby::default(),
         args: Args::try_parse_from(["nym"]).expect("no arguments"),
         place: Place {
             api_url: url.to_owned(),
             user_id: "default".to_owned(),
         },
-        token: token.map(|token| Secret::new(token.to_owned())),
+        address_from: Source::Saved,
+        token: token.map(|token| {
+            Sourced::new(
+                Secret::new(token.to_owned()),
+                Source::Env("NYMERIA_API_KEY"),
+            )
+        }),
     }
 }
 
@@ -92,7 +99,7 @@ async fn a_proven_login_is_saved_owner_only_and_used() {
         (format!("Connected to {url} as default."), false)
     );
     let (_, token) = done.1.as_ref().expect("the connection to use");
-    assert_eq!(token.expose(), TOKEN);
+    assert_eq!(token.value.expose(), TOKEN);
     let saved = CliConfig::load(&scratch.config());
     assert_eq!(
         saved.active().map(|profile| profile.api_key.as_str()),
@@ -154,7 +161,7 @@ async fn on_this_machine_the_saved_token_is_tried_and_a_refusal_asks_for_one() {
     save(&scratch, "http://elsewhere.example", "nym_saved");
     let done = run(login_to(&url, None), here(&scratch, &url, None)).await;
     assert_eq!(
-        done.1.as_ref().map(|(_, token)| token.expose()),
+        done.1.as_ref().map(|(_, token)| token.value.expose()),
         Some("nym_saved")
     );
     // Saved and refused: why, and the token step.
@@ -256,7 +263,7 @@ async fn a_login_that_cannot_be_saved_issues_no_token() {
             "{said:?}"
         );
         assert_eq!(
-            done.1.as_ref().map(|(_, token)| token.expose()),
+            done.1.as_ref().map(|(_, token)| token.value.expose()),
             Some(TOKEN)
         );
     }
@@ -304,7 +311,7 @@ async fn a_token_issued_for_a_login_whose_save_fails_is_revoked() {
         "the issued token is not left live"
     );
     assert_eq!(
-        done.1.as_ref().map(|(_, token)| token.expose()),
+        done.1.as_ref().map(|(_, token)| token.value.expose()),
         Some(TOKEN),
         "the typed token lasts for the session"
     );
@@ -383,7 +390,7 @@ async fn reconnect_proves_the_sessions_own_token_before_any_saved_login() {
     );
     assert_eq!(linked(&done).place.api_url, url);
     assert_eq!(
-        done.1.as_ref().map(|(_, token)| token.expose()),
+        done.1.as_ref().map(|(_, token)| token.value.expose()),
         Some(TOKEN),
         "the same token, kept for the session"
     );
@@ -434,7 +441,7 @@ async fn reconnect_with_its_own_token_refused_uses_the_saved_login_and_says_so()
         ]
     );
     assert_eq!(
-        done.1.as_ref().map(|(_, token)| token.expose()),
+        done.1.as_ref().map(|(_, token)| token.value.expose()),
         Some("nym_saved")
     );
     let shown: Vec<_> = backend
@@ -590,4 +597,153 @@ fn logout_says_what_it_removed_and_refuses_a_file_it_cannot_read() {
         "not json"
     );
     assert!(logout(None).unwrap().contains("no saved login here"));
+}
+
+// ----- where a connection came from, and a backend elsewhere (CN19, CN20) -----
+
+/// A backend that answers at another address on this machine.
+fn elsewhere() -> MockBackend {
+    let backend = MockBackend::start();
+    backend.respond("GET", "/health", Reply::json(200, HEALTH));
+    backend
+}
+
+/// `here` with `known` as the address the environment names and as the
+/// saved login's: where a backend is looked for, once.
+fn here_knowing(scratch: &Scratch, known: &str, url: &str, token: Option<&str>) -> Here {
+    save(scratch, known, "nym_for_the_other_backend");
+    let mut settings = crate::config::Ambient::default();
+    // Port 1: the conventional one may be a backend of this machine's own.
+    for (name, value) in [("NYM_NEARBY_PORT", "1"), ("NYMERIA_API_URL", known)] {
+        settings.env.insert(name.to_owned(), value.to_owned());
+    }
+    Here {
+        nearby: Nearby::from_settings(
+            &settings,
+            &crate::config::EnvFiles::default(),
+            Some(scratch.config()),
+        ),
+        ..here(scratch, url, token)
+    }
+}
+
+fn failure(done: &Done) -> &str {
+    match &done.0 {
+        LinkOutcome::Failed(reason) => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// What the look asked: one health read, with no token and no user.
+fn assert_only_a_bare_health_read(backend: &MockBackend) {
+    let requests = backend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].path, "/health");
+    assert_eq!(requests[0].header("authorization"), None);
+    assert_eq!(requests[0].header("x-nymeria-act-as"), None);
+}
+
+#[tokio::test]
+async fn a_login_that_reaches_nobody_names_a_backend_that_answers_elsewhere_here() {
+    let other = elsewhere();
+    let scratch = Scratch::new("nearby-login");
+    let dead = "http://127.0.0.1:1";
+    let here = here_knowing(&scratch, &other.base_url(), dead, None);
+    let done = run(login_to(dead, Some(TOKEN)), here).await;
+    let said = failure(&done);
+    assert!(
+        said.starts_with("Cannot reach http://127.0.0.1:1: "),
+        "{said}"
+    );
+    let hint = format!(" {}", nearby::hint(&other.base_url()));
+    assert!(said.ends_with(&hint), "{said}");
+    assert_only_a_bare_health_read(&other);
+}
+
+#[tokio::test]
+async fn a_reconnect_that_reaches_nobody_names_one_too_and_never_the_sessions_own() {
+    let other = elsewhere();
+    let scratch = Scratch::new("nearby-reconnect");
+    let dead = "http://127.0.0.1:1";
+    // The session's own token, at an address that has gone.
+    let here = here_knowing(&scratch, &other.base_url(), dead, Some(TOKEN));
+    let done = run(Link::Reconnect { first: false }, here).await;
+    assert!(failure(&done).ends_with(&nearby::hint(&other.base_url())));
+    assert_only_a_bare_health_read(&other);
+
+    // None of its own, and the saved login's address has gone.
+    let other = elsewhere();
+    let here = here_knowing(&scratch, &other.base_url(), dead, None);
+    save(&scratch, dead, "nym_saved");
+    let done = run(Link::Reconnect { first: false }, here).await;
+    assert!(failure(&done).ends_with(&nearby::hint(&other.base_url())));
+    assert_only_a_bare_health_read(&other);
+
+    // A login elsewhere failed while the session is on `other`: it is where
+    // the user came from, so it is no hint.
+    let other = elsewhere();
+    let here = here_knowing(&scratch, &other.base_url(), &other.base_url(), Some(TOKEN));
+    let done = run(login_to(dead, Some("nym_typed")), here).await;
+    let said = failure(&done);
+    assert!(!said.contains("A backend answers at"), "{said}");
+    assert!(other.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_refused_token_is_no_reason_to_look_elsewhere() {
+    let other = elsewhere();
+    let backend = backend();
+    backend.respond("GET", "/me", Reply::json(401, r#"{"detail": "bad token"}"#));
+    let scratch = Scratch::new("nearby-refused");
+    let here = here_knowing(&scratch, &other.base_url(), &backend.base_url(), None);
+    let done = run(login_to(&backend.base_url(), Some(TOKEN)), here).await;
+    let said = failure(&done);
+    assert!(
+        said.contains("bad token") && !said.contains("answers at"),
+        "{said}"
+    );
+    // The saved login's, at `/reconnect`.
+    let here = here_knowing(&scratch, &other.base_url(), &backend.base_url(), None);
+    save(&scratch, &backend.base_url(), "nym_revoked");
+    let done = run(Link::Reconnect { first: false }, here).await;
+    let said = failure(&done);
+    assert!(
+        said.contains("bad token") && !said.contains("answers at"),
+        "{said}"
+    );
+    assert!(other.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_connection_says_where_its_address_and_token_came_from() {
+    let backend = backend();
+    let url = backend.base_url();
+    let scratch = Scratch::new("origin");
+    let origin = |done: &Done| {
+        let from = &linked(done).connected.origin;
+        let token = from.token.as_ref().expect("a token");
+        (from.address.to_string(), token.to_string())
+    };
+    let said = |address: &str, token: &str| (address.to_owned(), token.to_owned());
+    // Typed: both from `/login`.
+    let done = run(login_to(&url, Some(TOKEN)), here(&scratch, &url, None)).await;
+    assert_eq!(origin(&done), said("/login", "/login"));
+    // The saved token, tried at the address typed.
+    let done = run(login_to(&url, None), here(&scratch, &url, None)).await;
+    assert_eq!(origin(&done), said("/login", "the saved login"));
+    // The session's own again, whatever it was.
+    let mut session = here(&scratch, &url, Some(TOKEN));
+    session.address_from = Source::Flag("--api-url");
+    let done = run(Link::Reconnect { first: false }, session).await;
+    let own = said("--api-url", "NYMERIA_API_KEY from the environment");
+    assert_eq!(origin(&done), own);
+    // Acting as another user changes neither.
+    let mut session = here(&scratch, &url, Some(TOKEN));
+    session.address_from = Source::Flag("--api-url");
+    let user_id = "robin".to_owned();
+    let done = run(Link::Switch { user_id }, session).await;
+    assert_eq!(origin(&done), own);
+    // No token of its own: the saved login, whole.
+    let done = run(Link::Reconnect { first: false }, here(&scratch, &url, None)).await;
+    assert_eq!(origin(&done), said("the saved login", "the saved login"));
 }

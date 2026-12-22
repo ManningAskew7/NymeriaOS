@@ -11,7 +11,7 @@
 use nym_core::text::sanitize;
 use nym_protocol::{Client, ClientConfig, Error, Health, Identity, VersionWarning};
 
-use crate::config::{CliConfig, Connection, Profile, Source, save_active_profile};
+use crate::config::{CliConfig, Connection, Profile, Source, Sourced, save_active_profile};
 use crate::local_signin::{LocalSignIn, SignIn};
 use crate::login::Secret;
 
@@ -20,8 +20,8 @@ use crate::login::Secret;
 pub struct Live {
     pub client: Client,
     /// The token the client carries, for a later `/account switch` or token
-    /// exchange. Never shown: its `Debug` is hidden.
-    pub token: Secret,
+    /// exchange, and where it came from. Never shown: its `Debug` is hidden.
+    pub token: Sourced<Secret>,
     pub identity: Identity,
     /// Things to tell the user once (an old backend, for one).
     pub warnings: Vec<String>,
@@ -38,6 +38,37 @@ pub struct Problem {
     /// One sentence for the user, already cleaned.
     pub message: String,
     pub kind: ProblemKind,
+    pub backend: Backend,
+}
+
+/// What the backend's address did, for the bar and for whether a backend at
+/// another address is worth a look (`nearby.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// Not the trouble: it was not asked, or its health check passed.
+    Fine,
+    /// Nothing answered.
+    Silent,
+    /// It answered, and the answer was a failure.
+    Failing,
+}
+
+impl Backend {
+    /// What a request that failed says about the address.
+    pub const fn after(error: &Error) -> Self {
+        match error {
+            Error::Rejected(_) | Error::Protocol(_) => Self::Failing,
+            Error::TimedOut { answer_began, .. } | Error::Transport { answer_began, .. } => {
+                if *answer_began {
+                    Self::Failing
+                } else {
+                    Self::Silent
+                }
+            }
+            Error::Invalid(_) => Self::Fine,
+            Error::Unreachable(_) | Error::Tls(_) => Self::Silent,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,13 +101,7 @@ pub async fn connect(
     let local = local
         .filter(|local| client.is_local() && CliConfig::load(&local.cli_config).local_auto_login);
     if configured.is_none() && local.is_none() {
-        return Err(Problem {
-            message: format!(
-                "Not signed in to {} (from {}). {SIGN_IN_ADVICE}",
-                url.value, url.source
-            ),
-            kind: ProblemKind::Stuck,
-        });
+        return Err(not_signed_in(connection));
     }
 
     let asked = std::time::Instant::now();
@@ -108,14 +133,14 @@ pub async fn connect(
             } else {
                 fatal_if(explicit)
             },
+            backend: Backend::Failing,
         });
     }
     let backend_version = health.version.clone().unwrap_or_default();
     let mut warnings = version_warnings(&health);
 
-    let mut token = configured.map(str::to_owned).unwrap_or_default();
-    let client = match (configured, local) {
-        (Some(_), _) => client,
+    let (client, mut token) = match (&connection.token, local) {
+        (Some(token), _) => (client, token.clone()),
         (None, Some(local)) => {
             if let Some(live) = saved_meanwhile(
                 connection,
@@ -129,11 +154,13 @@ pub async fn connect(
             {
                 return Ok(live);
             }
-            token = sign_in(connection, local, false, &mut warnings).await?;
-            client_for(connection, Some(&token))?
+            let issued = sign_in(connection, local, false, &mut warnings).await?;
+            (
+                client_for(connection, Some(&issued))?,
+                Sourced::new(issued, Source::Install),
+            )
         }
-        // Ruled out above.
-        (None, None) => client,
+        (None, None) => return Err(not_signed_in(connection)),
     };
     let (client, identity) = match client.me().await {
         Ok(identity) => (client, identity),
@@ -141,7 +168,7 @@ pub async fn connect(
             // A saved login for this machine that its backend no longer
             // knows (the install was set up again): sign in afresh, once.
             let Some(local) = local.filter(|_| saved_login_refused(connection, &error)) else {
-                return Err(rejected_problem(connection, &error));
+                return Err(rejected_problem(connection, &token.source, &error));
             };
             if let Some(live) = saved_meanwhile(
                 connection,
@@ -155,17 +182,18 @@ pub async fn connect(
             {
                 return Ok(live);
             }
-            token = sign_in(connection, local, true, &mut warnings).await?;
-            let client = client_for(connection, Some(&token))?;
+            let issued = sign_in(connection, local, true, &mut warnings).await?;
+            let client = client_for(connection, Some(&issued))?;
+            token = Sourced::new(issued, Source::Install);
             match client.me().await {
                 Ok(identity) => (client, identity),
-                Err(error) => return Err(rejected_problem(connection, &error)),
+                Err(error) => return Err(rejected_problem(connection, &token.source, &error)),
             }
         }
     };
     Ok(Live {
         client,
-        token: Secret::new(token),
+        token: Sourced::new(Secret::new(token.value), token.source),
         identity,
         warnings,
         latency_ms,
@@ -211,7 +239,7 @@ async fn saved_meanwhile(
     let identity = client.me().await.ok()?;
     Some(Live {
         client,
-        token: Secret::new(saved.api_key.clone()),
+        token: Sourced::new(Secret::new(saved.api_key.clone()), Source::Saved),
         identity,
         warnings: warnings.to_vec(),
         latency_ms,
@@ -219,8 +247,26 @@ async fn saved_meanwhile(
     })
 }
 
-const SIGN_IN_ADVICE: &str =
-    "Pass --api-key, set NYMERIA_CLI_API_KEY, or sign in once with the Python client.";
+const SIGN_IN_ADVICE: &str = "Run /login in nym, pass --api-key, or set NYMERIA_CLI_API_KEY.";
+
+/// No token, and no way for this machine to get one.
+fn not_signed_in(connection: &Connection) -> Problem {
+    let url = &connection.api_url;
+    Problem {
+        message: format!(
+            "Not signed in to {} (from {}). {SIGN_IN_ADVICE}",
+            url.value, url.source
+        ),
+        kind: ProblemKind::Stuck,
+        backend: Backend::Fine,
+    }
+}
+
+/// The user this connection acts as, when it is not the token's own.
+fn acting_as(connection: &Connection) -> Option<&str> {
+    let user = &connection.user_id;
+    (user.source != Source::Default && user.value != "default").then_some(user.value.as_str())
+}
 
 fn client_for(connection: &Connection, token: Option<&str>) -> Result<Client, Problem> {
     let url = &connection.api_url;
@@ -228,17 +274,14 @@ fn client_for(connection: &Connection, token: Option<&str>) -> Result<Client, Pr
     config.token = token.map(str::to_owned);
     // The server takes the user from the token; acting as someone else is
     // an admin feature and only asked for when the user named one.
-    if !matches!(connection.user_id.source, Source::Default)
-        && connection.user_id.value != "default"
-    {
-        config.act_as = Some(connection.user_id.value.clone());
-    }
+    config.act_as = acting_as(connection).map(str::to_owned);
     Client::new(config).map_err(|error| Problem {
         message: format!(
             "Cannot use the backend address from {}: {error}",
             url.source
         ),
         kind: fatal_if(connection.explicit()),
+        backend: Backend::Fine,
     })
 }
 
@@ -271,7 +314,8 @@ async fn sign_in(
                 note.push_str("The saved token was refused, so this install issued a new one. ");
             }
             note.push_str(&format!(
-                "Signed in to the local backend at {} with a token from this install.",
+                "Signed in to the local backend at {} with a token from this install. Not the \
+                 one you meant? /login connects to a different backend.",
                 url.value
             ));
             let saved = save_active_profile(
@@ -300,10 +344,12 @@ async fn sign_in(
             } else {
                 ProblemKind::Retry
             },
+            backend: Backend::Silent,
         }),
         SignIn::Cannot(reason) => Err(Problem {
             message: format!("Not signed in to {}: {reason}. {SIGN_IN_ADVICE}", url.value),
             kind: ProblemKind::Stuck,
+            backend: Backend::Fine,
         }),
     }
 }
@@ -340,31 +386,50 @@ fn unreachable_problem(connection: &Connection, error: &Error) -> Problem {
     Problem {
         message: format!("Cannot reach {} (from {}): {error}", url.value, url.source),
         kind,
+        backend: Backend::after(error),
     }
 }
 
-/// The identity call failed: usually the token was refused.
-fn rejected_problem(connection: &Connection, error: &Error) -> Problem {
+/// The identity call failed: usually the token was refused. `token`: where
+/// the one presented came from.
+fn rejected_problem(connection: &Connection, token: &Source, error: &Error) -> Problem {
     let url = &connection.api_url;
-    let token_source = connection
-        .token
-        .as_ref()
-        .map_or(Source::Default, |token| token.source.clone());
     let Error::Rejected(rejection) = error else {
         return unreachable_problem(connection, error);
     };
-    if !rejection.is_auth() {
+    if rejection.status != 401 {
         let explicit = connection.explicit();
+        // The backend answers this 403 to one thing only (`triggers/api.py`
+        // `resolve_authenticated_user`): a valid token that is not an
+        // admin's, acting as somebody else. Another token for the same
+        // account would be refused the same.
+        let message = match acting_as(connection) {
+            Some(user) if rejection.status == 403 => format!(
+                "{} does not let this token act as {}: {rejection}. Acting as somebody else takes \
+                 an admin's token. To use this token's own account, pass --user-id default, or run \
+                 /login --user-id default in nym.",
+                url.value,
+                sanitize(user)
+            ),
+            _ => format!("{} refused the sign-in check: {rejection}", url.value),
+        };
         return Problem {
-            message: format!("{} refused the sign-in check: {rejection}", url.value),
+            message,
             kind: if !explicit && passing(rejection.status) {
                 ProblemKind::Retry
             } else {
                 fatal_if(explicit)
             },
+            // A server error is the backend failing; any other refusal is
+            // its answer to this sign-in.
+            backend: if passing(rejection.status) {
+                Backend::Failing
+            } else {
+                Backend::Fine
+            },
         };
     }
-    let (advice, kind) = match &token_source {
+    let (advice, kind) = match token {
         Source::Flag(_) => ("Check the --api-key value.".to_owned(), ProblemKind::Fatal),
         Source::Env(var) => (
             format!("{var} is set in the environment; unset it or replace it."),
@@ -377,17 +442,18 @@ fn rejected_problem(connection: &Connection, error: &Error) -> Problem {
             ),
             ProblemKind::Fatal,
         ),
-        Source::Saved | Source::Default => (
-            "Sign in again with the Python client, or pass --api-key.".to_owned(),
+        _ => (
+            "Run /login in nym with a new token, or pass --api-key.".to_owned(),
             ProblemKind::Stuck,
         ),
     };
     Problem {
         message: format!(
-            "{} refused the token from {token_source}: {rejection}. {advice}",
+            "{} refused the token from {token}: {rejection}. {advice}",
             url.value
         ),
         kind,
+        backend: Backend::Fine,
     }
 }
 
@@ -419,7 +485,6 @@ mod tests {
         }
     }
 
-    /// An address nothing listens on.
     /// An address nothing listens on. Port 1 is never handed out to a test
     /// that binds port 0, and binding it needs privileges, so no mock
     /// backend started by a parallel test can take it.
@@ -474,10 +539,14 @@ mod tests {
         let backend = backend();
         let problem = problem(&connection(&backend.base_url(), Source::Default, None)).await;
         assert_eq!(problem.kind, ProblemKind::Stuck);
-        assert!(
-            problem.message.starts_with("Not signed in to "),
-            "{}",
-            problem.message
+        // CN09: the way to sign in is this client's own.
+        let url = backend.base_url();
+        assert_eq!(
+            problem.message,
+            format!(
+                "Not signed in to {url} (from the default). Run /login in nym, pass --api-key, or \
+                 set NYMERIA_CLI_API_KEY."
+            )
         );
         assert!(backend.requests().is_empty());
     }
@@ -605,7 +674,11 @@ mod tests {
                 ProblemKind::Fatal,
                 "NYMERIA_SERVICE_TOKEN is set in /srv/nymeria/.env",
             ),
-            (Source::Saved, ProblemKind::Stuck, "Sign in again"),
+            (
+                Source::Saved,
+                ProblemKind::Stuck,
+                "Run /login in nym with a new token",
+            ),
         ] {
             let problem = problem(&connection(
                 &backend.base_url(),
@@ -626,6 +699,95 @@ mod tests {
                 problem.message
             );
         }
+    }
+
+    /// CN17: the backend's only 403 at `/me` is a valid token that is not an
+    /// admin's acting as somebody else, so no other token is asked for.
+    #[tokio::test]
+    async fn a_403_is_about_who_the_token_may_act_as_and_never_asks_for_another_token() {
+        let backend = backend();
+        backend.respond(
+            "GET",
+            "/me",
+            Reply::json(403, r#"{"detail": "Act-As requires admin"}"#),
+        );
+        let url = backend.base_url();
+        let user = |source| Sourced::new("kim".to_owned(), source);
+        for (token, user, kind) in [
+            (
+                Source::Saved,
+                user(Source::Flag("--user-id")),
+                ProblemKind::Stuck,
+            ),
+            (Source::Saved, user(Source::Saved), ProblemKind::Stuck),
+            (
+                Source::Flag("--api-key"),
+                user(Source::Saved),
+                ProblemKind::Fatal,
+            ),
+            (
+                Source::Env("NYMERIA_CLI_API_KEY"),
+                user(Source::Flag("--user-id")),
+                ProblemKind::Fatal,
+            ),
+        ] {
+            let mut acting = connection(&url, Source::Saved, Some(token));
+            acting.user_id = user;
+            let problem = problem(&acting).await;
+            assert_eq!(problem.kind, kind, "{}", problem.message);
+            assert_eq!(
+                problem.message,
+                format!(
+                    "{url} does not let this token act as kim: HTTP 403: Act-As requires admin. \
+                     Acting as somebody else takes an admin's token. To use this token's own \
+                     account, pass --user-id default, or run /login --user-id default in nym."
+                )
+            );
+        }
+        // Acting as nobody else, a 403 is not the backend's own: it is said
+        // as it came, and the token is not blamed.
+        let problem = problem(&connection(&url, Source::Saved, Some(Source::Saved))).await;
+        assert_eq!(
+            problem.message,
+            format!("{url} refused the sign-in check: HTTP 403: Act-As requires admin")
+        );
+        assert_eq!(problem.kind, ProblemKind::Stuck);
+    }
+
+    /// SB23, CN20: whether the address answered decides what the bar says
+    /// and whether another address is worth a look.
+    #[tokio::test]
+    async fn a_problem_says_whether_the_backend_answered() {
+        let backend = MockBackend::start();
+        let url = backend.base_url();
+        let at = |url: &str| connection(url, Source::Saved, Some(Source::Saved));
+        assert_eq!(problem(&at(&dead_url())).await.backend, Backend::Silent);
+        backend.respond("GET", "/health", Reply::hang_up());
+        assert_eq!(problem(&at(&url)).await.backend, Backend::Silent);
+        for reply in [
+            Reply::raw(502, "text/html", "<html>Bad Gateway</html>"),
+            Reply::json(404, r#"{"detail": "Not Found"}"#),
+            Reply::json(200, r#"{"status": "starting"}"#),
+            Reply::json(200, r#"{"hello": "world"}"#),
+            Reply::raw(200, "text/html", "<html>a web server</html>"),
+        ] {
+            backend.respond("GET", "/health", reply);
+            let problem = problem(&at(&url)).await;
+            assert_eq!(problem.backend, Backend::Failing, "{}", problem.message);
+        }
+        // Healthy: a refused sign-in is not the backend failing, a server
+        // error at the sign-in is.
+        backend.respond("GET", "/health", Reply::json(200, HEALTH));
+        for (status, answered) in [
+            (401, Backend::Fine),
+            (403, Backend::Fine),
+            (500, Backend::Failing),
+        ] {
+            backend.respond("GET", "/me", Reply::json(status, r#"{"detail": "no"}"#));
+            assert_eq!(problem(&at(&url)).await.backend, answered, "{status}");
+        }
+        let unsigned = connection(&url, Source::Saved, None);
+        assert_eq!(problem(&unsigned).await.backend, Backend::Fine);
     }
 
     #[tokio::test]
@@ -801,12 +963,16 @@ mod tests {
         assert_eq!(profile["api_key"], LOCAL_TOKEN);
         assert_eq!(profile["api_url"], url.as_str());
         assert_eq!(live.warnings.len(), 1, "{:?}", live.warnings);
-        assert!(
-            live.warnings[0].starts_with(&format!("Signed in to the local backend at {url}")),
-            "{:?}",
-            live.warnings
+        // CN26: which backend, and what to do when it is the wrong one.
+        assert_eq!(
+            live.warnings[0],
+            format!(
+                "Signed in to the local backend at {url} with a token from this install. Not the \
+                 one you meant? /login connects to a different backend."
+            )
         );
-        assert!(!live.warnings[0].contains(LOCAL_TOKEN));
+        // CN19: `/doctor api` names it so.
+        assert_eq!(live.token.source, Source::Install);
     }
 
     #[tokio::test]
@@ -892,7 +1058,7 @@ mod tests {
                 "cannot",
                 "echo 'nymeria cli-token: it is probably a different install' >&2; exit 4",
                 ProblemKind::Stuck,
-                "it is probably a different install. Pass --api-key",
+                "it is probably a different install. Run /login in nym, pass --api-key",
             ),
             (
                 "went-down",
@@ -1039,6 +1205,7 @@ mod tests {
             "{:?}",
             live.warnings
         );
+        assert_eq!(live.token.source, Source::Install);
         let saved = helper.saved().expect("the new login was saved");
         assert_eq!(saved["profiles"]["default"]["api_key"], LOCAL_TOKEN);
     }
@@ -1057,7 +1224,8 @@ mod tests {
         .await
         .expect("connected");
         assert!(
-            live.warnings[0].contains("could not be saved")
+            live.warnings[0]
+                .contains("/login connects to a different backend. It could not be saved")
                 && live.warnings[0].contains("the next launch signs in again"),
             "{:?}",
             live.warnings
@@ -1168,6 +1336,7 @@ mod tests {
         .expect("connected");
 
         assert_eq!(live.identity.id, "sam");
+        assert_eq!(live.token.source, Source::Saved);
         assert_eq!(helper.arguments(), None, "the command never ran");
         let bearers: Vec<Option<String>> = backend
             .requests()

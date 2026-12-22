@@ -73,7 +73,7 @@ pub async fn run(settings: &Settings, args: &Args, message: &str) -> u8 {
         Ok(Ok(ready)) => ready,
     };
 
-    let mut output = Output::new(args.format);
+    let mut output = Output::new(args.format == Some(Format::Json));
     let status = match turn(&client, &thread_id, message, &mut signals, &mut output).await {
         Ok(status) => status,
         Err(error) => return closed(&error),
@@ -451,10 +451,11 @@ enum Output {
 }
 
 impl Output {
-    fn new(format: Format) -> Self {
-        match format {
-            Format::Plain => Self::Plain(OneShotPlain::new()),
-            Format::Json => Self::Json(OneShotJson::new()),
+    fn new(json: bool) -> Self {
+        if json {
+            Self::Json(OneShotJson::new())
+        } else {
+            Self::Plain(OneShotPlain::new())
         }
     }
 

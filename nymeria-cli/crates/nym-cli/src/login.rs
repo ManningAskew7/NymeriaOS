@@ -9,6 +9,7 @@ use nym_core::text::sanitize;
 use nym_protocol::{Client, ClientConfig, Error, IssuedToken, TokenInfo};
 use sha2::{Digest, Sha256};
 
+use crate::config::Sourced;
 use crate::connect::{Live, version_warnings};
 use crate::utc::{self, Civil};
 
@@ -80,10 +81,10 @@ pub type Said = (String, bool);
 /// Proves `token` at `place`: the backend answers `GET /health` as a ready
 /// Nymeria backend, then `GET /me` accepts the token (acting as the place's
 /// user unless that is `default`). Nothing else is sent.
-pub async fn prove(place: &Place, token: &Secret) -> Result<Live, Refusal> {
+pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refusal> {
     let url = sanitize(&place.api_url).into_owned();
     let mut config = ClientConfig::new(place.api_url.clone());
-    config.token = Some(token.expose().to_owned());
+    config.token = Some(token.value.expose().to_owned());
     if place.user_id != "default" {
         config.act_as = Some(place.user_id.clone());
     }
@@ -181,7 +182,7 @@ pub async fn durable(
     match exchanged {
         Exchanged::Kept(note) => {
             let mut said: Vec<Said> = note.into_iter().collect();
-            if let Err(why) = keep(&live.token) {
+            if let Err(why) = keep(&live.token.value) {
                 said.push((why, true));
             }
             (live, said)
@@ -193,7 +194,7 @@ pub async fn durable(
                 prefix,
                 note,
             } = *issued;
-            match keep(&durable.token) {
+            match keep(&durable.token.value) {
                 Ok(()) => (durable, vec![(note, false)]),
                 Err(why) => {
                     let after = if owner.revoke_token(&prefix).await.is_ok() {
@@ -230,13 +231,13 @@ struct Issued {
 
 async fn exchange(place: &Place, live: &Live, label: &str, now: i64) -> Exchanged {
     let mut config = ClientConfig::new(place.api_url.clone());
-    config.token = Some(live.token.expose().to_owned());
+    config.token = Some(live.token.value.expose().to_owned());
     let owner = match Client::new(config) {
         Ok(owner) => owner,
         Err(error) => return Exchanged::Kept(Some(not_swapped(&describe(&error)))),
     };
     let record = match owner.my_tokens().await {
-        Ok(records) => own_record(&records, live.token.expose()).cloned(),
+        Ok(records) => own_record(&records, live.token.value.expose()).cloned(),
         Err(error) => return Exchanged::Kept(Some(not_swapped(&describe(&error)))),
     };
     let Some(record) = record else {
@@ -253,8 +254,12 @@ async fn exchange(place: &Place, live: &Live, label: &str, now: i64) -> Exchange
         Err(error) => return Exchanged::Kept(Some(not_swapped(&describe(&error)))),
     };
     let prefix = issued_prefix(&issued);
-    let raw = Secret::new(issued.raw_token.trim().to_owned());
-    let failure = if raw.is_empty() {
+    // Issued for the token given, so it is named by where that came from.
+    let raw = Sourced::new(
+        Secret::new(issued.raw_token.trim().to_owned()),
+        live.token.source.clone(),
+    );
+    let failure = if raw.value.is_empty() {
         "the token exchange returned no token".to_owned()
     } else {
         match prove(place, &raw).await {
@@ -339,6 +344,22 @@ fn issued_prefix(issued: &IssuedToken) -> String {
         sha256_hex(issued.raw_token.trim())
     } else {
         prefix.to_owned()
+    }
+}
+
+/// Why a request of a connected session failed. A 401 says that the token
+/// is what the backend did not take, and what to do about it (Python's
+/// `token_rejected_message`); anything else is the error's own words. Never
+/// the token.
+pub fn request_failed(api_url: &str, error: &Error) -> String {
+    match error {
+        Error::Rejected(rejection) if rejection.status == 401 => format!(
+            "{} rejected the token ({rejection}): it has probably expired or been revoked. Run \
+             /login in nym with a new one (mint one with `nymeria users issue-token <user-id>` on \
+             the host).",
+            sanitize(api_url)
+        ),
+        _ => error.to_string(),
     }
 }
 

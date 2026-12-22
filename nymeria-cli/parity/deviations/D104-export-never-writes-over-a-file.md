@@ -11,6 +11,7 @@
 
 ## Rust client
 
+- All of this holds for `nym --export` too (D194).
 - `--force` is added. Without it an existing file, or a link, at the destination is refused before any request: `<path> already exists; add --force to replace it`. The file is written to an owner-only temporary file and put in place in one step (D103's mechanism), so a failure leaves nothing.
 - An `--output` naming a directory, or ending in a separator, takes the default name inside it.
 - The answer gives the absolute path and the size: `Exported <n> messages to <path> (<format>, <bytes> bytes)`.

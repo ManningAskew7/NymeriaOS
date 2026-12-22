@@ -921,7 +921,7 @@ fn first_login(opened: Opened) -> LinkOutcome {
 #[test]
 fn w11_a_first_login_onto_a_thread_mid_turn_sends_what_was_typed_into_it_and_stops_it() {
     let mut chat = chat();
-    chat.waiting("Cannot reach http://backend.test.");
+    chat.waiting("Cannot reach http://backend.test.", false);
     submit(&mut chat, "typed while away", at(1));
     run(&mut chat, "/login http://localhost:8000", at(2));
     let mut opened = opened("A title");

@@ -13,6 +13,7 @@ use super::commands::{
     typed,
 };
 use super::*;
+use crate::connect::Backend;
 use crate::export::Imported;
 use crate::login::{Place, Secret};
 
@@ -406,7 +407,7 @@ fn a_catalog_asked_for_by_the_connection_before_is_dropped_after_a_move() {
 fn a_first_connection_is_the_launchs_and_sends_what_was_typed() {
     // L9.
     let mut chat = chat();
-    chat.waiting("Cannot reach http://backend.test.");
+    chat.waiting("Cannot reach http://backend.test.", false);
     submit(&mut chat, "hello", at(1));
     let effects = run(&mut chat, "/login http://localhost:8000", at(2));
     assert_eq!(
@@ -504,11 +505,11 @@ fn an_account_switch_needs_a_user_and_a_connection() {
         }]
     );
     let mut chat = super::chat();
-    chat.stuck("Not signed in.", at(0));
+    chat.stuck("Not signed in.", false, at(0));
     let effects = run(&mut chat, "/account switch robin", at(1));
     assert!(links(&effects).is_empty());
     assert_eq!(
-        chat.notes().last().map(String::as_str),
+        chat.notes().last().map(Note::text),
         Some("Not connected: /login connects first.")
     );
 }
@@ -742,16 +743,16 @@ fn doctor_api_times_health_and_never_shows_the_token() {
         assert!(shown.contains(row), "{row}: {shown}");
     }
     run(&mut chat, "/doctor api", at(2));
-    chat.health_checked(Err("connection refused".to_owned()));
+    chat.health_checked(Err(("connection refused".to_owned(), Backend::Silent)));
     assert_eq!(last(&chat).level, CommandLevel::Error);
     assert!(last(&chat).output.contains("failed: connection refused"));
     // Not connected: said, nothing asked.
     let mut chat = super::chat();
     chat.api_url = "http://sam:pw@backend.test/x".to_owned();
-    chat.stuck("Not signed in.", at(0));
+    chat.stuck("Not signed in.", false, at(0));
     let effects = run(&mut chat, "/doctor api", at(1));
     assert!(acts(effects).is_empty());
-    let note = chat.notes().last().cloned().unwrap_or_default();
+    let note = chat.notes().last().map(Note::text).unwrap_or_default();
     assert!(
         note.contains("http://backend.test/x") && !note.contains("pw"),
         "{note}"

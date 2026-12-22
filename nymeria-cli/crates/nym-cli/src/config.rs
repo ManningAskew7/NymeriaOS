@@ -29,7 +29,7 @@ pub const TOKEN_VARS: [&str; 3] = [
     "NYMERIA_SERVICE_TOKEN",
     "NYMERIA_API_KEY",
 ];
-const URL_VAR: &str = "NYMERIA_API_URL";
+pub(crate) const URL_VAR: &str = "NYMERIA_API_URL";
 const PORT_VAR: &str = "API_PORT";
 
 /// The only keys read from an install's env files. Nothing else in those
@@ -45,7 +45,10 @@ const CONNECTION_KEYS: [&str; 5] = [
 /// Env files of an install root, in load order: a later file wins.
 pub const ENV_FILENAMES: [&str; 3] = [".env", "config.env", ".env.docker"];
 
-const DEFAULT_PORT: &str = "8000";
+/// The directory in the user's home that holds `cli.json` and, by default,
+/// the install.
+const HOME_DIRECTORY: &str = ".nymeria";
+pub(crate) const DEFAULT_PORT: &str = "8000";
 const CONFIG_VERSION: u64 = 1;
 const DEFAULT_PROFILE: &str = "default";
 const DEFAULT_USER: &str = "default";
@@ -92,12 +95,22 @@ pub struct Flags {
 }
 
 /// Where a resolved value came from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Source {
     Flag(&'static str),
     Env(&'static str),
-    EnvFile { var: &'static str, path: PathBuf },
+    EnvFile {
+        var: &'static str,
+        path: PathBuf,
+    },
     Saved,
+    /// The default address, on the port `API_PORT` gives: where that is set.
+    Port(Box<Source>),
+    /// Given to `/login` in this session.
+    Login,
+    /// Issued to this client by the install on this machine.
+    Install,
+    #[default]
     Default,
 }
 
@@ -116,6 +129,9 @@ impl fmt::Display for Source {
             Self::Env(var) => write!(f, "{var} from the environment"),
             Self::EnvFile { var, path } => write!(f, "{var} in {}", path.display()),
             Self::Saved => f.write_str("the saved login"),
+            Self::Port(set_in) => set_in.fmt(f),
+            Self::Login => f.write_str("/login"),
+            Self::Install => f.write_str("this install's sign-in"),
             Self::Default => f.write_str("the default"),
         }
     }
@@ -132,6 +148,14 @@ impl<T> Sourced<T> {
     pub const fn new(value: T, source: Source) -> Self {
         Self { value, source }
     }
+}
+
+/// Where a session's address and its token came from, for `/doctor api`:
+/// never the token. No token: nothing to sign in with.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Origin {
+    pub address: Source,
+    pub token: Option<Source>,
 }
 
 /// The resolved connection.
@@ -154,6 +178,13 @@ impl Connection {
                 .as_ref()
                 .is_some_and(|token| token.source.is_explicit())
     }
+
+    pub fn origin(&self) -> Origin {
+        Origin {
+            address: self.api_url.source.clone(),
+            token: self.token.as_ref().map(|token| token.source.clone()),
+        }
+    }
 }
 
 /// The install root: `--root`, else `NYMERIA_PROJECT_ROOT`, else
@@ -166,7 +197,7 @@ pub fn install_root(flags: &Flags, ambient: &Ambient) -> Option<PathBuf> {
     if let Some(root) = ambient.var("NYMERIA_PROJECT_ROOT") {
         return Some(expand_tilde(root, ambient));
     }
-    Some(ambient.home.as_ref()?.join(".nymeria"))
+    Some(ambient.home.as_ref()?.join(HOME_DIRECTORY))
 }
 
 /// The path of `cli.json`: `NYMERIA_CLI_CONFIG`, else `~/.nymeria/cli.json`.
@@ -174,7 +205,7 @@ pub fn cli_config_path(ambient: &Ambient) -> Option<PathBuf> {
     if let Some(path) = ambient.var("NYMERIA_CLI_CONFIG") {
         return Some(expand_tilde(path, ambient));
     }
-    Some(ambient.home.as_ref()?.join(".nymeria").join("cli.json"))
+    Some(ambient.home.as_ref()?.join(HOME_DIRECTORY).join("cli.json"))
 }
 
 fn expand_tilde(path: &str, ambient: &Ambient) -> PathBuf {
@@ -582,9 +613,34 @@ pub(crate) fn update<T>(
     let mut text = serde_json::to_string_pretty(&sorted(Value::Object(document)))
         .map_err(|error| SaveError::Io(path.to_path_buf(), io::Error::other(error)))?;
     text.push('\n');
+    #[cfg(unix)]
+    close_home(path);
     write_private(path, text.as_bytes())
         .map_err(|error| SaveError::Io(path.to_path_buf(), error))?;
     Ok(result)
+}
+
+/// Makes the `.nymeria` directory `path` is in its owner's alone (0700), as
+/// the Python client does whenever it writes a login. A `.nymeria` that is
+/// a symbolic link has the directory it names closed; a file that is one
+/// leaves the directory of its target alone. A directory of any other name
+/// is one the user chose (`NYMERIA_CLI_CONFIG`) and keeps its mode (D193).
+/// Failing is no reason not to save: the file itself is always private.
+#[cfg(unix)]
+fn close_home(path: &Path) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(home) = path.parent().filter(|parent| {
+        parent
+            .file_name()
+            .is_some_and(|name| name == HOME_DIRECTORY)
+    }) else {
+        return;
+    };
+    if let Ok(found) = std::fs::metadata(home)
+        && found.permissions().mode() & 0o777 != 0o700
+    {
+        let _ = std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700));
+    }
 }
 
 /// Whether [`update`] would rewrite the file as it is now: an error says
@@ -734,6 +790,25 @@ fn link_target(path: &Path) -> io::Result<PathBuf> {
     Err(io::Error::other("too many levels of symbolic links"))
 }
 
+/// A connection variable: from the shell, else from an install env file.
+pub(crate) fn from_env(
+    ambient: &Ambient,
+    env_files: &EnvFiles,
+    var: &'static str,
+) -> Option<Sourced<String>> {
+    ambient
+        .var(var)
+        .map(|value| Sourced::new(value.to_owned(), Source::Env(var)))
+        .or_else(|| env_files.get(var))
+}
+
+/// The port the install says its backend listens on, when it says one that
+/// is a number.
+pub(crate) fn api_port(ambient: &Ambient, env_files: &EnvFiles) -> Option<Sourced<String>> {
+    from_env(ambient, env_files, PORT_VAR)
+        .filter(|port| port.value.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Resolves the connection. First non-blank wins, per value:
 ///
 /// - URL: `--api-url`, `NYMERIA_API_URL`, the saved login, then
@@ -749,12 +824,7 @@ pub fn resolve(
     env_files: &EnvFiles,
     saved: Option<&Profile>,
 ) -> Connection {
-    let from_env = |var: &'static str| {
-        ambient
-            .var(var)
-            .map(|value| Sourced::new(value.to_owned(), Source::Env(var)))
-            .or_else(|| env_files.get(var))
-    };
+    let from_env = |var: &'static str| from_env(ambient, env_files, var);
     let flag = |value: &Option<String>, name: &'static str| {
         non_blank(value.as_deref()?).map(|value| Sourced::new(value.to_owned(), Source::Flag(name)))
     };
@@ -763,11 +833,11 @@ pub fn resolve(
         .or_else(|| from_env(URL_VAR))
         .or_else(|| saved.map(|profile| Sourced::new(profile.api_url.clone(), Source::Saved)))
         .unwrap_or_else(|| {
-            let port = from_env(PORT_VAR)
-                .map(|port| port.value)
-                .filter(|port| port.bytes().all(|b| b.is_ascii_digit()))
-                .unwrap_or_else(|| DEFAULT_PORT.to_owned());
-            Sourced::new(format!("http://localhost:{port}"), Source::Default)
+            let (port, source) = api_port(ambient, env_files).map_or_else(
+                || (DEFAULT_PORT.to_owned(), Source::Default),
+                |port| (port.value, Source::Port(Box::new(port.source))),
+            );
+            Sourced::new(format!("http://localhost:{port}"), source)
         });
     api_url.value = api_url.value.trim_end_matches('/').to_owned();
 
@@ -849,7 +919,11 @@ mod tests {
         let env_files = files(&dir, "config.env", "API_PORT=8010\n");
         let got = resolve(&Flags::default(), &ambient(&[]), &env_files, None);
         assert_eq!(got.api_url.value, "http://localhost:8010");
-        assert_eq!(got.api_url.source, Source::Default);
+        // Where the port is set, so an error or `/doctor api` names it.
+        assert_eq!(
+            got.api_url.source.to_string(),
+            format!("API_PORT in {}", dir.path().join("config.env").display())
+        );
         assert!(!got.explicit(), "a port is not an explicit URL");
     }
 
@@ -1369,6 +1443,62 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    /// FL10: every write of the file closes the `.nymeria` it is in, as the
+    /// Python client does.
+    #[cfg(unix)]
+    #[test]
+    fn every_write_closes_the_nymeria_directory_and_no_other() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let open = |p: &Path| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let dir = TempDir::new("close-home");
+
+        // A directory another program made open is closed by a login, and
+        // again by a logout and a change of the look.
+        let home = dir.path().join(".nymeria");
+        std::fs::create_dir(&home).unwrap();
+        let path = home.join("cli.json");
+        open(&home);
+        save_active_profile(&path, &new_profile()).unwrap();
+        assert_eq!(mode(&home), 0o700, "after a login");
+        open(&home);
+        save_leave_choice(&path, LeaveChoice::Stop).unwrap();
+        assert_eq!(mode(&home), 0o700, "after another write");
+        open(&home);
+        sign_out(&path).unwrap();
+        assert_eq!(mode(&home), 0o700, "after a logout");
+
+        // A link: the directory it names is closed, and the link stays.
+        let moved = dir.path().join("moved");
+        std::fs::rename(&home, &moved).unwrap();
+        symlink(&moved, &home).unwrap();
+        open(&moved);
+        save_active_profile(&path, &new_profile()).unwrap();
+        assert_eq!(mode(&moved), 0o700, "the linked directory");
+        assert!(std::fs::symlink_metadata(&home).unwrap().is_symlink());
+
+        // A linked file: its own `.nymeria` is closed, not the directory
+        // the file lies in.
+        let dotfiles = dir.path().join("dotfiles");
+        std::fs::create_dir(&dotfiles).unwrap();
+        std::fs::rename(moved.join("cli.json"), dotfiles.join("cli.json")).unwrap();
+        symlink(dotfiles.join("cli.json"), moved.join("cli.json")).unwrap();
+        open(&moved);
+        open(&dotfiles);
+        save_active_profile(&path, &new_profile()).unwrap();
+        assert_eq!((mode(&moved), mode(&dotfiles)), (0o700, 0o755));
+
+        // A directory of the user's choice keeps its mode: closing it is
+        // not this client's to do (`NYMERIA_CLI_CONFIG` may name a file in
+        // the home directory itself).
+        let chosen = dotfiles.join("nymeria.json");
+        save_active_profile(&chosen, &new_profile()).unwrap();
+        assert_eq!(mode(&dotfiles), 0o755);
+        assert_eq!(mode(&chosen), 0o600);
     }
 
     #[test]

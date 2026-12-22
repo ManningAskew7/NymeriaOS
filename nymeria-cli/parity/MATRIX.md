@@ -13,26 +13,26 @@ Shorthand in the evidence column: "differential" is `nym-core/tests/differential
 
 | Section | same | deviation | gap | dropped | Rows |
 | --- | --- | --- | --- | --- | --- |
-| [1. Launch flags and environment variables](#1-launch-flags-and-environment-variables) | 22 | 19 | 2 | 6 | 49 |
+| [1. Launch flags and environment variables](#1-launch-flags-and-environment-variables) | 22 | 21 | 0 | 6 | 49 |
 | [2. Modes](#2-modes) | 16 | 14 | 0 | 1 | 31 |
-| [3. Connection, sign-in and accounts](#3-connection-sign-in-and-accounts) | 15 | 9 | 3 | 0 | 27 |
-| [4. The client's own commands](#4-the-clients-own-commands) | 13 | 31 | 1 | 0 | 45 |
-| [5. Server commands](#5-server-commands) | 10 | 13 | 7 | 1 | 31 |
+| [3. Connection, sign-in and accounts](#3-connection-sign-in-and-accounts) | 16 | 11 | 0 | 0 | 27 |
+| [4. The client's own commands](#4-the-clients-own-commands) | 13 | 32 | 0 | 0 | 45 |
+| [5. Server commands](#5-server-commands) | 11 | 13 | 6 | 1 | 31 |
 | [6. Key bindings](#6-key-bindings) | 20 | 19 | 0 | 0 | 39 |
 | [7. Slash menu and completion](#7-slash-menu-and-completion) | 17 | 14 | 0 | 0 | 31 |
 | [8. Forms](#8-forms) | 32 | 15 | 0 | 0 | 47 |
 | [9. Chat stream event types](#9-chat-stream-event-types) | 44 | 14 | 0 | 0 | 58 |
 | [10. Account feed event types](#10-account-feed-event-types) | 10 | 13 | 0 | 0 | 23 |
 | [11. Rendering](#11-rendering) | 43 | 29 | 0 | 2 | 74 |
-| [12. The status bar](#12-the-status-bar) | 28 | 7 | 1 | 2 | 38 |
+| [12. The status bar](#12-the-status-bar) | 28 | 8 | 0 | 2 | 38 |
 | [13. Messages during a turn](#13-messages-during-a-turn) | 17 | 10 | 0 | 0 | 27 |
 | [14. Attachments](#14-attachments) | 11 | 11 | 0 | 0 | 22 |
 | [15. Background turns and prompts](#15-background-turns-and-prompts) | 6 | 19 | 0 | 0 | 25 |
-| [16. cli.json and files](#16-clijson-and-files) | 14 | 9 | 1 | 1 | 25 |
+| [16. cli.json and files](#16-clijson-and-files) | 14 | 10 | 0 | 1 | 25 |
 | [17. Lifecycle](#17-lifecycle) | 3 | 16 | 0 | 0 | 19 |
 | [18. Terminal handling](#18-terminal-handling) | 6 | 9 | 0 | 3 | 18 |
 | [19. Platforms](#19-platforms) | 2 | 6 | 3 | 1 | 12 |
-| **Total** | **329** | **277** | **18** | **17** | **641** |
+| **Total** | **331** | **284** | **9** | **17** | **641** |
 
 Closing sections: [Gap index](#gap-index), [Differences with no deviation file](#differences-with-no-deviation-file), [Expected behaviors with no test](#expected-behaviors-with-no-test), [Not established](#not-established), [Register notes](#register-notes).
 
@@ -56,9 +56,9 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | LF14 | `-m TEXT`; `-m -` reads stdin; a value may start with `-` | same | `nym-cli/src/args.rs::one_shot_takes_any_text_including_a_dash_and_a_leading_hyphen` |
 | LF15 | `--format plain\|json` shapes the one-shot output | same | `nym-cli/tests/modes.rs::every_corpus_stream_prints_the_python_clients_plain_output`, `nym-cli/tests/modes.rs::every_corpus_stream_prints_the_python_clients_json_lines_then_a_done` |
 | LF16 | `--format md\|jsonl` with `-m` falls back to plain (app.py:293-295) | deviation | D65; `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
-| LF17 | `--format` without `-m` is accepted (it serves `--export`) | deviation | D65; `nym-cli/src/args.rs::a_format_without_a_message_is_refused` |
-| LF18 | `--export THREAD_ID` writes a thread to a file and exits, 0 or 1 (run.py:700-736) | gap | #750 (ruled "build" in milestone 7, not reached); PLAN.md 4.14 keeps the flag (`nym --export <thread>`), `nym-cli/src/args.rs` has none; the in-session `/export` exists (D104, D126). Python's own flag fails without `--format` (its default `plain` is no export format: run.py:713, `commands/export.py` `_handle_export`) |
-| LF19 | `--output`/`-o PATH` names the `--export` file | gap | #750 (ruled "build" in milestone 7, not reached); as LF18 |
+| LF17 | `--format` without `-m` is accepted (it serves `--export`) | deviation | D65; `nym-cli/src/args.rs::a_format_without_a_message_or_an_export_is_refused` |
+| LF18 | `--export THREAD_ID` writes a thread to a file and exits, 0 or 1 (run.py:700-736) | deviation | D194, D104, D126; `nym-cli/tests/export_flag.rs::an_export_writes_the_thread_under_the_default_name_and_says_where`, `nym-cli/tests/export_flag.rs::a_failure_is_one_line_and_status_1_and_leaves_no_file`, `nym-cli/tests/export_flag.rs::combinations_that_make_no_sense_are_usage_errors_and_ask_nothing`. Python's own flag fails without `--format` (its default `plain` is no export format: run.py:713, `commands/export.py` `_handle_export`) |
+| LF19 | `--output`/`-o PATH` names the `--export` file | deviation | D194 (the name's extension gives the format, D126; a file that is there is kept, D104); `nym-cli/tests/export_flag.rs::the_file_named_gives_the_format_and_a_format_named_wins`, `nym-cli/tests/export_flag.rs::a_file_that_is_there_is_kept_unless_forced` |
 | LF20 | `--no-animation` stops the spinner | same | `nym-cli/src/chat/model/tests.rs::a_session_at_rest_has_nothing_to_wake_for` |
 | LF21 | `--ascii` uses ASCII glyphs only | same | `nym-cli/src/look.rs::the_flags_override_what_the_terminal_announced` |
 | LF22 | `--color auto\|always\|never` | same | `nym-cli/src/look.rs::the_flags_override_what_the_terminal_announced`, `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
@@ -138,24 +138,24 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | CN06 | `X-Nymeria-Act-As` on every call, `default` included; no client id, no user agent | deviation | D45; `nym-protocol/tests/client.rs::every_request_carries_token_client_id_user_agent_and_act_as`, `nym-cli/src/connect.rs::a_named_user_is_acted_as_and_the_default_one_is_not` |
 | CN07 | `/health` is checked for `ok` only, no version | deviation | D48; `nym-protocol/tests/client.rs::health_returns_the_version_and_an_older_backend_gives_one_warning`, `nym-cli/tests/session_pty.rs::an_old_backend_is_shown_with_one_warning_above_the_thread` |
 | CN08 | The address is used as given: user info allowed, a loopback backend may go through the environment's proxy | deviation | D64; `nym-protocol/tests/client.rs::a_base_url_with_a_user_or_password_is_refused_without_echoing_it`, `nym-protocol/tests/client.rs::a_loopback_backend_is_reached_without_the_environment_proxy`, `nym-cli/src/connect.rs::an_address_that_cannot_be_used_is_refused_before_any_request` |
-| CN09 | No token and no local sign-in: the session starts disconnected and says how to sign in | same | `nym-cli/src/connect.rs::without_a_token_nothing_is_asked_and_the_launch_is_stuck`, `nym-cli/tests/session_pty.rs::without_a_login_or_a_way_to_get_one_it_says_how_to_sign_in_and_stays` (advice copy: Differences) |
+| CN09 | No token and no local sign-in: the session starts disconnected and says how to sign in | same | `nym-cli/src/connect.rs::without_a_token_nothing_is_asked_and_the_launch_is_stuck`, `nym-cli/tests/session_pty.rs::without_a_login_or_a_way_to_get_one_it_says_how_to_sign_in_and_stays` |
 | CN10 | A saved or default address that does not answer (also 5xx, 429, still starting): start disconnected, reconnect silently | same | `nym-cli/tests/session_pty.rs::a_saved_login_whose_backend_is_down_waits_and_connects_when_it_appears`, `nym-cli/src/connect.rs::a_backend_that_is_still_coming_up_is_waited_for`, `nym-cli/tests/chat_pty.rs::a_session_waiting_for_its_backend_writes_nothing_between_retries` |
 | CN11 | The silent reconnect polls every 3 s (repl_runtime.py:166) | deviation | D166; `nym-cli/tests/session_pty.rs::a_saved_login_whose_backend_is_down_waits_and_connects_when_it_appears`, `nym-cli/tests/chat_pty.rs::a_session_waiting_for_its_backend_writes_nothing_between_retries` |
 | CN12 | An address from a flag or the environment that does not answer: `Error:` and the launch ends, exit 0 | deviation | D17; `nym-cli/src/connect.rs::a_silent_address_is_retried_only_when_nobody_chose_it_explicitly`, `nym-cli/src/connect.rs::an_address_named_for_this_run_whose_backend_goes_away_ends_the_launch` |
 | CN13 | A token from the environment (shell or env file) refused with 401: a disconnected session naming the variable and its file (api.py:1117-1129) | deviation | D17; `nym-cli/src/connect.rs::a_refused_token_names_where_it_came_from_and_never_the_token` (ends, exit 1) |
 | CN14 | A `--api-key` token refused with 401: the reason, then the launch ends, exit 0 | deviation | D17; `nym-cli/tests/session_pty.rs::an_explicit_token_the_backend_refuses_ends_the_launch_with_the_servers_reason` |
-| CN15 | A saved token refused with 401 by its remote backend: disconnected, no retry, says how to get a new token | same | `nym-cli/src/connect.rs::a_refused_token_names_where_it_came_from_and_never_the_token` (wording differs) |
+| CN15 | A saved token refused with 401 by its remote backend: disconnected, no retry, says how to get a new token | same | `nym-cli/src/connect.rs::a_refused_token_names_where_it_came_from_and_never_the_token` |
 | CN16 | The saved token refused with 401 at an address from the environment: disconnected (api.py:1163-1171) | same | read in code: `nym-cli/src/connect.rs` (`rejected_problem`: a saved token is `Stuck`) (no test) |
-| CN17 | A 403 at `/me` is not treated as a bad token: saved login `<message> Run /login to reconnect.`, explicit setting the error | gap | #750 (ruled "build" in milestone 7, not reached); 401 and 403 both read as a refused token (`nym-protocol/src/error.rs` `is_auth`), advice is to replace it; no test |
+| CN17 | A 403 at `/me` is not treated as a bad token: saved login `<message> Run /login to reconnect.`, explicit setting the error | same | `nym-cli/src/connect.rs::a_403_is_about_who_the_token_may_act_as_and_never_asks_for_another_token` (the backend answers 403 there only for a user the token's account may not act as, `Nymeria/nymeria/triggers/api.py:583`, so that is what the advice is about) |
 | CN18 | Errors name the flag, variable or env file a value came from, never the token | same | `nym-cli/src/connect.rs::a_refused_token_names_where_it_came_from_and_never_the_token`, `nym-cli/src/config.rs::an_env_file_beats_the_saved_login_and_names_its_file` |
-| CN19 | Connected with a value from an env file: one startup notice naming the file (api.py:980-996) | gap | #750 (ruled "build" in milestone 7, not reached) (or a deviation once `/doctor api` names every source); a source is named only in errors |
-| CN20 | After a failed connection at startup, `/login` or `/reconnect`, a hint at a backend answering at another loopback address (`suggest_reachable_backend`, `transport/api.py:1325`, called at `:1181` and `commands/connection.py:282`) | gap | #750 |
+| CN19 | Connected with a value from an env file: one startup notice naming the file (api.py:980-996) | deviation | D190: `/doctor api` names every source, nothing is said at startup; `nym-cli/src/chat/model/tests/offline.rs::doctor_api_names_where_the_address_and_the_token_came_from`, `nym-cli/src/chat/model/tests/offline.rs::doctor_api_follows_a_login_and_a_logout`, `nym-cli/src/chat/link_io/tests.rs::a_connection_says_where_its_address_and_token_came_from` |
+| CN20 | After a failed connection at startup, `/login` or `/reconnect`, a hint at a backend answering at another loopback address (`suggest_reachable_backend`, `transport/api.py:1325`, called at `:1181` and `commands/connection.py:282`) | deviation | D192; `nym-cli/src/nearby/tests.rs::the_first_backend_that_is_up_is_found_with_a_bare_health_read`, `nym-cli/src/chat/link_io/tests.rs::a_login_that_reaches_nobody_names_a_backend_that_answers_elsewhere_here`, `nym-cli/src/chat/link_io/tests.rs::a_reconnect_that_reaches_nobody_names_one_too_and_never_the_sessions_own`, `nym-cli/tests/offline_pty.rs::a_launch_whose_backend_is_gone_names_one_that_answers_elsewhere_and_login_goes_there` |
 | CN21 | A tokenless launch at a loopback address signs itself in, in process (mint, present, confirm, revoke older) | deviation | D20; `nym-cli/src/connect.rs::without_a_token_a_local_backend_is_signed_in_to_and_the_login_saved`, `nym-cli/src/connect.rs::the_install_root_of_the_launch_is_passed_on`, `nym-cli/tests/session_pty.rs::without_a_token_a_backend_on_this_machine_is_signed_in_to_through_the_install` |
 | CN22 | Local sign-in only for loopback, never after `/logout`, never instead of a configured token | same | `nym-cli/src/connect.rs::a_backend_that_is_not_on_this_machine_is_never_signed_in_to_this_way`, `nym-cli/src/connect.rs::a_signed_out_profile_is_not_signed_back_in`, `nym-cli/src/connect.rs::a_configured_token_is_never_replaced_by_a_local_sign_in` (loopback set: D101) |
 | CN23 | A local backend that is down is waited for, then signed in to | same | `nym-cli/src/connect.rs::a_local_backend_that_is_down_is_waited_for_without_running_the_command` |
 | CN24 | A saved local token its backend refuses is replaced once, and said | same | `nym-cli/src/connect.rs::a_saved_token_its_own_backend_refuses_is_replaced_once_and_said` |
 | CN25 | A token another terminal saved meanwhile is used, none minted | same | `nym-cli/src/connect.rs::a_login_another_terminal_saved_meanwhile_is_used_and_none_is_minted` |
-| CN26 | One notice after a local sign-in, plus why a save failed | same | `nym-cli/src/connect.rs::a_login_that_cannot_be_saved_still_connects_and_says_so` (wording: Differences) |
+| CN26 | One notice after a local sign-in, plus why a save failed | same | `nym-cli/src/connect.rs::a_login_that_cannot_be_saved_still_connects_and_says_so`, `nym-cli/src/connect.rs::without_a_token_a_local_backend_is_signed_in_to_and_the_login_saved` |
 | CN27 | A sign-in in flight is part of the client process | deviation | D20 (own process group, never killed); `nym-cli/src/connect.rs::the_command_runs_in_a_process_group_of_its_own` |
 
 ## 4. The client's own commands
@@ -164,7 +164,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | --- | --- | --- | --- |
 | OC01 | `/help` lists every command of the local registry by category, in Python's own descriptions | deviation | D04 |
 | OC02 | `/help <query>` filters names, descriptions and categories by substring | deviation | D04 (`/help <command>` is the server's card, or this client's for its own) |
-| OC03 | `/help` with no connection still lists every command (the catalog is read in process) | gap | #750 (ruled "build" in milestone 7, not reached); with no connection `/help` shows the keys only (`nym-cli/src/chat/model/commands.rs`; read in code, no test) |
+| OC03 | `/help` with no connection still lists every command (the catalog is read in process) | deviation | D81 (from the catalog kept on disk, saying so; the keys when none is kept); `nym-cli/src/chat/model/tests/offline.rs::help_without_a_connection_lists_the_commands_of_the_catalog_at_hand`, `nym-cli/src/chat/model/tests/offline.rs::help_without_a_connection_or_a_catalog_shows_the_keys`, `nym-cli/tests/offline_pty.rs::help_without_a_connection_comes_from_the_catalog_kept_on_disk` |
 | OC04 | `/h` runs `/help` | same | `nym-core/tests/command_route.rs::every_owned_command_routes_to_itself_under_every_spelling`; fixture `conformance/cli/commands/exchanges.json` `owned-help` |
 | OC05 | `/cls` resets the view and repaints from the top; scrollback kept | deviation | D73 |
 | OC06 | `/exit`, `/quit`, `/q` at rest leave the client | same | `nym-cli/src/chat/model/tests.rs::leaving_words_and_keys` |
@@ -229,7 +229,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | SC15 | A forwarded line the server answers as chat-stream is shown as an error (#737 defect 4) | deviation | D79 |
 | SC16 | `/stop` as the first word (any case, any words after) stops locally | same | `nym-core/tests/command_route.rs::stop_is_local_in_any_spelling_of_its_first_word`; fixture `stop` |
 | SC17 | An alias of `/stop` (the user's own included) is forwarded | deviation | D79 |
-| SC18 | A 401 from a command gets the token copy (`<url> rejected the CLI token ... Run /login again`) | gap | #750 (ruled "build" in milestone 7, not reached) |
+| SC18 | A 401 from a command gets the token copy (`<url> rejected the CLI token ... Run /login again`) | same | `nym-cli/src/login/tests.rs::a_401_says_the_token_was_rejected_and_names_login_and_nothing_else_does`, `nym-cli/tests/offline_pty.rs::a_token_that_dies_under_a_session_is_named_as_the_trouble_with_what_to_do`; a refused message says the same (`nym-cli/src/turn_io.rs`) |
 | SC19 | A handler or transport fault is contained as `Command failed: <exc>` | deviation | D94 |
 | SC20 | A command while disconnected answers `Not connected. Run /login ...` | deviation | D71, D102 |
 | SC21 | `/model show` forwards (server command since `6b5fc20b`) | same | `nym-core/tests/command_route.rs::server_commands_and_unknown_words_are_forwarded` |
@@ -576,7 +576,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | SB20 | Reasoning reads `think <effort>` or `think on` (app.py:1093) | same | `nym-cli/src/chat/screen.rs::a_hint_from_a_command_is_in_the_bar_at_once` |
 | SB21 | Tokens per second of the last turn | same | `transcript_snapshots__status_bar_*` |
 | SB22 | Connection reads `api <N>ms` or `disconnected` and ranks right after the activity | same | `transcript_snapshots__status_bar_*`, `nym-cli/src/chat/model/tests.rs::the_feeds_state_is_the_connection_shown` |
-| SB23 | Connection reads `api error` when the probe fails with an answer (header.py:43) | gap | #750 (ruled "build" in milestone 7, not reached); never produced, the bar shows `disconnected` |
+| SB23 | Connection reads `api error` when the probe fails with an answer (header.py:43) | deviation | D191; `nym-cli/src/chat/model/tests/offline.rs::a_launch_reads_api_error_when_the_backend_answers_and_disconnected_when_nothing_does`, `nym-cli/src/chat/model/tests/offline.rs::a_health_check_answered_with_a_failure_reads_api_error_until_something_answers_well`, `nym-cli/tests/offline_pty.rs::a_backend_that_answers_with_a_failure_reads_api_error_until_it_is_up` |
 | SB24 | Connection reads `local` in-process | dropped | D19 (API only) |
 | SB25 | The working directory keeps its end from a separator | same | `nym-render/src/status.rs::cwd_keeps_its_end_from_a_separator` |
 | SB26 | Extra segment `turn_time` says how the turn ended | same | `nym-cli/src/chat/screen.rs::a_bar_that_shows_the_last_turns_time_says_how_it_ended`, `nym-render/src/status.rs::durations_read_as_python_formats_them` |
@@ -591,7 +591,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | SB35 | Layouts persist in `cli.json` `status_bar`; the default writes nothing | same | `nym-render/tests/status_layout.rs::a_section_reads_as_the_python_loader_reads_it`, `nym-render/tests/status_layout.rs::a_layout_writes_the_python_shape_and_the_default_writes_nothing` |
 | SB36 | `off`, `none`, `hidden` hide a bar; bad requests refused with the Python wording | same | `nym-render/tests/status_layout.rs::statusbar_set_pins_hides_and_resets_one_bar_at_a_time`, `nym-render/tests/status_layout.rs::every_refusal_answers_with_the_python_wording_and_changes_nothing` |
 | SB37 | A layout that cannot be saved over an unreadable `cli.json` | deviation | D75 (`nym-render/tests/status_layout.rs::a_layout_that_could_not_be_saved_is_reported_as_python_reports_it`, `nym-cli/tests/chat_pty.rs::a_pushed_layout_that_cannot_be_saved_is_not_applied_and_the_agent_is_told`) |
-| SB38 | With the saved backend down, the bar shows it and the session connects when it appears | same | `nym-cli/tests/session_pty.rs::a_saved_login_whose_backend_is_down_waits_and_connects_when_it_appears` (wording: Differences; retry interval: CN11) |
+| SB38 | With the saved backend down, the bar shows it and the session connects when it appears | same | `nym-cli/tests/session_pty.rs::a_saved_login_whose_backend_is_down_waits_and_connects_when_it_appears`, `nym-cli/src/chat/model/tests/offline.rs::waiting_for_the_backend_is_a_warning_until_it_is_there` (retry interval: CN11) |
 
 ## 13. Messages during a turn
 
@@ -697,7 +697,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | FL07 | Unknown keys inside a profile entry are dropped on save (credentials.py:219-231) | deviation | D176; `nym-cli/src/config.rs::save_keeps_everything_it_does_not_own` |
 | FL08 | Sorted keys, two-space indent, trailing newline | same | `nym-cli/src/config.rs::save_keeps_everything_it_does_not_own`, `nym-cli/src/config.rs::save_creates_a_private_file_and_directory` |
 | FL09 | Atomic write, file 0600 from creation | same | `nym-cli/src/config.rs::save_creates_a_private_file_and_directory`, `nym-cli/src/config.rs::save_replaces_a_wider_file_with_a_private_one`, `nym-cli/src/config.rs::a_write_never_takes_over_a_temporary_file_it_did_not_make` |
-| FL10 | The directory is made 0700 and an existing one is chmodded to 0700 on every write (credentials.py:186-187) | gap | #750 (ruled "build" in milestone 7, not reached); only a directory it creates is 0700, `nym-cli/src/config.rs::save_creates_a_private_file_and_directory` |
+| FL10 | The directory is made 0700 and an existing one is chmodded to 0700 on every write (credentials.py:186-187) | deviation | D193 (only a directory named `.nymeria`); `nym-cli/src/config.rs::every_write_closes_the_nymeria_directory_and_no_other`, `nym-cli/src/config.rs::save_creates_a_private_file_and_directory` |
 | FL11 | A file that cannot be read, or of another version, is overwritten by a write (#737 defect 17) | deviation | D75; `nym-cli/src/config.rs::save_refuses_a_file_it_does_not_understand` |
 | FL12 | A file with no `version` (look savers) is not a login file until a login writes one | deviation | D75; `nym-cli/src/config.rs::a_login_saves_into_a_file_the_python_look_savers_wrote_without_a_version` |
 | FL13 | A symbolic link is written through | deviation | D75; `nym-cli/src/config.rs::a_linked_file_stays_a_link_and_its_target_is_written` |
@@ -784,17 +784,13 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | --- | --- |
 | #590 | SC22 |
 | #736 (milestone 6) | PL02, PL03, PL12 |
-| #745 | SC24, SC25, SC27, SC29 |
-| #750 (ruled "build" for milestone 7 and not reached) | LF18, LF19, CN17, CN19, OC03, SC18, SB23, FL10 |
-| #745 | SC23 |
-| #750 | CN20 |
+| #745 | SC23, SC24, SC25, SC27, SC29 |
 
 ## Differences with no deviation file
 
 Details on `same` rows, where the behavior holds and only wording or the stream differs. Python first, then Rust.
 
-- CN09, CN15, CN26 (rows `same`): the sign-in advice points at `/login`; `nym-cli/src/connect.rs` `SIGN_IN_ADVICE` and the saved-token advice still say to sign in with the Python client, and the local sign-in note drops "Not the one you meant? /login connects to a different backend." (ruled "build" for milestone 7, not reached)
-- SB38 (row `same`): waiting for the saved backend is a warning that it will reconnect; an info notice "Waiting for the backend" (ruled "build" for milestone 7, not reached).
+None left: milestone 7 closed the two that were listed here (the sign-in advice names `/login`; waiting for the backend is a warning).
 
 ## Expected behaviors with no test
 
@@ -802,7 +798,6 @@ PLAN.md section 6, behaviors 1 to 43, checked for a test in this tree. Every beh
 
 | EB | No test for | What exists |
 | --- | --- | --- |
-| 2 | All of it: `nym --version` under 20 ms, first paint under 50 ms | Measured once on a release build (`m1-results.md` section 2: 1.8 ms and 4.2 ms); nothing checks it again |
 | 4 | The 60 s window and the wakeup count (`strace`) | `nym-cli/tests/chat_pty.rs::an_idle_session_writes_nothing_to_the_terminal` and `::an_idle_session_writes_nothing_after_a_turn_either` count bytes over 2 to 3 s; the minute under `strace` was measured on the milestone 0 spike only (`m0-results.md`) |
 | 10 | The tmux copy-mode half | `nym-render/tests/behaviors.rs::code_lines_copy_back_exactly_except_tabs_and_trailing_blanks`, `nym-term/tests/engine.rs::a_soft_wrapped_commit_copies_as_one_line_and_reflows_when_widened` copy through the test emulator |
 | 13 | The text landing on the local clipboard | `nym-cli/tests/paste_pty.rs::copy_over_ssh_goes_through_the_terminal_and_starts_no_program` asserts the OSC 52 bytes, not what a terminal does with them |
@@ -841,4 +836,3 @@ Places where the register or a results document disagrees with the code, found w
 - MD02 and the lost plain REPL are recorded only as PLAN.md's drop of `--renderer`; D182 (MD03) and D164 (MD04) now say what a terminal without escape sequences, and `CI`, get.
 - `m5-results.md` section 6 says Python guards Enter on a prompt form at opening; it has no guard (D132 is right).
 - Backlog #737: defect 3 (`/import` makes an empty thread) is shared, not avoided; defect 5 is partly fixed by `6b5fc20b`. #736's milestone 3b follow-ups (`/reconnect` on a flag or environment connection, `/export` format from the file name) are done (D101, D126).
-- LF18 and LF19 (`--export`, `-o`) are tracked nowhere but this file; D65 says nothing of them.

@@ -25,7 +25,8 @@
 - This machine is `localhost`, the whole `127.0.0.0/8` range (every address in it is this machine) and `::1`; `0.0.0.0` is not, since what it reaches depends on the system and this decides where a saved token goes unasked. A 401, 403 or 404 for the saved token asks for another, as in Python.
 - A short-lived token is swapped for a long-lived one only when `cli.json` can be written (a file this client understands, or none yet); otherwise the login lasts for the session, the typed token is kept as it is, and the answer says why. A save that still fails after the swap revokes the issued token (or, if the revoke fails too, names it: `run /account tokens revoke <prefix>`). `Saved` is said only after the save.
 - The token travels in `Secret` (hidden `Debug`, no `Display`) and is written only into `cli.json`, through `config::update`.
-- The "a backend is running at ..." hint is not ported (open gap).
+- A failed connection to this machine is followed by a hint at a backend that answers at another of its addresses (D192), except the one the session is connected to.
+- A 403 is about who the token may act as (the backend answers it for a user the token's account may not name), so the advice is another user, never another token.
 
 ## Why
 

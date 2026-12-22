@@ -53,10 +53,12 @@ use tokio::time::{Instant, sleep_until};
 
 use self::clipboard_io::{COPY_WAIT, Copied, Native};
 use self::feed::Feed;
+pub use self::file_io::export;
 use self::handoff::{Ran, TempFile};
 use self::history_file::HistoryFile;
 use self::link_io::Here;
 use self::loader::Update;
+pub use self::model::ExportRequest;
 use self::model::{Chat, Checked, Effect, FeedItem, Heard, LinkOutcome, Opened};
 use self::screen::Screen;
 use self::script_io::{Scripts, Timing};
@@ -65,9 +67,10 @@ use crate::app::{self, Settings};
 use crate::args::Args;
 use crate::attach_io;
 use crate::catalog_cache::{self, CatalogCache};
-use crate::config::{self, Ambient};
+use crate::config::{self, Ambient, Sourced};
+use crate::connect::Backend;
 use crate::export::Imported;
-use crate::login::{Place, Secret};
+use crate::login::{self, Place, Secret};
 use crate::look::{Appearance, AppearanceEdit, Look};
 use crate::pump::{Paint, Pump};
 use crate::signals::Signals;
@@ -192,8 +195,9 @@ enum Report {
     Local(Result<String, String>),
     /// `/import`'s new thread, or why not.
     Imported(Box<Result<(String, Imported, String), String>>),
-    /// `/doctor api`'s health call and its time in milliseconds.
-    Health(Result<(Health, u64), String>),
+    /// `/doctor api`'s health call and its time in milliseconds (`Err`: why
+    /// it failed, and what that says of the backend).
+    Health(Result<(Health, u64), (String, Backend)>),
     /// What a clipboard program did with `/copy`'s text.
     Copied(Copied),
     /// What the disk said of a message's files, for the check `ticket`.
@@ -270,6 +274,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         .as_deref()
         .map(|path| sanitize(&path.display().to_string()).into_owned());
     chat.user_id.clone_from(&settings.connection.user_id.value);
+    chat.origin = settings.connection.origin();
     chat.leave_default = settings
         .cli_config
         .as_deref()
@@ -322,6 +327,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     let loader = tokio::spawn(loader::load(
         settings.connection.clone(),
         settings.local.clone(),
+        settings.nearby.clone(),
         args.clone(),
         update_sender,
     ));
@@ -335,7 +341,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     let mut held: Vec<Effect> = Vec::new();
     let mut client: Option<Client> = None;
     // The token the client carries: a connection command reuses it.
-    let mut token: Option<Secret> = None;
+    let mut token: Option<Sourced<Secret>> = None;
     // Every chat request's stream, the turn on screen's and those sent
     // into it; and the streams of turns this client did not start, with
     // what the watcher's other requests heard.
@@ -546,14 +552,23 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                             loading = false;
                             false
                         }
-                        Some(Update::Waiting(reason)) => chat.waiting(&reason),
-                        Some(Update::Stuck(reason)) => match chat.stuck(&reason, started.elapsed()) {
-                            Some(more) => {
-                                effects = more;
-                                true
+                        Some(Update::Waiting(problem)) => {
+                            chat.waiting(&problem.message, problem.backend == Backend::Failing)
+                        }
+                        Some(Update::Stuck(problem)) => {
+                            let failing = problem.backend == Backend::Failing;
+                            match chat.stuck(&problem.message, failing, started.elapsed()) {
+                                Some(more) => {
+                                    effects = more;
+                                    true
+                                }
+                                None => false,
                             }
-                            None => false,
-                        },
+                        }
+                        Some(Update::Nearby(address)) => {
+                            chat.nearby(&address);
+                            true
+                        }
                         Some(Update::Fatal(reason)) => break Err(reason),
                         Some(Update::Ready(ready)) => {
                             let (live, secret, connected) = *ready;
@@ -800,7 +815,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                             let answer = client
                                 .execute_command(line.as_str(), Some(&thread_id), true)
                                 .await
-                                .map_err(|error| error.to_string());
+                                .map_err(|error| login::request_failed(client.base_url(), &error));
                             let _ = reports.send(Report::Command(answer));
                         });
                     }
@@ -877,8 +892,10 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     let here = Here {
                         cli_config: settings.cli_config.clone(),
                         local: settings.local.clone(),
+                        nearby: settings.nearby.clone(),
                         args: args.clone(),
                         place: place.clone(),
+                        address_from: chat.origin.address.clone(),
                         token: token.clone(),
                     };
                     let reports = report_sender.clone();
@@ -1013,8 +1030,10 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                         Some(client) => {
                             tokio::spawn(async move {
                                 let asked = std::time::Instant::now();
-                                let answer =
-                                    client.health().await.map_err(|error| error.to_string());
+                                let answer = client
+                                    .health()
+                                    .await
+                                    .map_err(|error| (error.to_string(), Backend::after(&error)));
                                 let took =
                                     u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
                                 let _ = reports
@@ -1022,7 +1041,8 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                             });
                         }
                         None => {
-                            let _ = reports.send(Report::Health(Err(NOT_CONNECTED.to_owned())));
+                            let answer = Err((NOT_CONNECTED.to_owned(), Backend::Fine));
+                            let _ = reports.send(Report::Health(answer));
                         }
                     }
                 }

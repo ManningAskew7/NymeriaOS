@@ -96,8 +96,11 @@ pub fn start(
         ("NYMERIA_SERVICE_TOKEN", ""),
         ("NYMERIA_API_KEY", ""),
         ("API_PORT", ""),
-        // Never the machine's own `nymeria` command.
+        // Never the machine's own `nymeria` command, nor a backend of its
+        // own on port 8000, which a hint would look for: nothing can listen
+        // on port 1 here.
         ("NYMERIA_CLI_HELPER", "/nonexistent/nymeria"),
+        ("NYM_NEARBY_PORT", "1"),
         // Never the machine's clipboard: `/copy` goes through the terminal
         // only (on macOS `pbcopy` needs no display), and no display is
         // named. Nor the user's own settings.

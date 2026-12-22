@@ -177,6 +177,11 @@ is judged.
 | [D186](deviations/D186-the-activity-time-is-the-turns.md) | Status bar | The time beside the activity is the turn's in every phase |
 | [D187](deviations/D187-a-refused-message-never-joins-a-draft.md) | Background turns | A message the provider refused comes back as typed into a blank draft only; else a notice says Up finds it |
 | [D188](deviations/D188-which-editor-opens-when-none-is-set.md) | Input | With no editor set, the usual ones are looked up on the `PATH` (Notepad on Windows); a configured one that fails is reported, and so is having none |
+| [D190](deviations/D190-doctor-api-names-where-the-connection-came-from.md) | Connection | `/doctor api` says where the address and the token came from; no startup notice |
+| [D191](deviations/D191-api-error-is-an-answer-disconnected-is-none.md) | Status bar | `api error` when something answered with a failure, `disconnected` when nothing did |
+| [D192](deviations/D192-a-hint-at-another-backend-on-this-machine.md) | Connection | The hint at another backend on this machine asks with no token and does not vouch for what answers |
+| [D193](deviations/D193-only-the-nymeria-directory-is-closed.md) | Files | A write to `cli.json` sets `.nymeria` to 0700, and no other directory |
+| [D194](deviations/D194-export-from-the-command-line.md) | Launch | `nym --export` is `/export`: threads by title, the saved login, a working default format, `--force` |
 
 ## Open gaps
 

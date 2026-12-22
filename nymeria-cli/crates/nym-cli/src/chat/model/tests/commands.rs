@@ -451,7 +451,7 @@ fn a_command_typed_before_the_connection_runs_once_connected_or_comes_back() {
     assert_eq!(executes(&effects), [("/thread show", THREAD)]);
 
     let mut chat = chat_with_draft("/thread show");
-    assert!(chat.stuck("The token was refused.", at(0)).is_some());
+    assert!(chat.stuck("The token was refused.", false, at(0)).is_some());
     assert_eq!(chat.composer.text(), "/thread show");
     // Stuck, nothing is accepted, and the text stays.
     let effects = run(&mut chat, "/status", at(3));

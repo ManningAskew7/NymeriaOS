@@ -40,6 +40,12 @@ impl Format {
             .into_iter()
             .find(|format| word.to_lowercase() == format.word())
     }
+
+    /// The format the extension of an output names (D126).
+    pub fn of_file(output: &str) -> Option<Self> {
+        let (_, extension) = output.rsplit_once('.')?;
+        Self::parse(extension)
+    }
 }
 
 /// What `/export` was asked for.
@@ -89,12 +95,7 @@ pub fn export_args(words: &[String]) -> Result<ExportArgs, String> {
     if let Some(first) = rest.first() {
         args.format = Format::parse(first)
             .ok_or_else(|| format!("Unknown format '{first}'. Supported: json, md, jsonl"))?;
-    } else if let Some(named) = args
-        .output
-        .as_deref()
-        .and_then(|output| output.rsplit_once('.'))
-        .and_then(|(_, extension)| Format::parse(extension))
-    {
+    } else if let Some(named) = args.output.as_deref().and_then(Format::of_file) {
         args.format = named;
     }
     Ok(args)

@@ -78,6 +78,7 @@ anywhere on your `PATH`. Use `aarch64-unknown-linux-musl` for 64-bit Arm.
 | `nym -r <id-or-title>` | Opens a thread by id, id prefix, title or part of a title (the backend's `/thread switch` rules). |
 | `nym -m "text"` | Sends one message, prints the reply and exits. `-m -` reads the message from standard input. Add `-r` or `-c` to send it to an existing thread. |
 | `nym -m "text" --format json` | The same, as one JSON object per line on standard output, ending with a `done` object. |
+| `nym --export <id-or-title>` | Writes a thread to a file, prints where and exits. `-o PATH` (`--output`) names the file, and its extension the format (`.json`, `.md`, `.jsonl`); `--format` names the format itself. JSON and a name of its own in the current directory unless you say otherwise. Never writes over a file unless you add `--force`. |
 | `nym list` | Prints the account's threads (the server's `/thread list`) and exits. |
 | `nym --help`, `nym --version` | What they say. |
 
@@ -92,11 +93,12 @@ has a title) and puts the shell's title back on the way out. It leaves the
 title alone on Windows and on terminals that print the sequence as text
 (`TERM=linux`, `eterm`). With `TERM=dumb`, or `TERM` unset outside
 Windows, the session cannot be drawn, so `nym` says so and exits 2;
-`nym -m` and `nym list` still work.
+`nym -m`, `nym --export` and `nym list` still work.
 
 A one-shot `nym -m` exits 0 when the turn finished, 1 on an error, and 130
-when you stop it with Ctrl+C (the backend is asked to stop the turn). A
-launch that cannot connect with a setting you gave it explicitly exits 1.
+when you stop it with Ctrl+C (the backend is asked to stop the turn).
+`nym --export` exits 0 when the file is written, else 1. A launch that
+cannot connect with a setting you gave it explicitly exits 1.
 
 ## Connecting
 
@@ -118,13 +120,30 @@ a file.
 **The saved login** is `~/.nymeria/cli.json` (or the file
 `NYMERIA_CLI_CONFIG` names), the same file the Python client uses: a login
 saved by either client works in both. `nym` keeps the keys it does not know
-and never changes the file's `version`.
+and never changes the file's `version`. On Unix each save makes the file
+readable only by you, and the `.nymeria` directory it is in too; a
+directory of another name keeps the permissions you gave it.
 
 **A flag or an environment variable is taken at its word.** If the backend
 it names cannot be reached, or refuses the token, the launch ends with an
 error. A saved login whose backend is not answering starts the session
 disconnected and keeps trying; you can type meanwhile, and what you send
-waits until the connection is there.
+waits until the connection is there. `/help` works too: it shows the
+commands as of the last connection.
+
+**When a backend on this machine does not answer**, `nym` looks once for one
+at your other local addresses (`API_PORT`, `NYMERIA_API_URL`, port 8000,
+your saved logins) and names the first that answers, with the `/login` that
+goes there. It asks each only whether it is up, and sends no token.
+
+**When the backend refuses the token** (401), it has expired or was
+revoked: `/login` takes a new one. When it does not let the token act as
+the user you named (403), the token is good, but only an admin's can act as
+somebody else: `--user-id default` uses the token's own account.
+
+The status bar's connection reads `disconnected` when nothing answers or
+you are signed out, and `api error` when something answers at the address
+with a failure.
 
 **Local sign-in.** With no token anywhere and a backend on this machine (a
 loopback address), `nym` signs itself in by running the Python install's
@@ -150,7 +169,7 @@ itself also honors `NYMERIA_CLI_LOCAL_LOGIN=0`.
 | `/logout` | Disconnects, removes the saved token from `cli.json` and says what it removed. |
 | `/reconnect` | Proves the session's own token again. Only when there is none, or the backend refuses it, does it use the saved login (if that holds a different token), else local sign-in; the answer says which. A backend that does not answer is not a reason to try another token. |
 | `/account switch <user-id>` | Acts as another user on the same backend (admin tokens only). |
-| `/doctor api` | Checks the connection and times the health call. |
+| `/doctor api` | Checks the connection, times the health call, and says where the address and the token came from (a flag, a variable, an env file, the saved login). It never shows the token. |
 
 A different backend or user opens a new thread.
 
