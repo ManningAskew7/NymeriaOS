@@ -122,9 +122,83 @@ fn after_a_space_the_rows_are_the_subcommands_under_what_was_typed() {
     );
     // An alias is offered once typed, when what it runs is not a row.
     assert_eq!(rows("/thread r", &ADMIN), ["/thread rename", "/thread rm"]);
-    // Arguments follow: no rows.
-    assert_eq!(rows("/thread rename ", &ADMIN), Vec::<String>::new());
-    assert_eq!(rows("/title my title", &ADMIN), Vec::<String>::new());
+}
+
+#[test]
+fn while_arguments_are_typed_the_panel_keeps_the_commands_own_row() {
+    // The panel says "No matching commands" when it has no row (D195).
+    let own = |draft: &str, row: &str| assert_eq!(rows(draft, &ADMIN), [row], "{draft:?}");
+    own("/thread rename ", "/thread rename");
+    own("/thread rename My trip", "/thread rename");
+    own("/Thread  Rename My trip", "/thread rename");
+    own("/thread rename My trip\nand more of it", "/thread rename");
+    own("/title\nMy trip", "/title");
+    // The spelling typed, not the one it stands for.
+    own("/title My trip", "/title");
+    own("/nymcorpusshow x", "/nymcorpusshow");
+    // Through a root alias, the row the panel showed before the arguments.
+    own("/config get theme", "/settings get");
+    // A command that takes nothing is still the one the draft names.
+    own("/thread show now", "/thread show");
+    own("/cls ", "/cls");
+    // Its row says how it is used.
+    let mut panel = SlashPanel::default();
+    let view = panel.view("/thread rename My trip", &ADMIN).unwrap();
+    assert_eq!(
+        (view.rows[0].hint.as_str(), view.rows[0].marker()),
+        (" <title>", "input")
+    );
+    // Nothing matches a word no command starts with, nor a subcommand its
+    // family does not have.
+    for draft in [
+        "/nosuchcommand",
+        "/nosuchcommand x",
+        "/thread nosuch",
+        "/thread nosuch x",
+        "/threads nosuch",
+    ] {
+        assert_eq!(rows(draft, &ADMIN), Vec::<String>::new(), "{draft:?}");
+    }
+    // A draft that stopped being a command has no panel at all.
+    assert!(panel.view("thread rename My trip", &ADMIN).is_none());
+}
+
+#[test]
+fn every_command_that_waits_for_input_keeps_a_row_while_it_is_typed() {
+    for (name, catalog) in [("admin", &*ADMIN), ("user", &*USER)] {
+        let waiting: Vec<String> = entries(name)
+            .iter()
+            .filter(|entry| entry["on_enter"] == "args")
+            .map(|entry| format!("/{}", entry["name"].as_str().unwrap()))
+            .collect();
+        assert!(waiting.len() > 20, "{name}: {waiting:?}");
+        for command in waiting {
+            let filled = format!("{command} ");
+            assert_eq!(
+                SlashPanel::default().enter(&command, catalog),
+                Some(Enter::Fill(filled.clone()))
+            );
+            assert_eq!(rows(&filled, catalog)[0], command, "{filled:?}");
+            for input in ["x", "zz zz zz", "--zz=1"] {
+                let draft = format!("{filled}{input}");
+                assert_eq!(rows(&draft, catalog), [command.as_str()], "{draft:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_row_shown_beside_arguments_takes_no_key() {
+    let mut panel = SlashPanel::default();
+    let draft = "/thread rename My trip";
+    assert!(panel.view(draft, &ADMIN).is_some());
+    assert!(!panel.step(draft, &ADMIN, 1), "the arrows move the caret");
+    assert_eq!(panel.tab(draft, &ADMIN), None, "Tab completes a path");
+    assert_eq!(panel.enter(draft, &ADMIN), None, "the draft goes as typed");
+    // Escape puts it away until the draft changes.
+    assert!(panel.dismiss(draft));
+    assert!(panel.view(draft, &ADMIN).is_none());
+    assert!(panel.view("/thread rename My trips", &ADMIN).is_some());
 }
 
 #[test]

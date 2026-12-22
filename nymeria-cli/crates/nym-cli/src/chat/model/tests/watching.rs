@@ -717,17 +717,17 @@ fn w12_a_switch_lets_the_watched_stream_go_and_nothing_more_of_it_is_drawn() {
 #[test]
 fn w13_the_feed_back_looks_once_at_rest_and_not_with_an_own_turn_on_screen() {
     let mut chat = ready();
-    feed(&mut chat, FeedItem::Down);
+    feed(&mut chat, FeedItem::Down(None));
     let back = feed(&mut chat, FeedItem::Up).expect("a change");
     assert_eq!(looks(&back).len(), 1, "{back:?}");
     // Already looking: a second loss and return asks nothing more.
-    feed(&mut chat, FeedItem::Down);
+    feed(&mut chat, FeedItem::Down(None));
     let again = feed(&mut chat, FeedItem::Up).expect("a change");
     assert!(looks(&again).is_empty(), "{again:?}");
 
     let mut chat = ready();
     submit(&mut chat, "mine", at(1));
-    feed(&mut chat, FeedItem::Down);
+    feed(&mut chat, FeedItem::Down(None));
     let back = feed(&mut chat, FeedItem::Up).expect("a change");
     assert!(looks(&back).is_empty(), "{back:?}");
 }
@@ -735,7 +735,7 @@ fn w13_the_feed_back_looks_once_at_rest_and_not_with_an_own_turn_on_screen() {
 /// A session whose feed came back while a turn ran on its thread: the
 /// thread is being read again.
 fn reopening(chat: &mut Chat) {
-    feed(chat, FeedItem::Down);
+    feed(chat, FeedItem::Down(None));
     let back = feed(chat, FeedItem::Up).expect("a change");
     let effects = answer_look(chat, &back, status(live("turn-r", Some("m-5"))), at(1));
     assert_eq!(reopens(&effects), 1, "{effects:?}");
@@ -1323,7 +1323,7 @@ fn an_unknown_event_of_the_attached_turns_task_is_counted_by_its_stream_only() {
 #[test]
 fn a_reopen_answered_after_a_switch_leaves_the_new_thread_on_screen() {
     let mut chat = ready();
-    feed(&mut chat, FeedItem::Down);
+    feed(&mut chat, FeedItem::Down(None));
     let back = feed(&mut chat, FeedItem::Up).expect("a lookup");
     let effects = answer_look(&mut chat, &back, status(live("turn-z", Some("m-9"))), at(1));
     assert_eq!(reopens(&effects), 1, "{effects:?}");

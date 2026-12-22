@@ -5,7 +5,7 @@
 //! and by the handoff to an external program. It is safe to write more than
 //! once and safe to write when [`enter`] never ran.
 
-use crate::caps::Platform;
+use crate::caps::{Platform, TerminalInfo};
 
 /// Begin a synchronized update (DEC mode 2026).
 pub const SYNC_BEGIN: &str = "\x1b[?2026h";
@@ -67,20 +67,18 @@ impl Modes {
         }
     }
 
-    /// What is worth turning on where the keys come from. On Windows they
-    /// are console input records, which carry neither a bracketed paste
-    /// nor a kitty key report, so those two are not written (written blind:
-    /// type-checked, never run, D140); nor is the title, which the console
-    /// keeps where its own title cannot be read back to restore it (D184).
+    /// What is worth turning on for this terminal. On Windows the keys are
+    /// console input records, which carry neither a bracketed paste nor a
+    /// kitty key report, so those two are not written (written blind:
+    /// type-checked, never run, D140). The title only where the terminal
+    /// takes it ([`TerminalInfo::title`]).
     #[must_use]
-    pub const fn for_platform(platform: Platform) -> Self {
-        match platform {
-            Platform::Windows => Self {
-                bracketed_paste: false,
-                enhanced_keyboard: false,
-                title: false,
-            },
-            Platform::Unix | Platform::Mac => Self::all(),
+    pub const fn for_terminal(platform: Platform, info: &TerminalInfo) -> Self {
+        let reported = !matches!(platform, Platform::Windows);
+        Self {
+            bracketed_paste: reported,
+            enhanced_keyboard: reported,
+            title: info.title,
         }
     }
 }
@@ -129,12 +127,22 @@ pub fn restore(modes: Modes) -> String {
 /// first: server text (a thread's title) must not end the sequence early and
 /// hand the rest to the terminal as commands, so control characters and
 /// whole escape sequences are taken out, white space runs become one space,
-/// and a title longer than 120 characters is cut with `...`.
+/// and a title longer than 120 characters is cut with `...`, between two
+/// characters as a reader sees them (an emoji of several code points is
+/// kept whole or left out).
 #[must_use]
 pub fn set_title(title: &str) -> String {
     let line = nym_core::text::one_line(title);
     let line = if line.chars().count() > TITLE_LIMIT {
-        let kept: String = line.chars().take(TITLE_LIMIT - 3).collect();
+        let mut room = TITLE_LIMIT - 3;
+        let kept: String = nym_core::text::graphemes(&line)
+            .take_while(|grapheme| {
+                let length = grapheme.chars().count();
+                let fits = length <= room;
+                room = room.saturating_sub(length);
+                fits
+            })
+            .collect();
         format!("{}...", kept.trim_end())
     } else {
         line
@@ -148,12 +156,17 @@ mod tests {
 
     #[test]
     fn unix_writes_every_mode_and_windows_leaves_out_what_its_input_cannot_answer() {
+        let on = |platform| {
+            let info = TerminalInfo::detect_on(platform, |name| {
+                (name == "TERM").then(|| "xterm-256color".to_owned())
+            });
+            Modes::for_terminal(platform, &info)
+        };
         for platform in [Platform::Unix, Platform::Mac] {
-            let modes = Modes::for_platform(platform);
-            assert_eq!(enter(modes), enter(Modes::all()), "byte for byte");
-            assert_eq!(restore(modes), restore(Modes::all()));
+            assert_eq!(enter(on(platform)), enter(Modes::all()), "byte for byte");
+            assert_eq!(restore(on(platform)), restore(Modes::all()));
         }
-        let windows = Modes::for_platform(Platform::Windows);
+        let windows = on(Platform::Windows);
         assert_eq!(enter(windows), "");
         let back = restore(windows);
         assert!(!back.contains(BRACKETED_PASTE_OFF) && !back.contains(KEYBOARD_POP));
@@ -198,6 +211,40 @@ mod tests {
             shown.ends_with(" wo..."),
             "cut at 117 as Python cuts: {shown}"
         );
-        assert_eq!(set_title(&"x".repeat(120)).len(), 120 + 5, "120 fit");
+    }
+
+    #[test]
+    fn a_title_of_exactly_120_characters_is_kept_whole_in_any_script() {
+        for character in ["x", "\u{e9}", "\u{8a18}"] {
+            let whole = character.repeat(120);
+            assert_eq!(set_title(&whole), format!("\x1b]0;{whole}\x07"));
+            let kept = character.repeat(117);
+            assert_eq!(
+                set_title(&character.repeat(121)),
+                format!("\x1b]0;{kept}...\x07"),
+                "one more is cut"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cut_title_ends_neither_in_a_space_nor_in_half_a_character() {
+        let cut = |filler: usize, at_the_cut: &str| {
+            let title = format!("{}{at_the_cut}{}", "x".repeat(filler), "y".repeat(20));
+            let set = set_title(&title);
+            set.trim_start_matches("\x1b]0;")
+                .trim_end_matches('\x07')
+                .trim_start_matches('x')
+                .to_owned()
+        };
+        assert_eq!(cut(116, " "), "...", "no space before the dots");
+        // Each of these is one character on screen and several in the text:
+        // a family, a flag, an accent of its own.
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(cut(112, family), format!("{family}..."), "it just fits");
+        assert_eq!(cut(113, family), "...", "it does not, so none of it stays");
+        let flag = "\u{1F1E6}\u{1F1FA}";
+        assert_eq!(cut(116, flag), "...");
+        assert_eq!(cut(116, "e\u{301}"), "...", "not an e without its accent");
     }
 }

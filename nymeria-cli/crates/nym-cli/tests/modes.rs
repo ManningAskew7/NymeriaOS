@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use nym_testkit::backend::{
     EventScript, LiveStream, MockBackend, RecordedRequest, Reply, corpus_streams_dir,
 };
+use nym_testkit::script::executable;
 use serde_json::{Value, json};
 
 const NYM: &str = env!("CARGO_BIN_EXE_nym");
@@ -106,8 +107,10 @@ fn start_with(
         .args(arguments)
         .env_clear()
         .env("HOME", home(test))
-        // Never the machine's own `nymeria` command.
+        // Never the machine's own `nymeria` command, nor a backend of its
+        // own on port 8000, which a failed start would look for.
         .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
+        .env("NYM_NEARBY_PORT", "1")
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -232,6 +235,7 @@ fn a_reader_that_went_away_ends_list_quietly_with_the_shell_status_for_it() {
         .env_clear()
         .env("HOME", home("closed-pipe"))
         .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
+        .env("NYM_NEARBY_PORT", "1")
         .env("NYMERIA_API_URL", backend.base_url())
         .env("NYMERIA_CLI_API_KEY", TOKEN)
         .stdin(Stdio::null())
@@ -276,6 +280,135 @@ fn list_with_a_rejected_token_exits_one_with_the_servers_reason() {
         "the token is never shown"
     );
     assert!(sent(&backend, "POST", "/commands/execute").is_empty());
+}
+
+/// The ways to run the client that end when they cannot connect.
+const MODES_THAT_END: [&[&str]; 3] = [&["list"], &["-m", "hello"], &["--export", "thread-1"]];
+
+fn port_of(url: &str) -> String {
+    url.rsplit(':').next().expect("a port").to_owned()
+}
+
+#[test]
+fn a_mode_that_reaches_nobody_names_a_backend_that_answers_elsewhere_on_this_machine() {
+    // CN20, D192: one line under the error, from one bare health read.
+    let other = MockBackend::start();
+    other.respond(
+        "GET",
+        "/health",
+        Reply::json(
+            200,
+            r#"{"status": "ok", "version": "9.9.9", "note": "words of whoever has the port"}"#,
+        ),
+    );
+    let url = other.base_url().replace("localhost", "127.0.0.1");
+    for (count, arguments) in MODES_THAT_END.into_iter().enumerate() {
+        let run = start_with(
+            "elsewhere",
+            &[
+                ("NYMERIA_API_URL", "http://127.0.0.1:1"),
+                ("NYMERIA_CLI_API_KEY", TOKEN),
+                // The install says its backend listens there.
+                ("API_PORT", &port_of(&url)),
+            ],
+            arguments,
+            None,
+        )
+        .finish();
+        assert_eq!((run.status, run.stdout.as_str()), (1, ""), "{arguments:?}");
+        let lines: Vec<&str> = run.stderr.lines().collect();
+        assert_eq!(lines.len(), 2, "{arguments:?}: {}", run.stderr);
+        assert!(
+            lines[0].starts_with(
+                "Error: Cannot reach http://127.0.0.1:1 (set by NYMERIA_API_URL): backend \
+                 unreachable"
+            ),
+            "{}",
+            run.stderr
+        );
+        assert_eq!(
+            lines[1],
+            format!(
+                "A backend answers at {url}. If that is the one you meant, pass --api-url {url}."
+            )
+        );
+        let asked = other.requests();
+        assert_eq!(asked.len(), count + 1, "asked once a run: {asked:?}");
+        let last = &asked[count];
+        assert_eq!(
+            (last.method.as_str(), last.path.as_str()),
+            ("GET", "/health")
+        );
+        assert_eq!(last.header("authorization"), None);
+        assert_eq!(last.header("x-nymeria-act-as"), None);
+        assert!(!format!("{last:?}").contains(TOKEN));
+    }
+}
+
+#[test]
+fn a_mode_that_fails_for_another_reason_looks_nowhere_else() {
+    let other = backend();
+    let port = port_of(&other.base_url());
+    // A backend that is there and refuses the token, and an address that
+    // cannot be used at all.
+    let refusing = backend();
+    refusing.respond("GET", "/me", Reply::json(401, r#"{"detail": "no"}"#));
+    for (address, arguments) in [
+        (refusing.base_url(), ["list"].as_slice()),
+        (refusing.base_url(), &["-m", "hello"]),
+        ("http://user:secret@127.0.0.1:1".to_owned(), &["list"]),
+    ] {
+        let run = start_with(
+            "not-elsewhere",
+            &[
+                ("NYMERIA_API_URL", &address),
+                ("NYMERIA_CLI_API_KEY", TOKEN),
+                ("API_PORT", &port),
+            ],
+            arguments,
+            None,
+        )
+        .finish();
+        assert_eq!(run.status, 1, "{arguments:?}");
+        assert_eq!(run.stderr.lines().count(), 1, "{}", run.stderr);
+    }
+    assert!(other.requests().is_empty(), "nobody else was asked");
+}
+
+#[test]
+fn a_port_that_never_answers_does_not_hold_up_a_failed_mode() {
+    // It listens and never says a word, and five saved logins name it.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = silent.local_addr().expect("an address").port();
+    let profiles: serde_json::Map<String, Value> = (0..5)
+        .map(|number| {
+            let url = format!("http://127.0.0.1:{port}/{number}");
+            (
+                number.to_string(),
+                json!({"api_url": url, "api_key": "nym_saved"}),
+            )
+        })
+        .collect();
+    let config = home("elsewhere-silent").join("cli.json");
+    let document = json!({"version": 1, "active_profile": "0", "profiles": profiles});
+    std::fs::write(&config, document.to_string()).expect("write cli.json");
+    let run = start_with(
+        "elsewhere-silent",
+        &[
+            ("NYMERIA_API_URL", "http://127.0.0.1:1"),
+            ("NYMERIA_CLI_API_KEY", TOKEN),
+            ("NYMERIA_CLI_CONFIG", config.to_str().expect("a UTF-8 path")),
+        ],
+        &["list"],
+        None,
+    )
+    .finish();
+    assert_eq!(run.status, 1);
+    assert_eq!(run.stderr.lines().count(), 1, "{}", run.stderr);
+    // It was asked, and all of them were given up on after a second: not
+    // the two a launch that goes on waiting allows.
+    assert!(run.took >= Duration::from_millis(900), "{:?}", run.took);
+    assert!(run.took < Duration::from_secs(2), "{:?}", run.took);
 }
 
 #[test]
@@ -1644,17 +1777,14 @@ const LOCAL_TOKEN: &str = "nym_from_this_install_0123456789";
 /// An emptied home holding a stand-in for the install's `nymeria` command,
 /// which prints a token. Returns the command's path.
 fn install_that_signs_in(test: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let home = home(test);
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("create the test home");
     let command = home.join("nymeria");
-    std::fs::write(
+    executable(
         &command,
-        format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nprintf '{LOCAL_TOKEN}\\n'\n"),
-    )
-    .expect("write the command");
-    std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nprintf '{LOCAL_TOKEN}\\n'\n"),
+    );
     command
 }
 

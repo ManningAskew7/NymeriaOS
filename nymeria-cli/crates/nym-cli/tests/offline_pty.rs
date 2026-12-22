@@ -10,7 +10,7 @@ mod support;
 
 use std::path::Path;
 
-use nym_testkit::backend::{MockBackend, Reply};
+use nym_testkit::backend::{LiveStream, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
 use serde_json::json;
 use support::{HEALTH, READY, TOKEN, WAIT, assert_restored, fresh_home, serve, start};
@@ -83,6 +83,43 @@ fn a_launch_whose_backend_is_gone_names_one_that_answers_elsewhere_and_login_goe
 }
 
 #[test]
+fn a_launch_that_ends_for_its_address_names_the_other_backend_under_the_error() {
+    // The address is this run's own, so the launch does not wait for it.
+    let other = MockBackend::start();
+    let _feed = serve(&other);
+    let url = other.base_url().replace("localhost", "127.0.0.1");
+    let port = url.rsplit(':').next().expect("a port").to_owned();
+    let test = "offline-exit-hint";
+    save_login(&fresh_home(test), "http://127.0.0.1:1");
+    let session = start(
+        test,
+        "--api-url http://127.0.0.1:1",
+        &[("API_PORT", &port), ("NYMERIA_CLI_API_KEY", TOKEN)],
+        160,
+        30,
+    );
+    session.wait_for_text("exit=1", WAIT);
+    assert_restored(&session);
+    let after = support::after_the_shell_line(&session);
+    let error = after
+        .iter()
+        .position(|line| {
+            line.starts_with("Error: Cannot reach http://127.0.0.1:1 (set by --api-url)")
+        })
+        .unwrap_or_else(|| panic!("no error in {after:#?}"));
+    assert_eq!(
+        after[error + 1],
+        format!("A backend answers at {url}. If that is the one you meant, pass --api-url {url}."),
+        "{after:#?}"
+    );
+    assert_eq!(after[error + 2], "exit=1");
+    let asked = other.requests();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].path, "/health");
+    assert_eq!(asked[0].header("authorization"), None);
+}
+
+#[test]
 fn a_backend_that_answers_with_a_failure_reads_api_error_until_it_is_up() {
     let backend = MockBackend::start();
     let _feed = serve(&backend);
@@ -101,6 +138,30 @@ fn a_backend_that_answers_with_a_failure_reads_api_error_until_it_is_up() {
     backend.respond("GET", "/health", Reply::json(200, HEALTH));
     session.wait_for_text(READY, WAIT);
     session.wait_for("the error gone", WAIT, |emu| emu.count("api error") == 0);
+    leave(session);
+}
+
+#[test]
+fn a_session_whose_backend_goes_behind_a_failing_proxy_reads_api_error() {
+    let backend = MockBackend::start();
+    let feed = serve(&backend);
+    let test = "offline-feed-error";
+    fresh_home(test);
+    let session = support::start_connected(test, &backend, "-r thread-1", 120, 30);
+    session.wait_for_text(READY, WAIT);
+    let stopped = || Reply::raw(502, "text/html", "<html>Bad Gateway");
+    backend.respond("GET", "/autonomous/stream", stopped());
+    feed.cut();
+    session.wait_for("api error on the bar", WAIT, |emu| {
+        let screen = emu.screen_text().join("\n");
+        screen.contains("api error") && !screen.contains("disconnected")
+    });
+    let back = LiveStream::new();
+    backend.respond("GET", "/autonomous/stream", Reply::live(&back));
+    session.wait_for("the error gone", WAIT, |emu| {
+        let screen = emu.screen_text().join("\n");
+        screen.contains("| api ") && !screen.contains("api error")
+    });
     leave(session);
 }
 
@@ -196,11 +257,7 @@ fn a_token_that_dies_under_a_session_is_named_as_the_trouble_with_what_to_do() {
     session.wait_for_text("Token from", WAIT);
     let shown = flat(&session);
     assert!(
-        shown.contains("Address from NYMERIA_API_URL from the environment"),
-        "{shown}"
-    );
-    assert!(
-        shown.contains("Token from NYMERIA_CLI_API_KEY from the environment"),
+        shown.contains("Address from NYMERIA_API_URL Token from NYMERIA_CLI_API_KEY "),
         "{shown}"
     );
     assert!(!shown.contains(TOKEN), "{shown}");

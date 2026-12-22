@@ -43,6 +43,7 @@ fn the_version_is_printed_within_20_ms() {
         let output = Command::new(NYM)
             .arg("--version")
             .env_clear()
+            .env("NYM_NEARBY_PORT", "1")
             .stdin(Stdio::null())
             .output()
             .expect("run nym");

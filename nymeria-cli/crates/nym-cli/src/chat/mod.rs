@@ -35,7 +35,6 @@ mod script_io;
 mod stream_io;
 mod watch_io;
 
-use std::io::IsTerminal as _;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -102,16 +101,8 @@ enum Program {
 
 /// Runs the session until the user leaves.
 pub fn run(args: &Args, settings: Settings) -> ExitCode {
-    // Before anything is drawn: a terminal that takes no escape sequences
-    // would show every frame as text (D182).
-    if let Some(reason) =
-        nym_term::caps::unusable(Platform::CURRENT, |name| std::env::var(name).ok())
-    {
-        stdio::err_line(&format!(
-            "Error: {reason}, so the interactive session cannot be drawn here; nym -m TEXT sends \
-             one message and nym list lists the threads."
-        ));
-        return ExitCode::from(app::USAGE);
+    if let Err(status) = app::check_terminal() {
+        return ExitCode::from(status);
     }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -218,25 +209,12 @@ enum Report {
 
 #[allow(clippy::too_many_lines)] // One loop: every source the session listens to, in one place.
 async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
-    // Both ends, checked here: the input library falls back to the
-    // controlling terminal when standard input is not one, and the session
-    // would then draw into whatever file or pipe standard output is.
-    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
-        return Err(
-            "the interactive session needs a terminal on standard input and output; use -m to \
-             send one message"
-                .to_owned(),
-        );
-    }
     // Handlers first: a signal that arrives once the terminal is in raw mode
     // must find them installed, or the default action kills the process
     // with the terminal still raw.
     let mut signals = Signals::install().map_err(|error| format!("could not start: {error}"))?;
     let look = Look::detect(args);
-    let modes = Modes {
-        title: look.info.title,
-        ..Modes::for_platform(Platform::CURRENT)
-    };
+    let modes = Modes::for_terminal(Platform::CURRENT, &look.info);
     let (written_sender, mut written) = mpsc::unbounded_channel::<bool>();
     let terminal = Terminal::enter(modes, move |ok| {
         let _ = written_sender.send(ok);

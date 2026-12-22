@@ -1,18 +1,20 @@
 //! What a launch does: reads the settings, picks the mode, and runs it.
 
 use std::future::Future;
-use std::io::Read as _;
+use std::io::{IsTerminal as _, Read as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use nym_protocol::Client;
+use nym_term::caps::{Platform, Unusable, unusable};
 
 use crate::args::{Args, Command};
 use crate::config::{
     Ambient, CliConfig, Connection, EnvFiles, cli_config_path, install_root, resolve,
 };
+use crate::connect::{self, Live};
 use crate::local_signin::LocalSignIn;
-use crate::nearby::Nearby;
+use crate::nearby::{self, Nearby};
 use crate::signals::Signals;
 use crate::threads::{self, ThreadRef};
 use crate::{chat, export_mode, list, oneshot, stdio};
@@ -95,6 +97,37 @@ pub fn fail(reason: &str) -> u8 {
     FAILED
 }
 
+/// Whether a session can be drawn here, asked before anything is. When not,
+/// the reason is said and `Err` carries the exit status.
+///
+/// The streams come first: without a terminal, what `TERM` says is not what
+/// is wrong. Both of them: the input library falls back to the controlling
+/// terminal when standard input is not one, and the session would then draw
+/// into whatever file or pipe standard output is.
+pub fn check_terminal() -> Result<(), u8> {
+    if !(std::io::stdin().is_terminal() && std::io::stdout().is_terminal()) {
+        return Err(fail(
+            "the interactive session needs a terminal on standard input and output; use -m to \
+             send one message",
+        ));
+    }
+    // One that takes no escape sequences would show every frame as text
+    // (D182).
+    let reason = match unusable(Platform::CURRENT, |name| std::env::var(name).ok()) {
+        None => return Ok(()),
+        Some(Unusable::Dumb) => {
+            "TERM is dumb, so the interactive session cannot be drawn here; nym -m TEXT sends one \
+             message and nym list lists the threads."
+        }
+        Some(Unusable::Unset) => {
+            "TERM is not set, so the interactive session cannot be drawn here; try \
+             TERM=xterm-256color nym, or nym -m TEXT to send one message."
+        }
+    };
+    fail(reason);
+    Err(USAGE)
+}
+
 /// The one-shot message: the argument, or all of standard input for `-`,
 /// without surrounding whitespace.
 fn read_message(argument: &str) -> Result<String, String> {
@@ -143,6 +176,23 @@ pub async fn unless_signalled<T>(
         number = signals.next() => Err(number),
         value = work => Ok(value),
     }
+}
+
+/// Connects for a mode that ends when it cannot, and says what the user
+/// should know once. The error is what to show.
+pub async fn connect(settings: &Settings) -> Result<Live, String> {
+    let connection = &settings.connection;
+    let live = match connect::connect(connection, settings.local.as_ref()).await {
+        Ok(live) => live,
+        Err(problem) => {
+            let address = &connection.api_url.value;
+            return Err(nearby::last_words(&settings.nearby, address, problem).await);
+        }
+    };
+    for warning in &live.warnings {
+        stdio::err_line(warning);
+    }
+    Ok(live)
 }
 
 /// Which thread a launch works on.

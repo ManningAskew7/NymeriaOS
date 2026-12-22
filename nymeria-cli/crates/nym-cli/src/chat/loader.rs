@@ -23,7 +23,7 @@ use crate::config::{Connection, Origin, Sourced};
 use crate::connect::{Backend, Problem, ProblemKind, connect};
 use crate::local_signin::LocalSignIn;
 use crate::login::Secret;
-use crate::nearby::Nearby;
+use crate::nearby::{self, Nearby};
 use crate::threads::ThreadRef;
 
 /// How often a backend that is not there yet is tried again.
@@ -56,7 +56,9 @@ pub async fn load(
 ) {
     let look = async |problem_with: Backend| {
         if problem_with != Backend::Fine
-            && let Some(address) = nearby.look(&connection.api_url.value, None).await
+            && let Some(address) = nearby
+                .look(&connection.api_url.value, None, nearby::BESIDE)
+                .await
         {
             let _ = updates.send(Update::Nearby(address));
         }
@@ -85,7 +87,9 @@ pub async fn load(
                     return;
                 }
                 ProblemKind::Fatal => {
-                    let _ = updates.send(Update::Fatal(problem.message));
+                    let address = &connection.api_url.value;
+                    let reason = nearby::last_words(&nearby, address, problem).await;
+                    let _ = updates.send(Update::Fatal(reason));
                     return;
                 }
             },

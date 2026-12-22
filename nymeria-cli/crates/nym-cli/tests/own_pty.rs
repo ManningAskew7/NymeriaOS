@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use nym_testkit::backend::{LiveStream, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
+use nym_testkit::script::executable;
 use serde_json::{Value, json};
 use support::{IDLE_BAR, READY, REPLY, WAIT, assert_restored, fresh_home, serve};
 
@@ -44,11 +45,6 @@ fi
 printf '\033[?1049l'
 echo 'closed' >> "$record"
 "#;
-
-fn executable(path: &Path, text: &str) {
-    std::fs::write(path, text).expect("write the script");
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-}
 
 /// A connected session on the fixture thread, with `environment` on top.
 fn open(test: &str, backend: &MockBackend, environment: &[(&str, &str)]) -> PtySession {

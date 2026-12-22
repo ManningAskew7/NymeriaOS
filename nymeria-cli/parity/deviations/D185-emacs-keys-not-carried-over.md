@@ -18,7 +18,7 @@ Alt+C turns a word into Python's title case, which starts anew after a digit (`3
 
 ## Rust client
 
-- The keys above do nothing. Carried over since milestone 7: Ctrl+T, Alt+U, Alt+L, Alt+C, Alt+< and Alt+>, and Page Up and Page Down for the history.
+- The keys above do nothing. Carried over since milestone 7: Ctrl+T, Alt+U, Alt+L, Alt+C, Alt+< and Alt+>, and Page Up and Page Down for the history. A kitty key report names the key without its Shift, so Alt+Shift with `,` and `.` count as Alt+< and Alt+> (a US keyboard), and Alt+Shift with `<` as Alt+> (a German one and its kin, where Shift and the `<` key make the `>`).
 - Alt+C leaves the letters after a digit lower-case (`3rd` stays), as readline does. A word is the one Alt+F and Alt+D already take: letters of any script, digits and `_`.
 - A large paste (D29) is one element for Ctrl+T, and Alt+U, Alt+L and Alt+C leave its text as it is.
 - The page keys act only without a modifier: with Shift or Ctrl they often scroll the terminal.

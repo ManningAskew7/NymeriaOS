@@ -2,7 +2,7 @@
 
 - **Area:** Status bar
 - **Status:** implemented
-- **State:** `nym-render` `status.rs` (`fit`, the `context_bar` segment) and `overview.rs` (`StatusInput::from_overview`); tests `transcript_properties.rs` (`the_bar_drops_by_priority_and_keeps_its_notice`), `overview_inputs.rs`, snapshots `transcript_snapshots__status_bar_*`. The startup values are user-facing once the app slice fills the bar with `StatusInput::from_overview`.
+- **State:** `nym-render` `status.rs` (`fit`, the `context_bar` segment) and `overview.rs` (`StatusInput::from_overview`), `nym-cli` `chat/screen.rs` (`status_input`, `thread_title`); tests `transcript_properties.rs` (`the_bar_drops_by_priority_and_keeps_its_notice`), `overview_inputs.rs`, `chat/screen.rs` (`the_short_id_stands_in_only_where_no_title_is_known`), `tests/session_pty.rs` (`a_thread_the_overview_has_no_title_for_keeps_the_listed_one`), snapshots `transcript_snapshots__status_bar_*`.
 
 ## Python client
 
@@ -14,7 +14,7 @@
 
 - A notice that fits whole in what remains is shown; a longer one still needs four cells.
 - On an ASCII terminal the context bar draws `#` and `-`.
-- At startup the bar takes from the thread overview what it knows: the title (the id's first eight characters when it has none, so a new thread shows `New Chat`, the server's default title), the model, the reasoning setting labelled as `/think` labels it (`think high`, `think on` for adaptive thinking at the model's own effort), and the context figures. The last turn's rate and price still wait for a turn this session sees.
+- At startup the bar takes from the thread overview what it knows: the title (a new thread shows `New Chat`, the server's default title), the model, the reasoning setting labelled as `/think` labels it (`think high`, `think on` for adaptive thinking at the model's own effort), and the context figures. The last turn's rate and price still wait for a turn this session sees. Where the overview has no title (it could not be read, or its thread section failed) the thread list's stands in, and only without that one the id's first eight characters.
 
 ## Why
 

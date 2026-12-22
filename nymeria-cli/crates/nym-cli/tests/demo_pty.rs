@@ -22,19 +22,21 @@ than any reasonable terminal width so that it has to wrap.\", \"Hello\", \"world
 /// line of its own, the way a client is started from a prompt with earlier
 /// output above it.
 fn start(tick_ms: &str, resize: &str, columns: u16, rows: u16) -> PtySession {
-    let script = format!(
-        "printf '\\033]0;{SHELL_TITLE}\\007before the client\\n'; {NYM} demo; echo \"exit=$?\"; stty \
-         -a"
-    );
-    let session = PtySession::spawn(
-        "/bin/sh",
-        &["-c", &script],
+    let session = start_with(
         &[("NYM_DEMO_TICK_MS", tick_ms), ("NYM_DEMO_RESIZE", resize)],
         columns,
         rows,
     );
     session.wait_for_text("ready", WAIT);
     session
+}
+
+fn start_with(environment: &[(&str, &str)], columns: u16, rows: u16) -> PtySession {
+    let script = format!(
+        "printf '\\033]0;{SHELL_TITLE}\\007before the client\\n'; {NYM} demo; echo \"exit=$?\"; stty \
+         -a"
+    );
+    PtySession::spawn("/bin/sh", &["-c", &script], environment, columns, rows)
 }
 
 /// The demo named the window while it ran, and the shell's title is back.
@@ -167,6 +169,32 @@ fn leaving_restores_the_terminal_and_leaves_no_footer() {
     );
     drop(emu);
     assert_title_put_back(&session);
+}
+
+#[test]
+fn the_demo_checks_the_terminal_as_the_session_does() {
+    // The Linux console prints title sequences as text: none is written.
+    let mut session = start_with(&[("TERM", "linux")], 70, 20);
+    session.wait_for_text("ready", WAIT);
+    session.send(b"\x04");
+    session.wait_for_text("exit=0", WAIT);
+    {
+        let emu = session.emu();
+        assert_eq!(
+            emu.titles(),
+            vec![Some(SHELL_TITLE.to_owned())],
+            "only the shell's own"
+        );
+        let raw = String::from_utf8_lossy(emu.raw());
+        assert!(!raw.contains("\x1b[22;0t") && !raw.contains("\x1b[23;0t"));
+    }
+    // One that takes no sequences at all is refused before anything is drawn.
+    let session = start_with(&[("TERM", "dumb")], 70, 20);
+    session.wait_for_text("exit=2", WAIT);
+    let emu = session.emu();
+    let said = emu.copy_text();
+    assert!(said.contains("TERM is dumb"), "{said}");
+    assert_eq!(emu.count("engine demo"), 0, "{said}");
 }
 
 #[test]

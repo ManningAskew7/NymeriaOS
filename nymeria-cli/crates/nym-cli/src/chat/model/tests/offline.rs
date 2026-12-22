@@ -102,7 +102,7 @@ fn a_health_check_answered_with_a_failure_reads_api_error_until_something_answer
     assert!(ok(&chat), "a good check");
 
     let mut chat = failed();
-    chat.feed(FeedItem::Down, at(2));
+    chat.feed(FeedItem::Down(None), at(2));
     assert_eq!(chat.connection(), LinkState::Error, "it still answers");
     assert!(chat.feed(FeedItem::Up, at(3)).is_some(), "news: a repaint");
     assert!(ok(&chat), "the feed is back");
@@ -119,9 +119,46 @@ fn a_health_check_answered_with_a_failure_reads_api_error_until_something_answer
 
     // Nothing answered: the feed says whether the session is connected.
     let mut chat = ready();
-    chat.feed(FeedItem::Down, at(2));
+    chat.feed(FeedItem::Down(None), at(2));
     doctor(&mut chat, Err(Backend::Silent));
     assert_eq!(chat.connection(), LinkState::Disconnected);
+}
+
+#[test]
+fn a_lost_feed_reads_as_what_its_reconnect_finds() {
+    // SB23, where only the feed is lost.
+    let mut chat = ready();
+    chat.feed(FeedItem::Up, at(1));
+    assert!(chat.feed(FeedItem::Down(None), at(2)).is_some());
+    assert_eq!(
+        chat.connection(),
+        LinkState::Disconnected,
+        "nothing is known yet"
+    );
+    assert!(
+        chat.feed(FeedItem::Down(Some(Backend::Failing)), at(3))
+            .is_some(),
+        "news: a repaint"
+    );
+    assert_eq!(chat.connection(), LinkState::Error);
+    assert_eq!(
+        chat.feed(FeedItem::Down(Some(Backend::Failing)), at(4)),
+        None,
+        "the same again is not"
+    );
+    // The proxy is gone too.
+    assert!(
+        chat.feed(FeedItem::Down(Some(Backend::Silent)), at(5))
+            .is_some()
+    );
+    assert_eq!(chat.connection(), LinkState::Disconnected);
+    chat.feed(FeedItem::Down(Some(Backend::Failing)), at(6));
+    // A refused token is no failure of the backend's (D191).
+    chat.feed(FeedItem::Down(Some(Backend::Fine)), at(7));
+    assert_eq!(chat.connection(), LinkState::Disconnected);
+    chat.feed(FeedItem::Down(Some(Backend::Failing)), at(8));
+    assert!(chat.feed(FeedItem::Up, at(9)).is_some());
+    assert!(matches!(chat.connection(), LinkState::Ok { .. }));
 }
 
 // ----- what is said while it waits ----------------------------------------------
@@ -178,8 +215,8 @@ fn doctor_api_names_where_the_address_and_the_token_came_from() {
         (
             Source::Env("NYMERIA_API_URL"),
             Some(Source::Env("NYMERIA_SERVICE_TOKEN")),
-            "NYMERIA_API_URL from the environment",
-            "NYMERIA_SERVICE_TOKEN from the environment",
+            "NYMERIA_API_URL",
+            "NYMERIA_SERVICE_TOKEN",
         ),
         (
             Source::Port(Box::new(file("API_PORT"))),

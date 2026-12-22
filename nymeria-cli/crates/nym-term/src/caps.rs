@@ -65,7 +65,8 @@ pub struct TerminalInfo {
     /// The clear-scrollback sequence (`CSI 3 J`) is honored. When false a
     /// replay clears the screen only, and a resize never replays on its own.
     pub clears_scrollback: bool,
-    /// Running inside tmux or Zellij.
+    /// Running inside tmux, Zellij or (as far as the environment tells)
+    /// GNU screen.
     pub multiplexer: bool,
     /// Running over SSH.
     pub remote: bool,
@@ -138,7 +139,11 @@ impl TerminalInfo {
         let brand = Brand::detect(&get, &term);
         let tmux = get("TMUX").is_some();
         let zellij = get("ZELLIJ").is_some();
-        let multiplexer = tmux || zellij;
+        // Either sign of GNU screen counts: sudo drops STY, and its TERM can
+        // be configured. A terminal started from inside screen inherits STY
+        // too; a wrong guess only costs extras and a replay.
+        let screen = (term.starts_with("screen") || get("STY").is_some()) && !tmux;
+        let multiplexer = tmux || zellij || screen;
         let remote = get("SSH_CONNECTION").is_some() || get("SSH_TTY").is_some();
 
         let mut info = Self::conservative();
@@ -147,7 +152,7 @@ impl TerminalInfo {
         // A brand inherited into a multiplexer says nothing about the colors
         // the multiplexer passes through.
         let color_brand = if multiplexer { Brand::Unknown } else { brand };
-        info.color = detect_color(&get, &term, color_brand, platform);
+        info.color = detect_color(&get, &term, color_brand, screen, platform);
         info.unicode = detect_unicode(&get);
         // `on`, `auto` and anything else leave the brackets on: this client
         // has no probe to run (TH08), and a typo must not switch them off.
@@ -155,30 +160,28 @@ impl TerminalInfo {
             !get("NYMERIA_CLI_SYNC_OUTPUT").is_some_and(|value| is_off(&value));
         info.animation = !get("NYMERIA_CLI_ANIMATION").is_some_and(|value| is_off(&value));
         let family = term.split('-').next().unwrap_or_default();
-        info.title =
-            platform != Platform::Windows && !matches!(family, "" | "dumb" | "linux" | "eterm");
+        info.title = platform != Platform::Windows && !matches!(family, "dumb" | "linux" | "eterm");
 
         // Inside a multiplexer the brand variables describe whichever terminal
         // the multiplexer's server was started from, which may be long gone,
         // and the multiplexer sits between the client and the real terminal
         // anyway. So the extras that depend on the brand stay off there.
-        let modern = !multiplexer
-            && matches!(
-                brand,
-                Brand::Kitty
-                    | Brand::Ghostty
-                    | Brand::WezTerm
-                    | Brand::Iterm
-                    | Brand::Alacritty
-                    | Brand::Vte
-                    | Brand::WindowsTerminal
-                    | Brand::VsCode
-                    | Brand::Konsole
-            );
-        info.hyperlinks = modern;
+        let modern = matches!(
+            brand,
+            Brand::Kitty
+                | Brand::Ghostty
+                | Brand::WezTerm
+                | Brand::Iterm
+                | Brand::Alacritty
+                | Brand::Vte
+                | Brand::WindowsTerminal
+                | Brand::VsCode
+                | Brand::Konsole
+        );
+        info.hyperlinks = modern && !multiplexer;
         // A refusal needs both signs: a tmux over SSH also calls itself
         // `screen`, and a terminal started from inside screen inherits STY.
-        let gnu_screen = term.starts_with("screen") && get("STY").is_some() && !tmux;
+        let surely_screen = term.starts_with("screen") && get("STY").is_some();
         info.clipboard = if get("NYM_CLIPBOARD").as_deref() == Some("osc52") {
             // The user's word that the terminal takes them; tmux still needs
             // its own route.
@@ -189,9 +192,9 @@ impl TerminalInfo {
             }
         } else if tmux {
             Clipboard::Tmux
-        } else if gnu_screen {
+        } else if surely_screen {
             Clipboard::Refused("GNU screen drops clipboard writes")
-        } else if multiplexer {
+        } else if zellij {
             Clipboard::Unknown
         } else {
             match brand {
@@ -216,7 +219,9 @@ impl TerminalInfo {
                 _ => Clipboard::Unknown,
             }
         };
-        info.reflow = if modern || multiplexer || brand == Brand::AppleTerminal {
+        // Where only a sign of GNU screen speaks for it the cautious answer
+        // stays: the terminal may be an xterm, which cuts rows.
+        info.reflow = if modern || tmux || zellij || brand == Brand::AppleTerminal {
             Reflow::Rewraps
         } else {
             Reflow::Truncates
@@ -225,10 +230,8 @@ impl TerminalInfo {
         // brand variables arrive, so "unknown" is usually a modern terminal,
         // and nearly all of them honor the sequence. The exceptions matter:
         // a replay on a terminal that keeps its scrollback prints the
-        // transcript a second time, so here either sign of GNU screen is
-        // enough: a wrong guess only costs a replay.
-        let maybe_screen = (term.starts_with("screen") || get("STY").is_some()) && !tmux;
-        info.clears_scrollback = !zellij && !maybe_screen && term != "dumb";
+        // transcript a second time.
+        info.clears_scrollback = !zellij && !screen;
         // Where no paste event arrives: console input records on Windows,
         // and the Linux console, which ignores bracketed paste. Elsewhere a
         // terminal that ignores it too can be named with NYM_PASTE_BURST.
@@ -241,15 +244,23 @@ impl TerminalInfo {
     }
 }
 
+/// Why a terminal cannot draw the interactive session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unusable {
+    /// `TERM` is `dumb`: it shows escape sequences as text.
+    Dumb,
+    /// `TERM` is empty or not set, so nothing says what the terminal takes.
+    Unset,
+}
+
 /// Why this terminal cannot draw the interactive session, or `None` when
-/// it can: `TERM` is `dumb`, or (off Windows, where no shell sets it)
-/// empty. The words name the variable for the user.
+/// it can. An unset `TERM` says nothing on Windows, where no shell sets it.
 #[must_use]
-pub fn unusable(platform: Platform, env: impl Fn(&str) -> Option<String>) -> Option<&'static str> {
+pub fn unusable(platform: Platform, env: impl Fn(&str) -> Option<String>) -> Option<Unusable> {
     let term = env("TERM").unwrap_or_default();
     match term.trim() {
-        term if term.eq_ignore_ascii_case("dumb") => Some("TERM is dumb"),
-        "" if platform != Platform::Windows => Some("TERM is not set"),
+        term if term.eq_ignore_ascii_case("dumb") => Some(Unusable::Dumb),
+        "" if platform != Platform::Windows => Some(Unusable::Unset),
         _ => None,
     }
 }
@@ -359,16 +370,17 @@ fn detect_color(
     get: &impl Fn(&str) -> Option<String>,
     term: &str,
     brand: Brand,
+    screen: bool,
     platform: Platform,
 ) -> ColorDepth {
     // NO_COLOR wins over everything, as its convention requires.
     if get("NO_COLOR").is_some() {
         return ColorDepth::None;
     }
-    // `CLICOLOR_FORCE` stands in for an unset `FORCE_COLOR`; its own
-    // convention reads `0` as "do not force", not as "no color".
-    let force = get("FORCE_COLOR").or_else(|| get("CLICOLOR_FORCE").filter(|value| !is_off(value)));
-    if let Some(force) = force {
+    // `CLICOLOR_FORCE` is not read: it asks for color where there would be
+    // none, and only NO_COLOR and FORCE_COLOR, which outrank it, answer
+    // "none" here (D161).
+    if let Some(force) = get("FORCE_COLOR") {
         return match force.as_str() {
             "0" | "false" => ColorDepth::None,
             "1" | "true" => ColorDepth::Ansi16,
@@ -376,11 +388,10 @@ fn detect_color(
             _ => ColorDepth::TrueColor,
         };
     }
-    if term == "dumb" {
-        return ColorDepth::None;
-    }
+    // GNU screen inherits the variable from the terminal around it and drops
+    // the colors it promises.
     let colorterm = get("COLORTERM").unwrap_or_default();
-    if colorterm == "truecolor" || colorterm == "24bit" {
+    if (colorterm == "truecolor" || colorterm == "24bit") && !screen {
         return ColorDepth::TrueColor;
     }
     // Written blind (D140): Windows Terminal is a brand below; the console
@@ -476,7 +487,6 @@ mod tests {
             detect(&[("TERM", "screen-256color"), ("TMUX", "/tmp/t,1,0")]).clears_scrollback,
             "tmux also calls itself screen, and does clear"
         );
-        assert!(!detect(&[("TERM", "dumb")]).clears_scrollback);
         assert!(!detect(&[("ZELLIJ", "0"), ("TERM", "xterm-256color")]).clears_scrollback);
     }
 
@@ -488,7 +498,6 @@ mod tests {
             ("FORCE_COLOR", "3"),
         ]);
         assert_eq!(info.color, ColorDepth::None);
-        assert_eq!(detect(&[("TERM", "dumb")]).color, ColorDepth::None);
         assert_eq!(
             detect(&[("NO_COLOR", ""), ("COLORTERM", "truecolor")]).color,
             ColorDepth::TrueColor,
@@ -507,8 +516,9 @@ mod tests {
             ColorDepth::Ansi256
         );
         assert_eq!(
-            detect(&[("FORCE_COLOR", "1"), ("TERM", "dumb")]).color,
-            ColorDepth::Ansi16
+            detect(&[("FORCE_COLOR", "1"), ("TERM", "xterm-256color")]).color,
+            ColorDepth::Ansi16,
+            "the user's word on the depth, lower than the terminal's too"
         );
         assert_eq!(
             detect(&[("FORCE_COLOR", "0"), ("COLORTERM", "24bit")]).color,
@@ -569,6 +579,69 @@ mod tests {
         assert!(zellij.multiplexer);
         assert!(!zellij.hyperlinks && !zellij.clears_scrollback);
         assert_eq!(zellij.clipboard, Clipboard::Unknown);
+    }
+
+    #[test]
+    fn gnu_screen_is_a_multiplexer_whichever_way_it_shows() {
+        // Screen passes on neither a link nor a 24-bit color, whatever the
+        // terminal it was started from could do. It shows by its own TERM
+        // (sudo drops STY) or by STY (its TERM can be configured).
+        for screen in [
+            &[("STY", "1234.pts-0.host"), ("TERM", "screen-256color")][..],
+            &[("STY", "1234.pts-0.host"), ("TERM", "xterm-256color")][..],
+            &[("TERM", "screen-256color")][..],
+        ] {
+            for terminal in [
+                ("KITTY_WINDOW_ID", "1"),
+                ("VTE_VERSION", "7600"),
+                ("COLORTERM", "truecolor"),
+                ("COLORTERM", "24bit"),
+            ] {
+                let mut vars = screen.to_vec();
+                vars.push(terminal);
+                let info = detect(&vars);
+                assert!(info.multiplexer, "{vars:?}");
+                assert!(!info.hyperlinks, "{vars:?}");
+                assert_eq!(info.color, ColorDepth::Ansi256, "{vars:?}");
+            }
+        }
+        let plain = [
+            ("STY", "1234.pts-0.host"),
+            ("TERM", "screen"),
+            ("COLORTERM", "truecolor"),
+        ];
+        assert_eq!(
+            detect(&plain).color,
+            ColorDepth::Ansi16,
+            "its TERM names no more"
+        );
+        let mut forced = plain.to_vec();
+        forced.push(("FORCE_COLOR", "3"));
+        assert_eq!(
+            detect(&forced).color,
+            ColorDepth::TrueColor,
+            "the user's word: screen 5 can be set to pass 24-bit color"
+        );
+        assert_eq!(
+            detect(&[
+                ("TMUX", "/tmp/t,1,0"),
+                ("TERM", "screen-256color"),
+                ("COLORTERM", "truecolor")
+            ])
+            .color,
+            ColorDepth::TrueColor,
+            "tmux calls itself screen, and fits 24-bit color to the terminal outside"
+        );
+        assert_eq!(
+            detect(&[("STY", "1234.pts-0.host"), ("KITTY_WINDOW_ID", "1")]).reflow,
+            Reflow::Rewraps,
+            "both re-wrap"
+        );
+        assert_eq!(
+            detect(&[("STY", "1234.pts-0.host"), ("TERM", "xterm")]).reflow,
+            Reflow::Truncates,
+            "an xterm started from inside screen cuts rows"
+        );
     }
 
     #[test]
@@ -663,7 +736,6 @@ mod tests {
         assert_eq!(windows(&[("NO_COLOR", "1")]), ColorDepth::None);
         assert_eq!(windows(&[("FORCE_COLOR", "1")]), ColorDepth::Ansi16);
         assert_eq!(windows(&[("FORCE_COLOR", "2")]), ColorDepth::Ansi256);
-        assert_eq!(windows(&[("TERM", "dumb")]), ColorDepth::None);
         assert_eq!(
             detect_on(Platform::Unix, &[]).color,
             ColorDepth::Ansi16,
@@ -734,41 +806,48 @@ mod tests {
     }
 
     #[test]
-    fn clicolor_force_forces_color_as_force_color_does() {
-        assert_eq!(
-            detect(&[("CLICOLOR_FORCE", "1"), ("TERM", "dumb")]).color,
-            ColorDepth::Ansi16
-        );
-        assert_eq!(
-            detect(&[("CLICOLOR_FORCE", "2")]).color,
-            ColorDepth::Ansi256
-        );
-        assert_eq!(
-            detect(&[("CLICOLOR_FORCE", "3")]).color,
-            ColorDepth::TrueColor
-        );
-        assert_eq!(
-            detect(&[("CLICOLOR_FORCE", "0"), ("TERM", "xterm-256color")]).color,
-            ColorDepth::Ansi256,
-            "0 does not force, and is not \"no color\" either"
-        );
-        assert_eq!(
-            detect(&[("CLICOLOR_FORCE", "3"), ("FORCE_COLOR", "1")]).color,
-            ColorDepth::Ansi16,
-            "FORCE_COLOR decides when both are set"
-        );
-        assert_eq!(
-            detect(&[("CLICOLOR_FORCE", "1"), ("NO_COLOR", "1")]).color,
-            ColorDepth::None,
-            "NO_COLOR still wins"
-        );
+    fn clicolor_force_never_changes_the_depth_the_terminal_names() {
+        for value in ["0", "1", "2", "3", "yes"] {
+            let forced = |vars: &[(&str, &str)]| {
+                let mut vars = vars.to_vec();
+                vars.push(("CLICOLOR_FORCE", value));
+                detect(&vars).color
+            };
+            assert_eq!(
+                forced(&[("COLORTERM", "truecolor")]),
+                ColorDepth::TrueColor,
+                "{value}: it asks for color, not for less of it"
+            );
+            assert_eq!(
+                forced(&[("TERM", "xterm-256color")]),
+                ColorDepth::Ansi256,
+                "{value}"
+            );
+            assert_eq!(forced(&[("TERM", "xterm")]), ColorDepth::Ansi16, "{value}");
+            assert_eq!(
+                forced(&[("NO_COLOR", "1"), ("COLORTERM", "truecolor")]),
+                ColorDepth::None,
+                "{value}: NO_COLOR still wins"
+            );
+            assert_eq!(
+                forced(&[("FORCE_COLOR", "0"), ("COLORTERM", "truecolor")]),
+                ColorDepth::None,
+                "{value}: so does FORCE_COLOR"
+            );
+        }
     }
 
     #[test]
     fn the_title_is_set_where_the_terminal_takes_it() {
         assert!(detect(&[("TERM", "xterm-256color")]).title);
         assert!(detect(&[("TERM", "screen")]).title);
-        for titleless in ["linux", "linux-16color", "eterm", "eterm-color", "dumb", ""] {
+        for titleless in [
+            "linux",
+            "linux-16color",
+            "eterm",
+            "eterm-color",
+            "dumb-emacs-ansi",
+        ] {
             assert!(!detect(&[("TERM", titleless)]).title, "{titleless:?}");
         }
         assert!(
@@ -792,17 +871,17 @@ mod tests {
         };
         assert_eq!(
             unusable(Platform::Unix, &[("TERM", "dumb")]),
-            Some("TERM is dumb")
+            Some(Unusable::Dumb)
         );
         assert_eq!(
             unusable(Platform::Mac, &[("TERM", "DUMB ")]),
-            Some("TERM is dumb")
+            Some(Unusable::Dumb)
         );
         assert_eq!(
             unusable(Platform::Unix, &[("TERM", "")]),
-            Some("TERM is not set")
+            Some(Unusable::Unset)
         );
-        assert_eq!(unusable(Platform::Unix, &[]), Some("TERM is not set"));
+        assert_eq!(unusable(Platform::Unix, &[]), Some(Unusable::Unset));
         assert_eq!(unusable(Platform::Unix, &[("TERM", "xterm")]), None);
         assert_eq!(
             unusable(Platform::Windows, &[]),
@@ -811,7 +890,7 @@ mod tests {
         );
         assert_eq!(
             unusable(Platform::Windows, &[("TERM", "dumb")]),
-            Some("TERM is dumb")
+            Some(Unusable::Dumb)
         );
     }
 }

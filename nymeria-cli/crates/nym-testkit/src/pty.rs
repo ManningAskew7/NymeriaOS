@@ -9,6 +9,40 @@ use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system}
 
 use crate::emu::Emu;
 
+/// What a developer's shell says of its own terminal and programs. A
+/// program under test does not see it, nor any variable of the client's own
+/// (`NYM_*`, `NYMERIA_*`): what it does would depend on whose machine the
+/// tests run on. A test passes the ones it is about.
+const THE_SHELLS_OWN: [&str; 27] = [
+    "ALACRITTY_WINDOW_ID",
+    "API_PORT",
+    "CLICOLOR_FORCE",
+    "COLORTERM",
+    "DISPLAY",
+    "EDITOR",
+    "FORCE_COLOR",
+    "GHOSTTY_RESOURCES_DIR",
+    "KITTY_WINDOW_ID",
+    "KONSOLE_VERSION",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LESS",
+    "NO_COLOR",
+    "PAGER",
+    "SSH_CONNECTION",
+    "SSH_TTY",
+    "STY",
+    "TERM_PROGRAM",
+    "TMUX",
+    "VISUAL",
+    "VTE_VERSION",
+    "WAYLAND_DISPLAY",
+    "WEZTERM_PANE",
+    "WT_SESSION",
+    "XTERM_VERSION",
+    "ZELLIJ",
+];
+
 /// A program running on a pseudo terminal.
 pub struct PtySession {
     master: Box<dyn MasterPty + Send>,
@@ -29,9 +63,9 @@ fn size(columns: u16, rows: u16) -> PtySize {
 impl PtySession {
     /// Starts `program` with `arguments` on a terminal of the given size.
     ///
-    /// The environment is inherited, except that the variables a terminal
-    /// multiplexer or a color override would set are removed, `TERM` is
-    /// pinned, and `environment` is applied on top.
+    /// The environment is inherited, except that what the developer's shell
+    /// says of its own terminal and of the client is removed and `TERM` and
+    /// `LANG` are pinned; `environment` is applied on top.
     ///
     /// # Panics
     ///
@@ -49,15 +83,13 @@ impl PtySession {
             .expect("open a pty");
         let mut command = CommandBuilder::new(program);
         command.args(arguments);
-        for name in [
-            "TMUX",
-            "ZELLIJ",
-            "NO_COLOR",
-            "FORCE_COLOR",
-            "TERM_PROGRAM",
-            "COLORTERM",
-        ] {
+        for name in THE_SHELLS_OWN {
             command.env_remove(name);
+        }
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(|name| name.starts_with("NYM")) {
+                command.env_remove(name);
+            }
         }
         command.env("TERM", "xterm-256color");
         command.env("LANG", "C.UTF-8");

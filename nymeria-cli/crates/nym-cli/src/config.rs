@@ -120,13 +120,26 @@ impl Source {
     pub fn is_explicit(&self) -> bool {
         matches!(self, Self::Flag(_) | Self::Env(_) | Self::EnvFile { .. })
     }
+
+    /// The source as a message puts it beside the value: `set by --api-url`,
+    /// `from the saved login`.
+    pub fn phrase(&self) -> String {
+        match self {
+            Self::Flag(_) | Self::Env(_) | Self::EnvFile { .. } | Self::Port(_) => {
+                format!("set by {self}")
+            }
+            Self::Saved | Self::Login | Self::Install | Self::Default => format!("from {self}"),
+        }
+    }
 }
 
+/// The setting's name alone, which says what it is: a flag, a variable (with
+/// its file, when one sets it), or the login.
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Flag(flag) => write!(f, "{flag}"),
-            Self::Env(var) => write!(f, "{var} from the environment"),
+            Self::Env(var) => write!(f, "{var}"),
             Self::EnvFile { var, path } => write!(f, "{var} in {}", path.display()),
             Self::Saved => f.write_str("the saved login"),
             Self::Port(set_in) => set_in.fmt(f),

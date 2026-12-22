@@ -27,7 +27,6 @@ use tokio::time::{Instant, sleep_until};
 
 use crate::app::{self, CLOSED_PIPE, FAILED, Settings, Target};
 use crate::args::{Args, Format};
-use crate::connect::connect;
 use crate::signals::Signals;
 use crate::turn_io::{self, TurnRequest, TurnUpdate};
 use crate::{stdio, threads};
@@ -48,12 +47,7 @@ pub async fn run(settings: &Settings, args: &Args, message: &str) -> u8 {
     // new thread belongs here, not to the turn: a signal must not let the
     // message go out after it.
     let setup = async {
-        let live = connect(&settings.connection, settings.local.as_ref())
-            .await
-            .map_err(|problem| problem.message)?;
-        for warning in &live.warnings {
-            stdio::err_line(warning);
-        }
+        let live = app::connect(settings).await?;
         let thread_id = match app::target(&live.client, args).await? {
             Target::Existing(thread) => thread.id,
             Target::New => {

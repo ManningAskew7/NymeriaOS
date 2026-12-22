@@ -215,7 +215,7 @@ fn the_fixture_overview_fills_the_panel_as_the_python_client_does() {
 fn the_fixture_overview_fills_the_bar_fields_it_knows() {
     let overview = Overview::parse(&fixture());
     assert_eq!(
-        StatusInput::from_overview(&overview.sections(), ID),
+        StatusInput::from_overview(&overview.sections()),
         StatusInput {
             thread: Some("Analyst".to_owned()),
             model: Some("claude-opus-5-5".to_owned()),
@@ -248,15 +248,9 @@ fn an_empty_overview_leaves_every_fact_out() {
         ["  Thread     c0ffee12", "  Backend    local · local"]
     );
     assert_eq!(
-        StatusInput::from_overview(&overview.sections(), ID),
-        StatusInput {
-            thread: Some("c0ffee12".to_owned()),
-            ..StatusInput::default()
-        }
-    );
-    assert_eq!(
-        StatusInput::from_overview(&overview.sections(), ""),
-        StatusInput::default()
+        StatusInput::from_overview(&overview.sections()),
+        StatusInput::default(),
+        "the id is not the overview's to say"
     );
 }
 
@@ -312,9 +306,8 @@ fn a_section_the_server_could_not_build_reads_as_missing() {
         "the model falls back to the context section's, as Python's does"
     );
     assert_eq!(
-        StatusInput::from_overview(&overview.sections(), ID),
+        StatusInput::from_overview(&overview.sections()),
         StatusInput {
-            thread: Some("c0ffee12".to_owned()),
             model: Some("claude-opus-5-5".to_owned()),
             usage: UsageFigures {
                 context: fixture_context(),
@@ -333,7 +326,7 @@ fn a_section_the_server_could_not_build_reads_as_missing() {
     );
     assert_eq!(info.title.as_deref(), Some("Analyst"));
     assert_eq!(
-        StatusInput::from_overview(&overview.sections(), ID),
+        StatusInput::from_overview(&overview.sections()),
         StatusInput {
             thread: Some("Analyst".to_owned()),
             ..StatusInput::default()
@@ -415,9 +408,8 @@ fn keys_of_the_wrong_type_leave_their_fields_out() {
         }
     );
     assert_eq!(
-        StatusInput::from_overview(&overview.sections(), ID),
+        StatusInput::from_overview(&overview.sections()),
         StatusInput {
-            thread: Some("c0ffee12".to_owned()),
             model: Some("context-model".to_owned()),
             usage: UsageFigures {
                 context: ContextFigures {

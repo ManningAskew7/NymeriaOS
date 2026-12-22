@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use nym_testkit::backend::{MockBackend, Reply, corpus_stream};
 use nym_testkit::pty::PtySession;
+use nym_testkit::script::executable;
 use support::{
     READY, TOKEN, WAIT, after_the_shell_line, assert_restored, fresh_home, home, reply_rows, serve,
-    start, start_connected, writes,
+    start, start_connected, start_line, writes,
 };
 
 #[test]
@@ -228,7 +229,7 @@ fn an_explicit_token_the_backend_refuses_ends_the_launch_with_the_servers_reason
     let all = session.emu().all_text().join("");
     assert!(all.contains("Error: "), "{all}");
     assert!(all.contains("Invalid API key"), "{all}");
-    assert!(all.contains("Check the --api-key value."), "{all}");
+    assert!(all.contains("Check its value."), "{all}");
     // The refused token itself is never shown.
     assert!(!all.contains("nym_wrong_key"), "{all}");
     let _ = &mut session;
@@ -355,12 +356,10 @@ fn without_a_token_a_backend_on_this_machine_is_signed_in_to_through_the_install
     let home = fresh_home(test);
     // A stand-in for the install's `nymeria` command.
     let helper = home.join("nymeria");
-    std::fs::write(
+    executable(
         &helper,
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nprintf 'nym_from_this_install_0123456789\\n'\n",
-    )
-    .expect("write the command");
-    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    );
 
     let mut session = start(
         test,
@@ -584,6 +583,43 @@ fn the_window_is_named_after_the_thread_and_the_shells_title_comes_back() {
 }
 
 #[test]
+fn a_thread_the_overview_has_no_title_for_keeps_the_listed_one() {
+    // What the server sends when it could not read the thread's part of the
+    // overview (its defaults, and the part named as failed), and a title
+    // with nothing in it to show.
+    for (test, overview) in [
+        (
+            "title-failed-part",
+            r#"{"thread": {"thread_id": "thread-1", "title": "New Chat", "title_source": "default"},
+                "section_errors": {"thread": "timed out"}}"#,
+        ),
+        (
+            "title-nothing-shows",
+            r#"{"thread": {"title": "\u200b\u001b[31m"}}"#,
+        ),
+    ] {
+        let backend = MockBackend::start();
+        let _feed = serve(&backend);
+        backend.respond(
+            "GET",
+            "/threads/thread-1/overview",
+            Reply::json(200, overview),
+        );
+        let mut session = start_connected(test, &backend, "-r thread-1", 100, 24);
+        session.wait_for("the listed title on the bar and the window", WAIT, |emu| {
+            emu.title().as_deref() == Some("Fixture notes")
+                && emu
+                    .screen_text()
+                    .iter()
+                    .any(|row| row.starts_with("Ready | Fixture notes"))
+        });
+        session.send(b"\x04");
+        session.wait_for_text("exit=0", WAIT);
+        assert_restored(&session);
+    }
+}
+
+#[test]
 fn a_terminal_that_prints_title_sequences_is_never_sent_one() {
     // TH09: the Linux console and Emacs's term show them as text.
     for (test, term) in [("title-linux", "linux"), ("title-eterm", "eterm-color")] {
@@ -621,22 +657,24 @@ fn a_terminal_that_prints_title_sequences_is_never_sent_one() {
 
 #[test]
 fn a_dumb_or_unset_terminal_is_refused_before_anything_is_drawn() {
-    for (test, term, why) in [
-        ("term-dumb", "dumb", "TERM is dumb"),
-        ("term-unset", "", "TERM is not set"),
+    // The shell line decides: an empty TERM and none at all are two things.
+    let unset = "Error: TERM is not set, so the interactive session cannot be drawn here; try \
+                 TERM=xterm-256color nym, or nym -m TEXT to send one message.";
+    let dumb = "Error: TERM is dumb, so the interactive session cannot be drawn here; nym -m TEXT \
+                sends one message and nym list lists the threads.";
+    for (test, environment, says) in [
+        ("term-dumb", "TERM=dumb", dumb),
+        ("term-unset", "-u TERM", unset),
+        ("term-empty", "TERM=", unset),
     ] {
         let backend = MockBackend::start();
         let _feed = serve(&backend);
         let _ = fresh_home(test);
         let url = backend.base_url();
-        let session = start(
+        let session = start_line(
             test,
-            "-r thread-1",
-            &[
-                ("TERM", term),
-                ("NYMERIA_API_URL", &url),
-                ("NYMERIA_CLI_API_KEY", TOKEN),
-            ],
+            &format!("env {environment} {} -r thread-1", support::NYM),
+            &[("NYMERIA_API_URL", &url), ("NYMERIA_CLI_API_KEY", TOKEN)],
             100,
             24,
         );
@@ -644,13 +682,7 @@ fn a_dumb_or_unset_terminal_is_refused_before_anything_is_drawn() {
         session.wait_for_text("exit=2", WAIT);
         let emu = session.emu();
         let said = emu.copy_text();
-        assert!(
-            said.contains(&format!(
-                "Error: {why}, so the interactive session cannot be drawn"
-            )) && said.contains("nym -m TEXT sends one message")
-                && said.contains("nym list lists the threads"),
-            "{test}: {said}"
-        );
+        assert!(said.contains(says), "{test}: {said}");
         let raw = emu.raw();
         let find = |needle: &[u8]| {
             raw.windows(needle.len())
@@ -665,6 +697,43 @@ fn a_dumb_or_unset_terminal_is_refused_before_anything_is_drawn() {
         );
         assert!(backend.requests().is_empty(), "{test}: nothing asked");
     }
+}
+
+#[test]
+fn a_launch_without_a_terminal_says_that_whatever_term_is() {
+    // A scheduled job or a service: no stream is a terminal, and TERM is
+    // often not set either, which is not what is wrong.
+    let backend = MockBackend::start();
+    let home = fresh_home("no-terminal");
+    for term in [None, Some(""), Some("dumb"), Some("xterm-256color")] {
+        let mut command = std::process::Command::new(support::NYM);
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
+            .env("NYM_NEARBY_PORT", "1")
+            .env("NYMERIA_API_URL", backend.base_url())
+            .stdin(std::process::Stdio::null());
+        if let Some(term) = term {
+            command.env("TERM", term);
+        }
+        let output = command.output().expect("run nym");
+        assert_eq!(
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).as_ref(),
+                output.stdout.len()
+            ),
+            (
+                Some(1),
+                "Error: the interactive session needs a terminal on standard input and output; \
+                 use -m to send one message\n",
+                0
+            ),
+            "TERM {term:?}"
+        );
+    }
+    assert!(backend.requests().is_empty(), "nothing asked");
 }
 
 #[test]

@@ -307,12 +307,13 @@ impl Keymap {
             'u' => Action::CaseWord(WordCase::Upper),
             'l' => Action::CaseWord(WordCase::Lower),
             'c' => Action::CaseWord(WordCase::Capital),
+            // The kitty protocol names the key without its Shift: these are
+            // `<` and `>` as a US keyboard types them, and `>` as a German
+            // one does (Shift and its `<` key).
+            ',' if mods.shift => Action::HistoryOldest,
+            '.' | '<' if mods.shift => Action::HistoryDraft,
             '<' => Action::HistoryOldest,
             '>' => Action::HistoryDraft,
-            // The kitty protocol names the key without its Shift: these are
-            // `<` and `>` as a US keyboard types them.
-            ',' if mods.shift => Action::HistoryOldest,
-            '.' if mods.shift => Action::HistoryDraft,
             _ => Action::None,
         }
     }
@@ -486,15 +487,14 @@ mod tests {
     #[test]
     fn the_ends_of_history_have_a_spelling_for_every_terminal() {
         let shifted = Modifiers::ALT | Modifiers::SHIFT;
-        for key in [
-            Key::alt('<'),
-            Key::new(KeyCode::Char('<'), shifted),
-            Key::new(KeyCode::Char(','), shifted),
-        ] {
+        // A US keyboard makes `<` and `>` with Shift from `,` and `.`; a
+        // German one has a `<` key, whose Shift makes the `>`.
+        for key in [Key::alt('<'), Key::new(KeyCode::Char(','), shifted)] {
             assert_eq!(map(key.clone()), Action::HistoryOldest, "{key:?}");
         }
         for key in [
             Key::alt('>'),
+            Key::new(KeyCode::Char('<'), shifted),
             Key::new(KeyCode::Char('>'), shifted),
             Key::new(KeyCode::Char('.'), shifted),
         ] {

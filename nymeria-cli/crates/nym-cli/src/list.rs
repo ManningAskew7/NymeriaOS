@@ -8,7 +8,6 @@
 use nym_core::text::sanitize;
 
 use crate::app::{self, CLOSED_PIPE, FAILED, Settings};
-use crate::connect::connect;
 use crate::signals::Signals;
 use crate::stdio;
 
@@ -21,12 +20,7 @@ pub async fn run(settings: &Settings) -> u8 {
         Err(error) => return app::fail(&format!("could not start: {error}")),
     };
     let work = async {
-        let live = connect(&settings.connection, settings.local.as_ref())
-            .await
-            .map_err(|problem| problem.message)?;
-        for warning in &live.warnings {
-            stdio::err_line(warning);
-        }
+        let live = app::connect(settings).await?;
         live.client
             .execute_command(COMMAND, None, false)
             .await

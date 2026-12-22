@@ -965,7 +965,7 @@ proptest! {
         check_rows(&welcome_panel(&info, width, caps), width, "overview panel");
         let theme = theme();
         let ctx = BarCtx { width, theme: &theme, caps, spinner: Some(3) };
-        let row = status_bar(&StatusInput::from_overview(&overview, &thread_id), None, &ctx);
+        let row = status_bar(&StatusInput::from_overview(&overview), None, &ctx);
         check_rows(std::slice::from_ref(&row), width, "overview bar");
     }
 }

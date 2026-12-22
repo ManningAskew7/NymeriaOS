@@ -39,6 +39,9 @@ fn the_history_and_word_keys_work_as_a_terminal_sends_them() {
         // full stop with Alt and Shift.
         ("Alt+< (kitty)", b"\x1b[44;4u", "› the oldest one"),
         ("Alt+> (kitty)", b"\x1b[46;4u", "› my draft"),
+        // A German one has a key for `<`, and `>` is that key with Shift.
+        ("Alt+< (German, kitty)", b"\x1b[60;3u", "› the oldest one"),
+        ("Alt+> (German, kitty)", b"\x1b[60;4u", "› my draft"),
         ("Ctrl+T", b"\x14", "› my dratf"),
         ("Ctrl+A, Alt+U", b"\x01\x1bu", "› MY dratf"),
         ("Alt+C", b"\x1bc", "› MY Dratf"),

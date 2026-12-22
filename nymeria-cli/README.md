@@ -82,9 +82,9 @@ anywhere on your `PATH`. Use `aarch64-unknown-linux-musl` for 64-bit Arm.
 | `nym list` | Prints the account's threads (the server's `/thread list`) and exits. |
 | `nym --help`, `nym --version` | What they say. |
 
-Display flags: `--color auto|always|never` (`NO_COLOR`, `FORCE_COLOR` and
-`CLICOLOR_FORCE` are honored), `--ascii` (ASCII glyphs only),
-`--no-animation` (no spinner; `NYMERIA_CLI_ANIMATION=0` does the same).
+Display flags: `--color auto|always|never` (`NO_COLOR` and `FORCE_COLOR`
+are honored), `--ascii` (ASCII glyphs only), `--no-animation` (no spinner;
+`NYMERIA_CLI_ANIMATION=0` does the same).
 `NYMERIA_CLI_SYNC_OUTPUT=0` stops the synchronized-output brackets around
 each frame (`false`, `no` and `off` work for both variables, in any case).
 
@@ -93,7 +93,8 @@ has a title) and puts the shell's title back on the way out. It leaves the
 title alone on Windows and on terminals that print the sequence as text
 (`TERM=linux`, `eterm`). With `TERM=dumb`, or `TERM` unset outside
 Windows, the session cannot be drawn, so `nym` says so and exits 2;
-`nym -m`, `nym --export` and `nym list` still work.
+`nym -m`, `nym --export` and `nym list` still work. Where only the variable
+is missing, `TERM=xterm-256color nym` starts the session.
 
 A one-shot `nym -m` exits 0 when the turn finished, 1 on an error, and 130
 when you stop it with Ctrl+C (the backend is asked to stop the turn).
@@ -134,7 +135,10 @@ commands as of the last connection.
 **When a backend on this machine does not answer**, `nym` looks once for one
 at your other local addresses (`API_PORT`, `NYMERIA_API_URL`, port 8000,
 your saved logins) and names the first that answers, with the `/login` that
-goes there. It asks each only whether it is up, and sends no token.
+goes there. It asks each only whether it is up, and sends no token. A
+launch that ends there (an address you gave for this run, or `nym -m`,
+`nym list` and `nym --export`) names it under the error, with the
+`--api-url` to pass.
 
 **When the backend refuses the token** (401), it has expired or was
 revoked: `/login` takes a new one. When it does not let the token act as
@@ -252,9 +256,10 @@ arrow) still acts.
 
 **Lists under the composer.** Typing `/` opens the list of commands that
 match: Up and Down move, Tab writes the selected one in, Enter runs it,
-Escape closes the list. Tab on an `@path` completes the file name; several
-matches open a menu (Tab and Down next, Shift+Tab and Up previous, Enter
-takes it).
+Escape closes the list. While you type what a command takes, its own line
+stays there: how it is used and what it does. Tab on an `@path` completes
+the file name; several matches open a menu (Tab and Down next, Shift+Tab
+and Up previous, Enter takes it).
 
 The function keys do nothing. To scroll, use your terminal.
 

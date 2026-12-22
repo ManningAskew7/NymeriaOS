@@ -20,6 +20,7 @@ use nym_term::modes::Modes;
 use tokio::sync::mpsc;
 use tokio::time::{Instant as TokioInstant, sleep_until};
 
+use crate::app;
 use crate::pump::{Paint, Pump};
 use crate::signals::Signals;
 
@@ -325,6 +326,9 @@ fn policy_from_env() -> ResizePolicy {
 
 /// Runs the demo until the user leaves.
 pub fn run() -> ExitCode {
+    if let Err(status) = app::check_terminal() {
+        return ExitCode::from(status);
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -367,7 +371,9 @@ async fn session() -> Result<Ending, String> {
     // with the terminal still raw.
     let mut signals = Signals::install().map_err(|error| format!("could not start: {error}"))?;
     let (written_sender, mut written) = mpsc::unbounded_channel::<bool>();
-    let terminal = Terminal::enter(Modes::for_platform(Platform::CURRENT), move |ok| {
+    let info = TerminalInfo::detect(|name| std::env::var(name).ok());
+    let modes = Modes::for_terminal(Platform::CURRENT, &info);
+    let terminal = Terminal::enter(modes, move |ok| {
         let _ = written_sender.send(ok);
     })
     .map_err(|error| format!("not a terminal: {error}"))?;
@@ -376,7 +382,6 @@ async fn session() -> Result<Ending, String> {
     terminal.set_title("nym demo");
     let size = nym_term::io::size();
 
-    let info = TerminalInfo::detect(|name| std::env::var(name).ok());
     let tick = std::env::var("NYM_DEMO_TICK_MS")
         .ok()
         .and_then(|value| value.parse().ok())

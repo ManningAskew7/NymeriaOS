@@ -126,22 +126,20 @@ impl WelcomeInfo {
 }
 
 impl StatusInput {
-    /// The bar's facts that come from the overview: the thread's title (its
-    /// short id when it has none), the model, the reasoning setting as
-    /// `/think` labels it, and the context figures. Everything the session
-    /// knows instead (activity, notice, queue, connection, working
-    /// directory, last turn, scripts) is left for the caller, and so are the
+    /// The bar's facts that come from the overview: the thread's title, the
+    /// model, the reasoning setting as `/think` labels it, and the context
+    /// figures. Everything the session knows instead (activity, notice,
+    /// queue, connection, working directory, last turn, scripts, what to
+    /// call a thread without a title) is left for the caller, and so are the
     /// rate and the price: they describe a turn, and the bar shows them only
     /// for a turn this session saw.
     #[must_use]
-    pub fn from_overview(overview: &OverviewSections<'_>, thread_id: &str) -> Self {
-        let short: String = thread_id.chars().take(8).collect();
+    pub fn from_overview(overview: &OverviewSections<'_>) -> Self {
         let context = overview.usable(overview.context, "context");
         Self {
             thread: overview
                 .usable(overview.thread, "thread")
-                .and_then(|thread| string(thread, "title"))
-                .or_else(|| Some(short).filter(|short| !short.is_empty())),
+                .and_then(|thread| string(thread, "title")),
             model: overview.model(),
             reasoning: overview
                 .usable(overview.llm, "llm")

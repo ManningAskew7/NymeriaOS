@@ -381,11 +381,13 @@ mod tests {
     /// `/bin/sh`.
     #[cfg(unix)]
     fn stand_in(dir: &std::path::Path, name: &str, body: &str) {
-        use std::os::unix::fs::PermissionsExt as _;
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("written");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        nym_testkit::script::executable(&dir.join(name), &format!("#!/bin/sh\n{body}\n"));
     }
+
+    /// Long enough for a program that ends, on a machine busy with
+    /// everything else the tests start: only a hang takes all of it.
+    #[cfg(unix)]
+    const PATIENCE: Duration = Duration::from_secs(20);
 
     /// An environment whose PATH is `dir` alone.
     #[cfg(unix)]
@@ -404,7 +406,7 @@ mod tests {
             vec![XCLIP, XSEL],
             "héllo\nworld".to_owned(),
             on_path(&dir),
-            COPY_WAIT,
+            PATIENCE,
         )
         .await;
         assert_eq!(copied, Copied::Done("xsel"));
@@ -417,7 +419,7 @@ mod tests {
         let dir = TestDir::new("clipboard-clip-exe");
         let out = dir.join("copied");
         stand_in(&dir, "clip.exe", &format!("/bin/cat > '{}'", out.display()));
-        let copied = copy(vec![CLIP], "aé".to_owned(), on_path(&dir), COPY_WAIT).await;
+        let copied = copy(vec![CLIP], "aé".to_owned(), on_path(&dir), PATIENCE).await;
         assert_eq!(copied, Copied::Done("clip.exe"));
         assert_eq!(
             std::fs::read(&out).expect("read"),
@@ -437,7 +439,7 @@ mod tests {
         );
         let mut env = on_path(&dir);
         env.push(("DISPLAY", OsString::from(":7")));
-        let copied = copy(vec![XCLIP], "x".to_owned(), env, COPY_WAIT).await;
+        let copied = copy(vec![XCLIP], "x".to_owned(), env, PATIENCE).await;
         assert_eq!(copied, Copied::Done("xclip"));
         let recorded = std::fs::read_to_string(&out).expect("read");
         let names: Vec<&str> = recorded
@@ -475,13 +477,7 @@ mod tests {
                 out = out.display(),
             ),
         );
-        let copied = copy(
-            vec![XCLIP],
-            "kept".to_owned(),
-            on_path(&dir),
-            Duration::from_secs(2),
-        )
-        .await;
+        let copied = copy(vec![XCLIP], "kept".to_owned(), on_path(&dir), PATIENCE).await;
         assert_eq!(copied, Copied::Done("xclip"));
         assert_eq!(std::fs::read_to_string(&out).expect("read"), "kept");
         if cfg!(target_os = "linux") {
@@ -499,17 +495,17 @@ mod tests {
         let dir = TestDir::new("clipboard-fail");
         let env = || on_path(&dir);
         assert_eq!(
-            copy(vec![XCLIP], "x".to_owned(), env(), COPY_WAIT).await,
+            copy(vec![XCLIP], "x".to_owned(), env(), PATIENCE).await,
             Copied::NoTool
         );
         assert_eq!(
-            copy(vec![XCLIP], "x".to_owned(), Vec::new(), COPY_WAIT).await,
+            copy(vec![XCLIP], "x".to_owned(), Vec::new(), PATIENCE).await,
             Copied::NoTool,
             "no PATH at all"
         );
         stand_in(&dir, "xclip", "/bin/cat > /dev/null; exit 3");
         assert_eq!(
-            copy(vec![XCLIP], "x".to_owned(), env(), COPY_WAIT).await,
+            copy(vec![XCLIP], "x".to_owned(), env(), PATIENCE).await,
             Copied::Failed {
                 program: "xclip",
                 reason: "it ended with status 3".to_owned()

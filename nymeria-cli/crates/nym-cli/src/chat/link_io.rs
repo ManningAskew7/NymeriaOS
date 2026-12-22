@@ -39,7 +39,7 @@ impl Here {
     async fn failed(&self, failed: &str, message: String) -> Done {
         // The session's own backend is no news to it.
         let in_use = self.token.as_ref().map(|_| self.place.api_url.as_str());
-        let text = match self.nearby.look(failed, in_use).await {
+        let text = match self.nearby.look(failed, in_use, nearby::BESIDE).await {
             Some(address) => format!("{message} {}", nearby::hint(&address)),
             None => message,
         };

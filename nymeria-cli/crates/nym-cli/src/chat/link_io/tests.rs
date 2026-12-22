@@ -735,7 +735,7 @@ async fn a_connection_says_where_its_address_and_token_came_from() {
     let mut session = here(&scratch, &url, Some(TOKEN));
     session.address_from = Source::Flag("--api-url");
     let done = run(Link::Reconnect { first: false }, session).await;
-    let own = said("--api-url", "NYMERIA_API_KEY from the environment");
+    let own = said("--api-url", "NYMERIA_API_KEY");
     assert_eq!(origin(&done), own);
     // Acting as another user changes neither.
     let mut session = here(&scratch, &url, Some(TOKEN));

@@ -6,7 +6,6 @@ use crate::app::{self, CLOSED_PIPE, Settings};
 use crate::args::{self, Args};
 use crate::chat::{self, ExportRequest};
 use crate::config::Ambient;
-use crate::connect::connect;
 use crate::export::{ExportArgs, Format};
 use crate::signals::Signals;
 use crate::stdio;
@@ -17,12 +16,7 @@ pub async fn run(settings: &Settings, args: &Args, reference: &str) -> u8 {
         Err(error) => return app::fail(&format!("could not start: {error}")),
     };
     let work = async {
-        let live = connect(&settings.connection, settings.local.as_ref())
-            .await
-            .map_err(|problem| problem.message)?;
-        for warning in &live.warnings {
-            stdio::err_line(warning);
-        }
+        let live = app::connect(settings).await?;
         let thread = app::named(&live.client, reference, "export").await?;
         let request = ExportRequest {
             thread_id: thread.id,

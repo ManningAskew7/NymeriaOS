@@ -74,6 +74,7 @@ pub use self::watching::{Heard, WatchEffect};
 use super::clipboard_io::{Native, Order, Tool};
 use super::escape::{ESCAPE_WAIT, EscapeFilter, Filtered};
 use crate::config::{LeaveChoice, Origin};
+use crate::connect::Backend;
 use crate::look::{Appearance, AppearanceEdit};
 use crate::nearby;
 use crate::threads::ThreadRef;
@@ -261,8 +262,10 @@ pub enum Effect {
 pub enum FeedItem {
     /// The feed is connected.
     Up,
-    /// The feed is down; the listener keeps trying.
-    Down,
+    /// The feed is down; the listener keeps trying. `Some`: what the last
+    /// attempt says of the backend; `None`: the connection was lost, which
+    /// says nothing yet.
+    Down(Option<Backend>),
     /// One event of the account's feed, with the marks its raw payload
     /// carries (a copy made for a queued prompt's stream, its task).
     Event(FeedEvent),
@@ -450,8 +453,9 @@ pub struct Chat {
     copying: Option<(&'static str, String)>,
     /// The feed's state once connected; the launch's before.
     pub feed_down: bool,
-    /// The last health check was answered with a failure, and the backend
-    /// has answered nothing well since.
+    /// The last health check, or the feed's last attempt to connect again,
+    /// was answered with a failure, and the backend has answered nothing
+    /// well since.
     failing: bool,
     /// Why the launch waits, as last said.
     awaited: Option<String>,
@@ -1413,11 +1417,17 @@ impl Chat {
     /// of the feed is other threads' traffic), so the loop need not repaint.
     pub fn feed(&mut self, item: FeedItem, now: Duration) -> Option<Vec<Effect>> {
         let effects = match item {
-            FeedItem::Up | FeedItem::Down => {
-                let down = item == FeedItem::Down;
-                let changed = self.feed_down != down || (!down && self.failing);
+            FeedItem::Up | FeedItem::Down(_) => {
+                let down = item != FeedItem::Up;
+                let failing = match item {
+                    // Only lost: what was last known of the backend stays.
+                    FeedItem::Down(None) => self.failing,
+                    FeedItem::Down(Some(backend)) => backend == Backend::Failing,
+                    _ => false,
+                };
+                let changed = self.feed_down != down || self.failing != failing;
                 self.feed_down = down;
-                self.failing &= down;
+                self.failing = failing;
                 let effects = if down {
                     let lost = self.watch.feed_down();
                     self.carry_watch(lost, now)

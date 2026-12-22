@@ -149,8 +149,8 @@ is judged.
 | [D150](deviations/D150-stop-requested-leaves-when-the-turn-settles.md) | Lifecycle | "Stop requested." also leaves the bar once the stopped turn settles; an answer after the turn settled shows none |
 | [D151](deviations/D151-a-split-script-segment-is-shown-quoted.md) | Status bar | A `script:` or `text:` segment split at its spaces is refused with the segment shown quoted |
 | [D160](deviations/D160-an-approvals-arguments-are-shown-whole.md) | Prompts | An approval's arguments are printed whole (up to the server's 2,000 characters), wrapped, above its form |
-| [D161](deviations/D161-no-color-follows-its-convention-and-wins.md) | Launch | An empty `NO_COLOR` is unset, a set one beats `FORCE_COLOR` and leaves the spinner alone; `FORCE_COLOR` reads as its convention (`0`/`false` off, `1`/`true` 16, `2` 256, else 24-bit) |
-| [D162](deviations/D162-color-depth-from-the-terminal-program.md) | Launch | Without `COLORTERM`, known terminal programs get 24-bit color and any other `TERM` 16 |
+| [D161](deviations/D161-no-color-follows-its-convention-and-wins.md) | Launch | An empty `NO_COLOR` is unset, a set one beats `FORCE_COLOR` and leaves the spinner alone; `FORCE_COLOR` reads as its convention (`0`/`false` off, `1`/`true` 16, `2` 256, else 24-bit); `CLICOLOR_FORCE` never changes the depth |
+| [D162](deviations/D162-color-depth-from-the-terminal-program.md) | Launch | Without `COLORTERM`, known terminal programs get 24-bit color and any other `TERM` 16; GNU screen gets what its `TERM` names |
 | [D163](deviations/D163-unicode-from-the-locale-and-output-always-utf8.md) | Terminal | Unicode from the locale variables; output always UTF-8, nothing becomes `?` |
 | [D164](deviations/D164-ci-changes-nothing.md) | Modes | `CI` is not read |
 | [D165](deviations/D165-one-shot-errors-go-to-standard-error.md) | One-shot | Every error is one plain `Error:` line on standard error |
@@ -166,22 +166,23 @@ is judged.
 | [D175](deviations/D175-ascii-mode-changes-the-chrome-not-the-text.md) | Rendering | One renderer; ASCII mode swaps only the chrome |
 | [D176](deviations/D176-unknown-keys-in-a-profile-are-kept.md) | Files | Keys and entries a save does not own in `profiles` are kept |
 | [D177](deviations/D177-a-panic-on-any-thread-restores-and-ends-the-client.md) | Lifecycle | A panic on any thread restores the terminal and exits 101 |
-| [D178](deviations/D178-links-are-terminal-hyperlinks-where-known-to-work.md) | Rendering | OSC 8 hyperlinks on terminals known to take them |
+| [D178](deviations/D178-links-are-terminal-hyperlinks-where-known-to-work.md) | Rendering | OSC 8 hyperlinks on terminals known to take them, never in a multiplexer (tmux, Zellij, GNU screen) |
 | [D179](deviations/D179-the-queued-count-is-in-the-panel-and-the-bar-segment.md) | Queue | Held messages are counted by the queued panel and segment; no `Queued message` notice |
 | [D180](deviations/D180-a-request-left-queued-says-where-its-reply-goes.md) | Queue | A request whose stream ends while still queued says its reply will be in the thread's history |
 | [D181](deviations/D181-no-log-file-and-no-log-level.md) | Files | No log file and no `--log-level` (dropped) |
-| [D182](deviations/D182-a-dumb-terminal-is-refused.md) | Modes | A dumb or unset `TERM` is refused before anything is drawn, exit 2, naming `-m` and `list` |
+| [D182](deviations/D182-a-dumb-terminal-is-refused.md) | Modes | A dumb or unset `TERM` is refused before anything is drawn, exit 2, naming what works |
 | [D183](deviations/D183-sync-output-switches-the-frame-brackets.md) | Terminal | `NYMERIA_CLI_SYNC_OUTPUT` takes Python's spellings and switches the frame brackets; no probe |
-| [D184](deviations/D184-the-window-title-on-windows-and-its-cleaning.md) | Terminal | The window title is left alone on Windows; a title's escape sequences are removed whole |
+| [D184](deviations/D184-the-window-title-on-windows-and-its-cleaning.md) | Terminal | The window title is left alone on Windows and given back for the editor and the pager; a title's escape sequences are removed whole, and it is never cut inside a character |
 | [D185](deviations/D185-emacs-keys-not-carried-over.md) | Input | prompt_toolkit's rarer emacs keys (macros, counts, the mark, last arguments, quoted insert and more) do nothing; Alt+C leaves `3rd` as it is |
 | [D186](deviations/D186-the-activity-time-is-the-turns.md) | Status bar | The time beside the activity is the turn's in every phase |
 | [D187](deviations/D187-a-refused-message-never-joins-a-draft.md) | Background turns | A message the provider refused comes back as typed into a blank draft only; else a notice says Up finds it |
 | [D188](deviations/D188-which-editor-opens-when-none-is-set.md) | Input | With no editor set, the usual ones are looked up on the `PATH` (Notepad on Windows); a configured one that fails is reported, and so is having none |
 | [D190](deviations/D190-doctor-api-names-where-the-connection-came-from.md) | Connection | `/doctor api` says where the address and the token came from; no startup notice |
 | [D191](deviations/D191-api-error-is-an-answer-disconnected-is-none.md) | Status bar | `api error` when something answered with a failure, `disconnected` when nothing did |
-| [D192](deviations/D192-a-hint-at-another-backend-on-this-machine.md) | Connection | The hint at another backend on this machine asks with no token and does not vouch for what answers |
+| [D192](deviations/D192-a-hint-at-another-backend-on-this-machine.md) | Connection | The hint at another backend on this machine asks with no token and does not vouch for what answers; a launch that ends for its address gives it too |
 | [D193](deviations/D193-only-the-nymeria-directory-is-closed.md) | Files | A write to `cli.json` sets `.nymeria` to 0700, and no other directory |
 | [D194](deviations/D194-export-from-the-command-line.md) | Launch | `nym --export` is `/export`: threads by title, the saved login, a working default format, `--force` |
+| [D195](deviations/D195-the-commands-own-row-while-its-arguments-are-typed.md) | Slash menu | While a command's arguments are typed the panel shows that command's row, not `No matching commands` |
 
 ## Open gaps
 

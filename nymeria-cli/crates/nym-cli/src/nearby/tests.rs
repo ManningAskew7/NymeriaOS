@@ -118,7 +118,7 @@ async fn the_first_backend_that_is_up_is_found_with_a_bare_health_read() {
         cli_config: Some(config),
         ..at(&urls)
     };
-    let found = nearby.look("http://localhost:1", None).await;
+    let found = nearby.look("http://localhost:1", None, BESIDE).await;
     assert_eq!(found, Some(up.base_url()));
     assert!(later.requests().is_empty(), "the first is enough");
     for backend in [&web, &starting, &up] {
@@ -144,8 +144,14 @@ async fn the_first_backend_that_is_up_is_found_with_a_bare_health_read() {
 async fn a_failure_on_another_machine_asks_nothing_here() {
     let up = up_backend();
     let nearby = at(&[&up.base_url()]);
-    assert_eq!(nearby.look("http://192.0.2.1:8000", None).await, None);
-    assert_eq!(nearby.look("https://nymeria.example", None).await, None);
+    assert_eq!(
+        nearby.look("http://192.0.2.1:8000", None, BESIDE).await,
+        None
+    );
+    assert_eq!(
+        nearby.look("https://nymeria.example", None, BESIDE).await,
+        None
+    );
     assert!(up.requests().is_empty());
 }
 
@@ -161,7 +167,7 @@ async fn an_address_that_never_answers_does_not_hold_the_look_up() {
     let up = up_backend();
     let asked = Instant::now();
     let found = at(&[&silent.base_url(), &up.base_url()])
-        .look(DEAD, None)
+        .look(DEAD, None, BESIDE)
         .await;
     assert_eq!(found, Some(up.base_url()), "the next one is asked");
     assert!(asked.elapsed() < much_later);

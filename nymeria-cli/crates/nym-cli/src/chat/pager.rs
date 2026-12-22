@@ -229,7 +229,6 @@ fn configured(line: &str, file: &Path) -> Command {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
     use std::sync::mpsc::{self, Sender};
     use std::time::Duration;
 
@@ -249,8 +248,7 @@ mod tests {
     }
 
     fn script(path: &Path, body: &str) {
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).expect("write");
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        nym_testkit::script::executable(path, &format!("#!/bin/sh\n{body}\n"));
     }
 
     /// Runs the pager on its own thread. The sender asks it things; the

@@ -22,6 +22,7 @@ use nym_testkit::backend::{
     EventScript, Gate, LiveStream, MockBackend, QueuedStream, RecordedRequest, Reply,
 };
 use nym_testkit::pty::PtySession;
+use nym_testkit::script::executable;
 use serde_json::{Value, json};
 use support::{
     IDLE_BAR, READY, WAIT, after_the_shell_line, assert_restored, fresh_home, home, serve,
@@ -524,7 +525,7 @@ fn the_editor_gets_the_terminal_and_its_text_becomes_the_draft() {
     );
     let home = fresh_home("editor");
     let editor = home.join("editor.sh");
-    std::fs::write(
+    executable(
         &editor,
         "#!/bin/sh\n\
          # The terminal is the editor's: cooked mode, and what it prints stays.\n\
@@ -534,13 +535,7 @@ fn the_editor_gets_the_terminal_and_its_text_becomes_the_draft() {
          echo 'editor is open'\n\
          sleep 2\n\
          printf 'text from the editor\\n' > \"$1\"\n",
-    )
-    .expect("write the editor");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-    }
+    );
     let backend_url = backend.base_url();
     let mut session = support::start(
         "editor",

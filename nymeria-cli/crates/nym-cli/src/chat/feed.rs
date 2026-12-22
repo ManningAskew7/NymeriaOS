@@ -21,11 +21,12 @@
 use std::time::Duration;
 
 use nym_core::watch::FeedEvent;
-use nym_protocol::{Client, StreamItem};
+use nym_protocol::{Client, Error, StreamItem};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use super::model::FeedItem;
+use crate::connect::Backend;
 
 const FIRST_DELAY: Duration = Duration::from_secs(1);
 const MAX_DELAY: Duration = Duration::from_secs(30);
@@ -66,35 +67,37 @@ async fn listen(client: Client, items: mpsc::UnboundedSender<FeedItem>) {
     let mut delay = FIRST_DELAY;
     // Said only when it changes: a backend that stays away is one piece of
     // news, not one per attempt.
-    let mut up: Option<bool> = None;
+    let mut said: Option<FeedItem> = None;
+    let mut say = |state: FeedItem| {
+        if said.as_ref() == Some(&state) {
+            return !items.is_closed();
+        }
+        said = Some(state.clone());
+        items.send(state).is_ok()
+    };
     loop {
         let opened = Instant::now();
-        if let Ok(mut stream) = client.feed().await {
-            if up != Some(true) {
-                up = Some(true);
-                if items.send(FeedItem::Up).is_err() {
+        let down = match client.feed().await {
+            Ok(mut stream) => {
+                if !say(FeedItem::Up) {
                     return;
                 }
-            }
-            // Until the stream ends or fails; either way, connect again.
-            while let Ok(Some(item)) = stream.next().await {
-                let StreamItem::Payload(payload) = item else {
-                    continue;
-                };
-                if let Some(item) = feed_item(&payload.text)
-                    && items.send(item).is_err()
-                {
-                    return;
+                // Until the stream ends or fails; either way, connect again.
+                while let Ok(Some(item)) = stream.next().await {
+                    let StreamItem::Payload(payload) = item else {
+                        continue;
+                    };
+                    if let Some(item) = feed_item(&payload.text)
+                        && items.send(item).is_err()
+                    {
+                        return;
+                    }
                 }
+                None
             }
-        }
-        if up != Some(false) {
-            up = Some(false);
-            if items.send(FeedItem::Down).is_err() {
-                return;
-            }
-        }
-        if items.is_closed() {
+            Err(error) => Some(attempt(&error)),
+        };
+        if !say(FeedItem::Down(down)) {
             return;
         }
         if opened.elapsed() >= HEALTHY_AFTER {
@@ -102,6 +105,15 @@ async fn listen(client: Client, items: mpsc::UnboundedSender<FeedItem>) {
         }
         tokio::time::sleep(delay).await;
         delay = next_delay(delay);
+    }
+}
+
+/// What a failed attempt to connect says of the backend. One that refuses
+/// the token works: a new token is what helps (D191).
+fn attempt(error: &Error) -> Backend {
+    match error {
+        Error::Rejected(rejection) if rejection.is_auth() => Backend::Fine,
+        error => Backend::after(error),
     }
 }
 
@@ -173,7 +185,7 @@ mod tests {
 
         assert_eq!(next(&mut items, soon).await, FeedItem::Up);
         feed.cut();
-        assert_eq!(next(&mut items, soon).await, FeedItem::Down);
+        assert_eq!(next(&mut items, soon).await, FeedItem::Down(None));
         // Back after the first wait, and said so.
         let lost = Instant::now();
         assert_eq!(next(&mut items, soon).await, FeedItem::Up);
@@ -192,7 +204,7 @@ mod tests {
 
         // Lost again before it had stayed up: the wait has doubled.
         feed.cut();
-        assert_eq!(next(&mut items, soon).await, FeedItem::Down);
+        assert_eq!(next(&mut items, soon).await, FeedItem::Down(None));
         let lost = Instant::now();
         assert_eq!(next(&mut items, soon).await, FeedItem::Up);
         let second_wait = lost.elapsed();
@@ -209,6 +221,56 @@ mod tests {
             .await
             .expect("the listener ended")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_answered_with_a_failure_is_said_until_it_works() {
+        use nym_protocol::ClientConfig;
+        use nym_testkit::backend::{LiveStream, MockBackend, Reply};
+
+        const FEED: &str = "/autonomous/stream";
+        let backend = MockBackend::start();
+        let stream = LiveStream::new();
+        backend.respond("GET", FEED, Reply::live(&stream));
+        let client = Client::new(ClientConfig {
+            token: Some("token-1".to_owned()),
+            ..ClientConfig::new(backend.base_url())
+        })
+        .unwrap();
+        let mut feed = Feed::start(client);
+        let mut next = async || {
+            tokio::time::timeout(Duration::from_secs(10), feed.next())
+                .await
+                .expect("an item in time")
+                .expect("the listener is alive")
+        };
+        assert_eq!(next().await, FeedItem::Up);
+        // The backend stops; what stands in front of it goes on answering.
+        backend.respond("GET", FEED, Reply::raw(502, "text/html", "<html>"));
+        stream.cut();
+        assert_eq!(next().await, FeedItem::Down(None), "at once, when lost");
+        assert_eq!(next().await, FeedItem::Down(Some(Backend::Failing)));
+        let back = LiveStream::new();
+        backend.respond("GET", FEED, Reply::live(&back));
+        assert_eq!(next().await, FeedItem::Up);
+    }
+
+    #[test]
+    fn a_refused_token_is_no_failure_of_the_backends() {
+        use nym_protocol::Rejection;
+        let said = |status| {
+            attempt(&Error::Rejected(Rejection {
+                status,
+                message: String::new(),
+                code: None,
+                retry_after: None,
+            }))
+        };
+        assert_eq!(said(502), Backend::Failing);
+        assert_eq!(said(404), Backend::Failing);
+        for refused in [401, 403] {
+            assert_eq!(said(refused), Backend::Fine, "{refused}");
+        }
     }
 
     #[tokio::test]

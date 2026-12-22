@@ -31,6 +31,7 @@ use crossterm::event::{Event, EventStream, KeyCode as BackendKey, KeyEventKind, 
 use futures_core::Stream;
 use nym_core::composer::{Key, KeyCode, Modifiers};
 
+use crate::caps::Platform;
 use crate::engine::{Frame, Size};
 use crate::modes::{self, ERASE_DOWN, Modes};
 
@@ -355,14 +356,16 @@ impl Terminal {
         if state.saved_console_mode.is_none() {
             state.saved_console_mode = console::enable().ok();
         }
+        // Still set only when the handoff's restore gave up on a stuck write:
+        // it is written now, so that every push on the terminal's stacks
+        // (title, keyboard) has its pop.
+        let mut enter = state.active.take().map(modes::restore).unwrap_or_default();
         state.active = Some(self.modes);
         state.cursor_row = 0;
         RESTORING.store(false, Ordering::SeqCst);
-        let mut enter = modes::enter(self.modes);
+        enter.push_str(&modes::enter(self.modes));
         // Back from a handoff: the title the session showed, again.
-        if self.modes.title
-            && let Some(title) = &state.title
-        {
+        if let Some(title) = &state.title {
             enter.push_str(title);
         }
         match state.out.as_mut() {
@@ -493,7 +496,7 @@ impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
             let event = poll_fn(|context| Pin::new(&mut self.events).poll_next(context)).await;
             match event {
                 Some(Ok(event)) => {
-                    if let Some(input) = convert(event) {
+                    if let Some(input) = convert(Platform::CURRENT, event) {
                         return Some(input);
                     }
                 }
@@ -517,7 +520,7 @@ impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
         poll_fn(|context| {
             while batch.len() < BATCH_MAX {
                 match Pin::new(&mut self.events).poll_next(context) {
-                    Poll::Ready(Some(Ok(event))) => batch.extend(convert(event)),
+                    Poll::Ready(Some(Ok(event))) => batch.extend(convert(Platform::CURRENT, event)),
                     Poll::Ready(Some(Err(_)) | None) => {
                         // Said by the next call, after this batch is handled.
                         self.ended = true;
@@ -533,7 +536,7 @@ impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
     }
 }
 
-fn convert(event: Event) -> Option<Input> {
+fn convert(platform: Platform, event: Event) -> Option<Input> {
     match event {
         Event::Key(key) => {
             // Key releases are reported on Windows and under the enhanced
@@ -560,8 +563,15 @@ fn convert(event: Event) -> Option<Input> {
                 BackendKey::F(number) => KeyCode::Function(number),
                 _ => return None,
             };
+            // The Windows console reports the character Shift made (`<`),
+            // a kitty key report the key as it is without it (`,`, or `<` on
+            // the layouts where Shift makes that a `>`), so only there does
+            // the Shift still say something. Letters keep it: both name them
+            // the same way (written blind, D140).
+            let made = platform == Platform::Windows
+                && matches!(code, KeyCode::Char(c) if !c.is_alphabetic());
             let mods = Modifiers {
-                shift: key.modifiers.contains(KeyModifiers::SHIFT),
+                shift: key.modifiers.contains(KeyModifiers::SHIFT) && !made,
                 ctrl: key.modifiers.contains(KeyModifiers::CONTROL),
                 alt: key.modifiers.contains(KeyModifiers::ALT),
             };
@@ -625,6 +635,35 @@ mod tests {
         {
             Poll::Ready(output) => Some(output),
             Poll::Pending => None,
+        }
+    }
+
+    #[test]
+    fn a_character_from_the_windows_console_has_its_shift_in_it_already() {
+        let pressed = |platform, character, modifiers| {
+            convert(
+                platform,
+                Event::Key(KeyEvent::new(BackendKey::Char(character), modifiers)),
+            )
+        };
+        let given = |character, mods| Some(Input::Key(Key::new(KeyCode::Char(character), mods)));
+        let shift_alt = KeyModifiers::SHIFT | KeyModifiers::ALT;
+        assert_eq!(
+            pressed(Platform::Windows, '<', shift_alt),
+            given('<', Modifiers::ALT),
+            "Shift made the `<`; it says nothing more about the key"
+        );
+        assert_eq!(
+            pressed(Platform::Windows, 'Z', KeyModifiers::SHIFT),
+            given('Z', Modifiers::SHIFT),
+            "a letter keeps it: Ctrl+Shift+Z is redo"
+        );
+        for platform in [Platform::Unix, Platform::Mac] {
+            assert_eq!(
+                pressed(platform, '<', shift_alt),
+                given('<', Modifiers::SHIFT | Modifiers::ALT),
+                "a kitty key report names the key without its Shift"
+            );
         }
     }
 

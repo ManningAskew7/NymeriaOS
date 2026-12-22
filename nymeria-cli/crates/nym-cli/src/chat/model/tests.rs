@@ -1220,9 +1220,9 @@ fn the_feeds_state_is_the_connection_shown() {
         at(1),
     );
     assert_eq!(feed(&mut chat, FeedItem::Up), None, "already up");
-    assert_eq!(feed(&mut chat, FeedItem::Down), Some(vec![]));
+    assert_eq!(feed(&mut chat, FeedItem::Down(None)), Some(vec![]));
     assert_eq!(chat.connection(), LinkState::Disconnected);
-    assert_eq!(feed(&mut chat, FeedItem::Down), None);
+    assert_eq!(feed(&mut chat, FeedItem::Down(None)), None);
     // Back with nothing on screen: one lookup (W13), and the prompts.
     let back = feed(&mut chat, FeedItem::Up).expect("a change");
     assert!(

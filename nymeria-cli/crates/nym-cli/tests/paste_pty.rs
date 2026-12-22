@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use nym_testkit::backend::{EventScript, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
+use nym_testkit::script::executable;
 use serde_json::{Value, json};
 use support::{IDLE_BAR, READY, REPLY, WAIT, assert_restored, fresh_home, serve};
 
@@ -167,7 +168,6 @@ const PROGRAM: (&str, &str) = if cfg!(target_os = "macos") {
 /// that keeps what it is given in `copied` and its arguments in `args`.
 /// The path to put on PATH.
 fn stand_in_program(home: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt as _;
     let bin = home.join("bin");
     std::fs::create_dir_all(&bin).expect("a bin directory");
     let stty = ["/bin/stty", "/usr/bin/stty"]
@@ -181,8 +181,7 @@ fn stand_in_program(home: &Path) -> PathBuf {
         args = home.join("args").display(),
         copied = home.join("copied").display(),
     );
-    std::fs::write(&program, script).expect("write the stand-in");
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    executable(&program, &script);
     bin
 }
 

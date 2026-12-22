@@ -7,8 +7,11 @@
 //! its output into such an emulator. [`backend::MockBackend`] answers the
 //! client's requests; [`payloads`] builds what it sends for the feed, a
 //! thread's status and history, and a turn's attach stream.
+//! [`script::executable`] writes a stand-in for a program the client starts.
 
 pub mod backend;
 pub mod emu;
 pub mod payloads;
 pub mod pty;
+#[cfg(unix)]
+pub mod script;

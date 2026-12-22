@@ -117,16 +117,12 @@ pub async fn connect(
         return Err(Problem {
             message: if starting {
                 format!(
-                    "{} is not ready yet (status {}, from {}).",
-                    url.value,
-                    sanitize(&health.status),
-                    url.source
+                    "{} is not ready yet (status {}).",
+                    addressed(url),
+                    sanitize(&health.status)
                 )
             } else {
-                format!(
-                    "{} answered, but not as a Nymeria backend (from {}).",
-                    url.value, url.source
-                )
+                format!("{} answered, but not as a Nymeria backend.", addressed(url))
             },
             kind: if starting && !explicit {
                 ProblemKind::Retry
@@ -249,13 +245,17 @@ async fn saved_meanwhile(
 
 const SIGN_IN_ADVICE: &str = "Run /login in nym, pass --api-key, or set NYMERIA_CLI_API_KEY.";
 
+/// The address and what set it, for a message about it.
+fn addressed(url: &Sourced<String>) -> String {
+    format!("{} ({})", url.value, url.source.phrase())
+}
+
 /// No token, and no way for this machine to get one.
 fn not_signed_in(connection: &Connection) -> Problem {
-    let url = &connection.api_url;
     Problem {
         message: format!(
-            "Not signed in to {} (from {}). {SIGN_IN_ADVICE}",
-            url.value, url.source
+            "Not signed in to {}. {SIGN_IN_ADVICE}",
+            addressed(&connection.api_url)
         ),
         kind: ProblemKind::Stuck,
         backend: Backend::Fine,
@@ -277,8 +277,8 @@ fn client_for(connection: &Connection, token: Option<&str>) -> Result<Client, Pr
     config.act_as = acting_as(connection).map(str::to_owned);
     Client::new(config).map_err(|error| Problem {
         message: format!(
-            "Cannot use the backend address from {}: {error}",
-            url.source
+            "Cannot use the backend address {}: {error}",
+            url.source.phrase()
         ),
         kind: fatal_if(connection.explicit()),
         backend: Backend::Fine,
@@ -335,10 +335,7 @@ async fn sign_in(
             Ok(token)
         }
         SignIn::BackendDown(reason) => Err(Problem {
-            message: format!(
-                "Cannot reach {} (from {}): {reason}.",
-                url.value, url.source
-            ),
+            message: format!("Cannot reach {}: {reason}.", addressed(url)),
             kind: if connection.explicit() {
                 ProblemKind::Fatal
             } else {
@@ -384,7 +381,7 @@ fn unreachable_problem(connection: &Connection, error: &Error) -> Problem {
         _ => fatal_if(explicit),
     };
     Problem {
-        message: format!("Cannot reach {} (from {}): {error}", url.value, url.source),
+        message: format!("Cannot reach {}: {error}", addressed(url)),
         kind,
         backend: Backend::after(error),
     }
@@ -429,27 +426,34 @@ fn rejected_problem(connection: &Connection, token: &Source, error: &Error) -> P
             },
         };
     }
-    let (advice, kind) = match token {
-        Source::Flag(_) => ("Check the --api-key value.".to_owned(), ProblemKind::Fatal),
+    let (which, advice, kind) = match token {
+        Source::Flag(flag) => (
+            format!("from {flag}"),
+            "Check its value.".to_owned(),
+            ProblemKind::Fatal,
+        ),
         Source::Env(var) => (
-            format!("{var} is set in the environment; unset it or replace it."),
+            format!("in {var}"),
+            "It is set in the environment; unset it or replace it.".to_owned(),
             ProblemKind::Fatal,
         ),
         Source::EnvFile { var, path } => (
+            format!("in {var}"),
             format!(
-                "{var} is set in {}; fix it there or pass --api-key.",
+                "It is set in {}; fix it there or pass --api-key.",
                 path.display()
             ),
             ProblemKind::Fatal,
         ),
-        _ => (
+        login => (
+            format!("from {login}"),
             "Run /login in nym with a new token, or pass --api-key.".to_owned(),
             ProblemKind::Stuck,
         ),
     };
     Problem {
         message: format!(
-            "{} refused the token from {token}: {rejection}. {advice}",
+            "{} refused the token {which}: {rejection}. {advice}",
             url.value
         ),
         kind,
@@ -567,12 +571,61 @@ mod tests {
         ] {
             let problem = problem(&connection(&url, url_source.clone(), Some(token_source))).await;
             assert_eq!(problem.kind, kind, "{url_source:?}: {}", problem.message);
-            assert!(
-                problem
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_about_the_address_says_once_what_set_it() {
+        let file = |var| Source::EnvFile {
+            var,
+            path: PathBuf::from("/srv/nymeria/.env"),
+        };
+        let sources = [
+            (Source::Flag("--api-url"), "set by --api-url"),
+            (Source::Env("NYMERIA_API_URL"), "set by NYMERIA_API_URL"),
+            (
+                file("NYMERIA_API_URL"),
+                "set by NYMERIA_API_URL in /srv/nymeria/.env",
+            ),
+            (
+                Source::Port(Box::new(Source::Env("API_PORT"))),
+                "set by API_PORT",
+            ),
+            (Source::Saved, "from the saved login"),
+            (Source::Login, "from /login"),
+            (Source::Default, "from the default"),
+        ];
+        let (starting, stranger) = (MockBackend::start(), MockBackend::start());
+        starting.respond(
+            "GET",
+            "/health",
+            Reply::json(200, r#"{"status": "booting"}"#),
+        );
+        stranger.respond("GET", "/health", Reply::json(200, r#"{"hello": "world"}"#));
+        let (starting, stranger, dead) = (starting.base_url(), stranger.base_url(), dead_url());
+        for (source, phrase) in sources {
+            let said = async |url: &str, token: Option<Source>| {
+                problem(&connection(url, source.clone(), token))
+                    .await
                     .message
-                    .starts_with(&format!("Cannot reach {url} (from ")),
-                "{}",
-                problem.message
+            };
+            let message = said(&dead, Some(Source::Saved)).await;
+            assert!(
+                message.starts_with(&format!("Cannot reach {dead} ({phrase}): ")),
+                "{message}"
+            );
+            assert_eq!(
+                said(&starting, Some(Source::Saved)).await,
+                format!("{starting} ({phrase}) is not ready yet (status booting).")
+            );
+            assert_eq!(
+                said(&stranger, Some(Source::Saved)).await,
+                format!("{stranger} ({phrase}) answered, but not as a Nymeria backend.")
+            );
+            let message = said(&dead, None).await;
+            assert!(
+                message.starts_with(&format!("Not signed in to {dead} ({phrase}). ")),
+                "{message}"
             );
         }
     }
@@ -658,26 +711,31 @@ mod tests {
             var: "NYMERIA_SERVICE_TOKEN",
             path: PathBuf::from("/srv/nymeria/.env"),
         };
-        for (source, kind, advice) in [
+        let url = backend.base_url();
+        for (source, kind, token, advice) in [
             (
                 Source::Flag("--api-key"),
                 ProblemKind::Fatal,
-                "Check the --api-key value.",
+                "the token from --api-key",
+                "Check its value.",
             ),
             (
                 Source::Env("NYMERIA_CLI_API_KEY"),
                 ProblemKind::Fatal,
-                "NYMERIA_CLI_API_KEY is set in the environment",
+                "the token in NYMERIA_CLI_API_KEY",
+                "It is set in the environment; unset it or replace it.",
             ),
             (
                 file,
                 ProblemKind::Fatal,
-                "NYMERIA_SERVICE_TOKEN is set in /srv/nymeria/.env",
+                "the token in NYMERIA_SERVICE_TOKEN",
+                "It is set in /srv/nymeria/.env; fix it there or pass --api-key.",
             ),
             (
                 Source::Saved,
                 ProblemKind::Stuck,
-                "Run /login in nym with a new token",
+                "the token from the saved login",
+                "Run /login in nym with a new token, or pass --api-key.",
             ),
         ] {
             let problem = problem(&connection(
@@ -687,16 +745,10 @@ mod tests {
             ))
             .await;
             assert_eq!(problem.kind, kind, "{}", problem.message);
-            assert!(
-                problem.message.contains("Invalid API key"),
-                "{}",
-                problem.message
-            );
-            assert!(problem.message.contains(advice), "{}", problem.message);
-            assert!(
-                !problem.message.contains("nym_secret_token"),
-                "{}",
-                problem.message
+            // The setting is named once, and the token never.
+            assert_eq!(
+                problem.message,
+                format!("{url} refused {token}: HTTP 401: Invalid API key. {advice}")
             );
         }
     }
@@ -870,7 +922,7 @@ mod tests {
         assert!(
             problem
                 .message
-                .starts_with("Cannot use the backend address from --api-url"),
+                .starts_with("Cannot use the backend address set by --api-url: "),
             "{}",
             problem.message
         );
@@ -888,16 +940,12 @@ mod tests {
 
     impl Helper {
         fn new(test: &str, body: &str) -> Self {
-            use std::os::unix::fs::PermissionsExt as _;
             let dir = crate::test_dir::TestDir::new(&format!("connect-{test}"));
             let script = dir.join("nymeria");
-            std::fs::write(
+            nym_testkit::script::executable(
                 &script,
-                format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n{body}\n"),
-            )
-            .expect("write the script");
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
-                .expect("make it executable");
+                &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n{body}\n"),
+            );
             Self {
                 sign_in: LocalSignIn {
                     command: script.into(),

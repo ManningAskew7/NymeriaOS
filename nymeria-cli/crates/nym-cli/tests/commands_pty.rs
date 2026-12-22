@@ -370,6 +370,37 @@ fn the_panel_opens_under_a_slash_and_tab_and_enter_run_its_row() {
 }
 
 #[test]
+fn a_command_that_waits_for_input_keeps_its_row_while_the_input_is_typed() {
+    // D195: Enter writes the command in and waits; from there to the last
+    // character of its arguments the panel says how it is used.
+    let backend = MockBackend::start();
+    let _feed = serve_commands(&backend);
+    backend.respond("POST", EXECUTE, reply(&said("RENAMED")));
+    let mut session = open("cmd-input-row", &backend);
+    let before = session.emu().raw().len();
+    let own_row = |emu: &Emu| {
+        emu.screen_text().iter().any(|row| {
+            row.contains("/thread rename <title>") && row.contains("Rename the active thread")
+        })
+    };
+    session.send(b"/thread rename\r");
+    session.wait_for("the command written in, its row under it", WAIT, |emu| {
+        composer_of(emu) == "› /thread rename <title>" && own_row(emu)
+    });
+    session.send(b"My long trip");
+    session.wait_for("the title typed, the row still there", WAIT, |emu| {
+        composer_of(emu) == "› /thread rename My long trip" && own_row(emu)
+    });
+    session.send(b"\r");
+    session.wait_for_text("RENAMED", WAIT);
+    assert_eq!(executed(&backend), ["/thread rename My long trip"]);
+    session.wait_for("the row gone with the draft", WAIT, |emu| !own_row(emu));
+    let shown = String::from_utf8_lossy(&session.emu().raw()[before..]).into_owned();
+    assert!(!shown.contains("No matching commands"), "{shown}");
+    leave(session);
+}
+
+#[test]
 fn escape_closes_the_panel_and_stops_no_turn() {
     // EB11.
     let backend = MockBackend::start();

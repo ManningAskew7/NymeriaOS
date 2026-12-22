@@ -82,6 +82,23 @@ pub fn start(
     columns: u16,
     rows: u16,
 ) -> PtySession {
+    start_line(
+        test,
+        &format!("{NYM} {arguments}"),
+        environment,
+        columns,
+        rows,
+    )
+}
+
+/// [`start`] with the whole shell line that runs the client.
+pub fn start_line(
+    test: &str,
+    line: &str,
+    environment: &[(&str, &str)],
+    columns: u16,
+    rows: u16,
+) -> PtySession {
     let home = home(test);
     std::fs::create_dir_all(&home).expect("create the test home");
     let home_text = home.to_str().expect("a UTF-8 path").to_owned();
@@ -112,8 +129,7 @@ pub fn start(
     ];
     all.extend_from_slice(environment);
     let script = format!(
-        "printf '\\033]0;{SHELL_TITLE}\\007before the client\\n'; {NYM} {arguments}; echo \"exit=$?\"; \
-         stty -a"
+        "printf '\\033]0;{SHELL_TITLE}\\007before the client\\n'; {line}; echo \"exit=$?\"; stty -a"
     );
     PtySession::spawn("/bin/sh", &["-c", &script], &all, columns, rows)
 }

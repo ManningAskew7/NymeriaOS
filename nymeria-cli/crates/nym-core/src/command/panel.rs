@@ -12,6 +12,10 @@
 //! always leads, so Enter on an untouched selection sends what was typed;
 //! the bare `/` leads with `/help`. A one-letter alias never opens a family.
 //!
+//! While a command's arguments are typed nothing is left to pick: the panel
+//! then shows that command's own row, how it is used and what it does, and
+//! every key but Escape is the composer's (D195).
+//!
 //! With no server catalog the rows are the client's own commands only, and
 //! a server command typed whole would match one of them by prefix
 //! (`/status`, `/statusbar`): there Enter takes a row only when the draft
@@ -63,7 +67,8 @@ pub struct SlashPanel {
 /// The panel for one draft, as the renderer draws it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PanelView<'c> {
-    /// Every matching row, in order. Empty: the panel says nothing matches.
+    /// Every matching row, in order; while arguments are typed, the row of
+    /// the command they are for. Empty: the panel says nothing matches.
     pub rows: Vec<&'c Row>,
     /// The selected row's index in `rows` (0 when there are none).
     pub selected: usize,
@@ -92,7 +97,10 @@ impl SlashPanel {
     /// not start with `/`, or Escape dismissed it and the draft has not
     /// changed since.
     pub fn view<'c>(&mut self, draft: &str, catalog: &'c Catalog) -> Option<PanelView<'c>> {
-        let rows = self.rows(draft, catalog)?;
+        let mut rows = self.rows(draft, catalog)?;
+        if rows.is_empty() {
+            rows.extend(commands_own_row(draft, catalog));
+        }
         let first = if rows.len() <= MAX_ROWS {
             0
         } else {
@@ -211,14 +219,7 @@ pub fn usage_hint<'c>(draft: &str, catalog: &'c Catalog) -> &'c str {
         return "";
     }
     let typed = draft.trim_end_matches([' ', '\t']);
-    let key = typed.to_lowercase();
-    let exact = catalog.rows().iter().filter(|row| row.key == key);
-    // The canonical spelling wins a text an alias shares.
-    let Some(row) = exact
-        .clone()
-        .find(|row| row.target.is_none())
-        .or_else(|| exact.clone().next())
-    else {
+    let Some(row) = row_spelled(catalog.rows(), &typed.to_lowercase()) else {
         return "";
     };
     if typed.len() < draft.len() {
@@ -226,6 +227,35 @@ pub fn usage_hint<'c>(draft: &str, catalog: &'c Catalog) -> &'c str {
     } else {
         &row.hint
     }
+}
+
+/// The row `key` (folded) spells whole. The canonical spelling wins a text
+/// an alias shares.
+fn row_spelled<'c>(rows: &'c [Row], key: &str) -> Option<&'c Row> {
+    let spelled = rows.iter().filter(|row| row.key == key);
+    spelled
+        .clone()
+        .find(|row| row.target.is_none())
+        .or_else(|| spelled.clone().next())
+}
+
+/// The row of the command whose arguments `draft` types: the longest
+/// spelling it starts with, word by word, as typed or through a root alias.
+/// `None` when it starts with no command, and when only a subcommand can
+/// follow the one it names: then the word typed there is none.
+fn commands_own_row<'c>(draft: &str, catalog: &'c Catalog) -> Option<&'c Row> {
+    let rows = catalog.rows();
+    let query = draft.to_lowercase();
+    let longest = rows.iter().map(|row| row.key.split(' ').count()).max()?;
+    let words: Vec<&str> = query.split_whitespace().take(longest).collect();
+    let (row, used) = (1..=words.len()).rev().find_map(|used| {
+        let typed = words[..used].join(" ");
+        let row = row_spelled(rows, &typed)
+            .or_else(|| row_spelled(rows, with_canonical_root(&typed, catalog).trim_end()))?;
+        Some((row, used))
+    })?;
+    let only_subcommands = row.takes_input && row.hint.trim().is_empty();
+    (used == words.len() || !only_subcommands).then_some(row)
 }
 
 /// The rows the panel offers for `draft`, in display order
@@ -407,7 +437,8 @@ fn subcommand_rows<'c>(rows: &'c [Row], query: &str) -> Vec<&'c Row> {
 }
 
 /// `subcommands`, led by the row `query` spells without its trailing space.
-/// With no subcommand to follow, what comes next is arguments: no rows.
+/// With no subcommand to follow, what comes next is arguments: no rows to
+/// pick.
 fn led_by_typed_command<'c>(
     rows: &'c [Row],
     query: &str,
@@ -417,12 +448,7 @@ fn led_by_typed_command<'c>(
     if subcommands.is_empty() || typed == query {
         return subcommands;
     }
-    let spelled = rows.iter().filter(|row| row.key == typed);
-    let lead = spelled
-        .clone()
-        .find(|row| row.target.is_none())
-        .or_else(|| spelled.clone().next());
-    if let Some(lead) = lead {
+    if let Some(lead) = row_spelled(rows, typed) {
         subcommands.insert(0, lead);
     }
     subcommands
