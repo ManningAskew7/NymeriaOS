@@ -4328,9 +4328,11 @@ def test_default_catalog_extracted_to_registry_defaults() -> None:
     # the summarized-or-updates thinking display mode, executable. 168 with
     # the terminal client's endpoint wrappers made server commands: thread
     # history, model show, tools search, triggers create + edit + test, all
+    # executable. 174 with the last of them (#745): tools test, and the tools
+    # defaults family of root view + add + remove + set + reset, all
     # executable.)
-    assert len(service._commands) == 168
-    assert sum(cmd.executable for cmd in service._commands.values()) == 159
+    assert len(service._commands) == 174
+    assert sum(cmd.executable for cmd in service._commands.values()) == 165
 
     help_cmd = by_name["help"]
     assert help_cmd.category == "General"
@@ -5155,6 +5157,20 @@ def test_model_list_groups_by_source_when_mixed() -> None:
     google_at = lines.index("[google]")
     assert lines[google_at + 1] == "- gemini-2.5-pro | 1.0M ctx"
     assert lines[google_at + 2] == "- gemini-3-pro-preview"
+
+
+def test_model_list_of_a_named_provider_groups_only_on_the_proxys_own_route() -> None:
+    """Naming the default provider lists the same pool, grouped the same way.
+    Another provider's list does not come through that address."""
+    api = _MixedPoolApi()
+    api.llm_base_url = "http://localhost:8318/v1"
+
+    pool = run(CommandService().execute(_cli_ctx(), f"/model list {api.llm_provider}", api=api))
+    other = run(CommandService().execute(_cli_ctx(), "/model list openrouter", api=api))
+
+    assert "[google]" in pool.markdown.splitlines()
+    assert "- gemini-2.5-pro | 1.0M ctx" in other.markdown
+    assert "[google]" not in other.markdown
 
 
 def test_model_list_direct_provider_never_groups() -> None:
@@ -5995,7 +6011,7 @@ def test_llm_zero_argument_commands_reject_extras() -> None:
     api = _ModelCatalogCommandApi()
 
     for command in (
-        "/models",
+        "/model show",
         "/provider list",
         "/fallback",
         "/fallback list",
@@ -8132,6 +8148,30 @@ def test_tools_disable_thread_scope_accepts_a_custom_definition() -> None:
     writes = [call for call in api.calls if call[0] == "update_thread_config"]
     assert len(writes) == 1
     assert "weather_lookup" in writes[0][2]["disabled_tools"]
+
+
+@pytest.mark.parametrize("verb", ["enable", "disable"])
+@pytest.mark.parametrize(
+    "typed", ["mcp__Docs__resolve-library-id", "mcp__docs__resolve_library_id"]
+)
+def test_tools_thread_scope_finds_an_mcp_tool_and_writes_its_own_spelling(verb, typed) -> None:
+    """An MCP tool name keeps hyphens and capitals. The lookup changed the typed
+    word and not the names it was compared with, so the name `/tools list` shows
+    was answered "Unknown tool"."""
+    stored = "mcp__Docs__resolve-library-id"
+
+    class _McpApi(FakeCommandApi):
+        async def get_default_tools(self, user_id: str = "default") -> dict[str, Any]:
+            data = await super().get_default_tools(user_id)
+            data["available_tools"].append({"name": stored, "category": "mcp_server"})
+            return data
+
+    api = _McpApi()
+    result = run(CommandService().execute(_ctx(), f"/tools {verb} {typed}", api=api))
+
+    assert result.success is True, result.markdown
+    (write,) = [call for call in api.calls if call[0] == "update_thread_config"]
+    assert stored in write[2][f"{verb}d_tools"]
 
 
 def test_tools_enable_global_refuses_a_custom_definition_with_the_per_thread_contract() -> None:

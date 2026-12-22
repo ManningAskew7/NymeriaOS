@@ -55,6 +55,19 @@ def normalize_key(value: str) -> str:
     return value.lower().strip().replace("-", "_")
 
 
+def match_name(typed: str, names: Iterable[str]) -> str | None:
+    """The stored name ``typed`` means: that exact name, else the one that
+    differs only in case or in ``-`` for ``_``. The STORED spelling is returned
+    because every write is byte-exact, and an MCP tool or a custom tool id may
+    carry hyphens and capitals of its own."""
+    known = list(names)
+    exact = typed.strip()
+    if exact in known:
+        return exact
+    key = normalize_key(typed)
+    return next((name for name in known if normalize_key(name) == key), None)
+
+
 def _integration_tools(available: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     return [t for t in available if t.get("category") == INTEGRATIONS and t.get("name")]
 

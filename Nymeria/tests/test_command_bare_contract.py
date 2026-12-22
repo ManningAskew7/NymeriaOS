@@ -375,6 +375,8 @@ def test_shipped_destructive_commands_are_confirm_gated() -> None:
         "mcp.delete",
         "memory.delete",
         "account.tokens.revoke",
+        "tools.defaults.set",
+        "tools.defaults.reset",
     }
 
 
@@ -402,6 +404,55 @@ def test_shipped_clear_asks_on_the_cli_and_acts_nowhere_else() -> None:
 
     run(service.execute(_ctx(forms=False, surface="desktop"), "/clear", api=api))
     assert api.cleared == 2
+
+
+# -- what a hand-declared entry says Enter does ------------------------------
+
+
+def _declared(bare: str) -> list[str]:
+    # The chat-stream commands run in the turn loop, not through execute().
+    return sorted(
+        cid
+        for cid, cmd in CommandService()._commands.items()
+        if cmd.bare == bare and cmd.execution_kind == "command"
+    )
+
+
+def _send_bare(command_id: str):
+    from test_command_service import _ModelCatalogCommandApi
+
+    service = CommandService()
+    typed = f"/{service._commands[command_id].name}"
+    return run(service.execute(_ctx(), typed, api=_ModelCatalogCommandApi()))
+
+
+@pytest.mark.parametrize("command_id", _declared("picker"))
+def test_a_command_declared_a_picker_opens_one(command_id: str) -> None:
+    """``bare=`` is the author's word for what the handler does, and the menus
+    repeat it; `/provider setup` said "picker" and answered a usage error."""
+    result = _send_bare(command_id)
+
+    assert result.success is True, result.markdown
+    form = (result.data or {}).get("form")
+    assert form is not None, f"{command_id} opened nothing: {result.markdown}"
+    assert any(field.get("options") for field in form["tabs"][0]["fields"])
+
+
+@pytest.mark.parametrize("command_id", _declared("view"))
+def test_a_command_declared_a_view_prints_and_opens_nothing(command_id: str) -> None:
+    result = _send_bare(command_id)
+
+    assert result.success is True, result.markdown
+    assert not (result.data or {}).get("form")
+
+
+@pytest.mark.parametrize("command_id", _declared("args"))
+def test_a_command_declared_to_need_arguments_asks_for_them(command_id: str) -> None:
+    result = _send_bare(command_id)
+
+    assert result.success is False
+    assert "Usage: /" in result.markdown
+    assert not (result.data or {}).get("form")
 
 
 # -- renamed spellings -----------------------------------------------------

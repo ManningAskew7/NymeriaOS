@@ -33,7 +33,7 @@ from .command_executor_browser import BrowserCommandsMixin
 from .command_executor_claude_code import ClaudeCodeCommandsMixin
 from .command_executor_cliproxy import CliproxyCommandsMixin
 from .command_executor_context import ContextCommandsMixin, request_compaction_from_turn
-from .command_executor_llm import LLMCommandsMixin, model_select_form
+from .command_executor_llm import LLMCommandsMixin, format_model_list, model_select_form
 from .command_executor_provider_setup import ProviderSetupCommandsMixin
 from .command_executor_scheduler import SchedulerCommandsMixin
 from .command_executor_threads import ThreadCommandsMixin, _normalize_thread_id
@@ -1227,6 +1227,19 @@ class CommandHttpClient:
             body["declined_core_tools"] = list(declined_core_tools)
         return await self._put("/tools/defaults", json=body, act_as=user_id)
 
+    async def reset_default_tools(self, user_id: str) -> dict:
+        return await self._delete("/tools/defaults", act_as=user_id)
+
+    async def get_custom_tool(self, tool_id: str, user_id: str) -> dict:
+        return await self._get(f"/tools/custom/{_path_param(tool_id)}", act_as=user_id)
+
+    async def test_custom_tool(self, tool_id: str, params: dict, user_id: str) -> dict:
+        return await self._post(
+            f"/tools/custom/{_path_param(tool_id)}/test",
+            json={"params": params},
+            act_as=user_id,
+        )
+
     async def get_tool_categories(self) -> dict:
         return await self._get("/tools/categories")
 
@@ -2117,6 +2130,43 @@ class CommandBackendClient:
             )
         except DefaultToolsUpdateError as exc:
             raise ValueError(exc.detail) from exc
+
+    async def reset_default_tools(self, user_id: str) -> dict:
+        # Shared write with DELETE /tools/defaults. Like that route, any account
+        # may reset its own list: the fresh-install set holds no gated tool.
+        from ..api.routers.tools import apply_default_tools_reset
+
+        return apply_default_tools_reset(
+            self.agent, user_id=self._checked_user_id(user_id)
+        )
+
+    async def get_custom_tool(self, tool_id: str, user_id: str) -> dict:
+        # Admin only and the same shape, as GET /tools/custom/{tool_id}.
+        from ..api.schemas.custom_tools import custom_tool_definition_to_response
+        from .custom_tools import get_custom_tool_loader
+
+        self._require_admin()
+        definition = get_custom_tool_loader().get_definition(tool_id)
+        if definition is None:
+            _raise_http_status(404, f"Tool '{tool_id}' not found")
+        return custom_tool_definition_to_response(definition).model_dump()
+
+    async def test_custom_tool(self, tool_id: str, params: dict, user_id: str) -> dict:
+        # The route's admin dependency, then its one body, gate included. The
+        # run is recorded against this authenticated user, as the route does.
+        from .custom_tools import (
+            CustomToolTestError,
+            get_custom_tool_loader,
+            run_custom_tool_test,
+        )
+
+        self._require_admin()
+        try:
+            return await run_custom_tool_test(
+                get_custom_tool_loader(), tool_id, params, user_id=self.user.id
+            )
+        except CustomToolTestError as exc:
+            _raise_http_status(exc.status_code, exc.detail)
 
     async def get_tool_categories(self) -> dict:
         from ..tools import filter_discoverable_catalog_tool_names
@@ -7713,7 +7763,11 @@ class _CommandExecutor(
             return None
         return model_select_form(options, scope)
 
-    async def _cmd_model_list(self, bound: BoundArgs) -> str:
+    async def _cmd_model_list(self, bound: BoundArgs) -> str | CommandOutput:
+        every = bool(bound.get("all"))
+        named = str(bound.get("provider") or "")
+        if named:
+            return await self._named_provider_models(named, every=every)
         # What THIS conversation can run, which is another provider's list
         # when it is pinned to one.
         settings = await self.api.get_settings()
@@ -7731,44 +7785,13 @@ class _CommandExecutor(
         models = await self._list_models(provider)
         if not models:
             return "No models returned from provider."
-        lines = [
-            f"Available Models: {len(models)} from "
-            f"{provider or settings.get('llm_provider', '?')}"
-        ]
-
-        def _row(m: dict) -> str:
-            model_id = m.get("id") or m.get("name", "?")
-            ctx_len = m.get("context_length") or m.get("context_window")
-            ctx_str = f" | {fmt_tokens(ctx_len)} ctx" if ctx_len else ""
-            marker = " (current)" if model_id == current else ""
-            return f"- {model_id}{marker}{ctx_str}"
-
-        shown = models[:25]
-        # Group by source only against a CLIProxy pool (it spans every
-        # logged-in subscription, and the flat view is how Claude ids read
-        # as a bug on a Gemini route) and only when the DISPLAYED rows span
-        # more than one source. Direct providers carry owned_by too
-        # (OpenAI: system/openai/openai-internal) and there it is noise,
-        # so the gate is the runtime's own URL predicate. Headings and
-        # rows stay at column 0: the outcome renderer dedents the first
-        # body line, so indented group blocks would render lopsided.
-        from ..vendor.react_agent.cliproxy import looks_like_cliproxy_url
-
-        base_url = str(settings.get("llm_base_url") or "")
-        via_cliproxy = bool(base_url) and looks_like_cliproxy_url(base_url)
-        owners = {str(m.get("owned_by") or "") for m in shown}
-        if via_cliproxy and len({owner for owner in owners if owner}) > 1:
-            groups: dict[str, list[dict]] = {}
-            for m in shown:
-                groups.setdefault(str(m.get("owned_by") or ""), []).append(m)
-            for owner in sorted(groups, key=lambda o: (o == "", o)):
-                lines.append(f"[{owner or 'unattributed'}]")
-                lines.extend(_row(m) for m in groups[owner])
-        else:
-            lines.extend(_row(m) for m in shown)
-        if len(models) > 25:
-            lines.append(f"(showing 25 of {len(models)})")
-        return "\n".join(lines)
+        return format_model_list(
+            models,
+            source=str(provider or settings.get("llm_provider", "?")),
+            current=current,
+            base_url=str(settings.get("llm_base_url") or ""),
+            every_command=None if every else "/model list --all",
+        )
 
     async def _cmd_background(self, bound: BoundArgs) -> str:
         """Show the background model (the optional ``background`` role).
@@ -8322,7 +8345,7 @@ class _CommandExecutor(
         # Returns (tool names, set phrase, set key, error). The phrase names a
         # multi-tool target for receipts ("category 'browser'", "integration
         # service 'github' (GitHub)"); None for a single tool.
-        from .tool_listing import normalize_key, resolve_integration_target
+        from .tool_listing import match_name, normalize_key, resolve_integration_target
 
         name_key = normalize_key(name)
         cat_data = await self.api.get_tool_categories()
@@ -8332,9 +8355,9 @@ class _CommandExecutor(
             return (members, f"category '{name_key}' ({len(members)} tools)", name_key, None)
         data = defaults if defaults is not None else await self.api.get_default_tools(self.user_id)
         available = data.get("available_tools", [])
-        all_names = {t["name"] for t in available}
-        if name_key in all_names:
-            return ([name_key], None, None, None)
+        tool_name = match_name(name, (t["name"] for t in available))
+        if tool_name is not None:
+            return ([tool_name], None, None, None)
         # An integration group or service key (#101 e27b): what the
         # `/tools list integrations` drill-down names, resolved from the
         # caller's own (role-filtered) catalog.
@@ -8343,10 +8366,11 @@ class _CommandExecutor(
             return (target.names, target.describe(count=True), target.key, None)
         # Published custom tool definitions (#278) are registered under their
         # stored id and bind through a thread's enabled_tools at graph build,
-        # but never enter available_tools (seed + visible catalog + MCP). The
-        # stored id is what gets written, since the write is byte-exact.
-        stored_id = await self._match_custom_definition(name_key)
-        if stored_id is not None:
+        # but never enter available_tools (seed + visible catalog + MCP).
+        stored_id = match_name(
+            name, [str(entry.get("name") or "") for entry in await self._custom_tool_definitions()]
+        )
+        if stored_id:
             if scope == "global":
                 return (
                     [],
@@ -8354,7 +8378,8 @@ class _CommandExecutor(
                     None,
                     f"'{stored_id}' is a custom tool definition, which is bound per "
                     "thread (in a thread's own tool set), never through the "
-                    "account defaults. Run this without `global` on that thread.",
+                    "account defaults. On that thread, use `/tools enable` or "
+                    "`/tools disable` without `global`.",
                 )
             return ([stored_id], None, None, None)
         cat_list = ", ".join(sorted(categories))
@@ -8378,13 +8403,6 @@ class _CommandExecutor(
             # tool" this lookup exists to replace, so a broken read must show.
             logger.warning("custom tool definition listing failed", exc_info=True)
             return []
-
-    async def _match_custom_definition(self, name_key: str) -> str | None:
-        for entry in await self._custom_tool_definitions():
-            stored = str(entry.get("name") or "")
-            if stored and stored.lower().replace("-", "_") == name_key:
-                return stored
-        return None
 
     @staticmethod
     def _custom_category_note() -> str:
@@ -8436,6 +8454,11 @@ class _CommandExecutor(
         for t in available:
             if t.get("name") in default_names:
                 lines.append(row(t))
+        # Counted above and in no row: a tool that was uninstalled, an MCP tool
+        # whose server left, or one this account's role no longer offers.
+        gone = sorted(default_names - {t.get("name") for t in available})
+        if gone:
+            lines.append(f"  Not available now ({len(gone)}): {', '.join(gone)}")
         # #164: the standard (seed) tools this account does not have, split
         # by whether they shipped after it was set up. A seed tool it removed
         # or dismissed is never "new"; it sits with the neutral rest.
@@ -8614,69 +8637,10 @@ class _CommandExecutor(
                 lines.append(f"  {mark} {tool_id}: {desc}" if desc else f"  {mark} {tool_id}")
         return "\n".join(lines)
 
-    async def _set_default_tool_names(
-        self,
-        tool_names: list[str],
-        current: set[str],
-        *,
-        enable: bool,
-        declines: list[str] | None = None,
-    ) -> str | None:
-        """Add or remove ``tool_names`` in the account's default tool set.
-
-        Read-modify-write, because the underlying write is a whole-list replace;
-        ``current`` is passed in so the caller's own defaults read is reused
-        rather than fetched twice. Returns the refusal text, or ``None`` on
-        success. The admin-only and developer-only gates live below this, in the
-        one writer both client shapes call, so this only has to RENDER them.
-        ``declines`` are standard tools ABSENT from the list to record as
-        declined (#164); they make a write happen even when the list itself
-        does not change, which is the point of disabling a tool that is off.
-        """
-        updated = current | set(tool_names) if enable else current - set(tool_names)
-        if updated == current and not declines:
-            return None
-        try:
-            if declines:
-                await self.api.set_default_tools(
-                    self.user_id, sorted(updated), declined_core_tools=list(declines)
-                )
-            else:
-                await self.api.set_default_tools(self.user_id, sorted(updated))
-        except ValueError as exc:
-            # The in-process client's refusal; its message is already the detail.
-            return str(exc) or "Could not update the account-wide tool set."
-        except httpx.HTTPStatusError as exc:
-            # The HTTP shape wraps the same refusal in a status error, whose
-            # str() is httpx boilerplate about the URL, not the 403 the user
-            # needs to read. Anything else propagates so the dispatcher still
-            # logs it.
-            return http_error_detail(exc)
-        return None
-
     async def _cmd_tools_enable(self, bound: BoundArgs) -> str | CommandOutput:
         name = str(bound.get("name") or "")
         if bound.get("scope") == "global":
-            defaults = await self.api.get_default_tools(self.user_id)
-            tool_names, set_phrase, set_key, error = await self._resolve_tool_names(
-                name, defaults, scope="global"
-            )
-            if error:
-                return command_error(error)
-            write_error = await self._set_default_tool_names(
-                tool_names, set(defaults.get("default_tools", [])), enable=True
-            )
-            if write_error:
-                return command_error(write_error)
-            if set_phrase:
-                return command_success(
-                    f"Enabled {set_phrase} "
-                    "on every thread of this account."
-                    + (self._custom_category_note() if set_key == "custom" else "")
-                )
-            return command_success(
-                f"Enabled tool '{tool_names[0]}' on every thread of this account."
-            )
+            return await self._add_default_tools([name])
 
         thread_error = self._require_thread()
         if thread_error:
@@ -8705,67 +8669,7 @@ class _CommandExecutor(
     async def _cmd_tools_disable(self, bound: BoundArgs) -> str | CommandOutput:
         name = str(bound.get("name") or "")
         if bound.get("scope") == "global":
-            defaults = await self.api.get_default_tools(self.user_id)
-            current = set(defaults.get("default_tools", []))
-            tool_names, set_phrase, set_key, error = await self._resolve_tool_names(
-                name, defaults, scope="global"
-            )
-            if error:
-                # A name that no longer resolves but IS in the account's
-                # defaults is exactly the one a user needs to remove (#325):
-                # an uninstalled catalog tool, or an MCP tool whose server
-                # left. Refusing it made the stale entry unremovable through
-                # any command. Removal only, never enable, and only for a name
-                # already on the list, so this cannot bind anything.
-                #
-                # The match is BYTE-EXACT on purpose, not the resolver's
-                # lower/dash normalization: the write subtracts the literal
-                # string, so a normalized match would report a tool removed
-                # while removing nothing. A stale name therefore has to be
-                # typed as stored; do not "tidy" this into normalized form.
-                literal = name.strip()
-                if literal in current:
-                    tool_names, set_phrase, set_key, error = ([literal], None, None, None)
-                else:
-                    return command_error(error)
-            # #164: a standard tool that is off already (new, or absent) is
-            # recorded as declined, so it stops being offered as new. Before,
-            # this was a silent no-op that still answered "Removed".
-            declinable = {
-                str(t.get("name"))
-                for t in defaults.get("available_tools") or []
-                if isinstance(t, dict) and t.get("core_status") in ("new", "absent")
-            }
-            declines = sorted(set(tool_names) & declinable)
-            write_error = await self._set_default_tool_names(
-                tool_names, current, enable=False, declines=declines
-            )
-            if write_error:
-                return command_error(write_error)
-            from ..tools.metadata import capability_loss_warning
-
-            lost = capability_loss_warning(tool_names)
-            suffix = f" {lost}" if lost else ""
-            if set_phrase:
-                return command_success(
-                    f"Removed {set_phrase} "
-                    f"from this account's defaults.{suffix}"
-                    + (self._custom_category_note() if set_key == "custom" else "")
-                )
-            if tool_names[0] not in current:
-                if declines:
-                    return command_success(
-                        f"Tool '{tool_names[0]}' was not in this account's "
-                        "defaults; recorded as declined, so it is not offered "
-                        "as a new standard tool."
-                    )
-                return command_success(
-                    f"Tool '{tool_names[0]}' is not in this account's defaults; "
-                    "nothing changed."
-                )
-            return command_success(
-                f"Removed tool '{tool_names[0]}' from this account's defaults.{suffix}"
-            )
+            return await self._remove_default_tools([name])
 
         thread_error = self._require_thread()
         if thread_error:

@@ -1646,7 +1646,13 @@ may not have the tool; catalog items carry no `core_status` key. The top-level
 `declined_core_tools` list: seed tools absent from `tool_names` to record as
 declined (the GUI's Dismiss), 400 for a non-seed name or one that is also in
 `tool_names`. A seed tool the `PUT` drops is recorded as declined on its own,
-one it carries is cleared, and `DELETE` (reset) clears every decline.
+one it carries is cleared, and `DELETE` (reset) clears every decline. `DELETE`
+writes the list a new account starts with and returns `{"status", "mode",
+"default_tools"}`.
+
+The `/tools defaults` commands (`add`, `remove`, `set`, `reset`, and the bare
+view) run on these three routes' shared bodies, for the caller's own account and
+under the same role gates.
 
 ### Thread Callable Tools
 
@@ -1882,7 +1888,7 @@ the strict zero-argument declaration. Each entry:
 | `type` | `str`, `int`, or `bool` |
 | `required` | missing value is a usage error |
 | `choices` | statically enforced value set (matched case-insensitively) |
-| `choices_ref` | names a DYNAMIC value set (`models`, `providers`, `fallback_models`, `tools`, `skills`, `threads`, `triggers`, `hooks`, `mcp_servers`); advisory metadata, never enforced by the dispatcher. Every ref resolves live via `GET /commands/options/{ref}` (one server-side resolver registry, `core/command_option_resolvers.py`, serves that endpoint, generated picker forms, and Discord autocomplete) |
+| `choices_ref` | names a DYNAMIC value set (`models`, `thread_models`, `providers`, `fallback_models`, `tools`, `account_tools`, `default_tools`, `skills`, `threads`, `todos`, `triggers`, `hooks`, `mcp_servers`); advisory metadata, never enforced by the dispatcher. Every ref resolves live via `GET /commands/options/{ref}` (one server-side resolver registry, `core/command_option_resolvers.py`, serves that endpoint, generated picker forms, and Discord autocomplete) |
 | `default` | applied when the param is absent |
 | `repeatable` | collects a list (`--cond a --cond b`, or all bare tokens for a repeatable positional) |
 | `aliases` | alternate spellings, e.g. `-y` for `--yes` |
@@ -2222,12 +2228,12 @@ action tab submitting `/provider switch <name>`, a Use tab submitting
 `/provider switch <name> global|thread`, plus admin-visible Set up /
 CLIProxy / Test action tabs), the model pick a `/provider switch` asks for
 when the provider lacks the current model, the
-`/provider setup` chain (masked key entry or Keep/Replace/Clear, API mode,
-base URL, live model list fetched with the pending credentials, review,
-then a test-first atomic apply in one settings patch), the `/provider
-cliproxy` OAuth chain (target, login rail, model pick, apply), and bare
-`/think` (thinking level per writable scope, a "This thread" tab only when
-a thread is active). Clients that render forms should treat unknown
+`/provider setup` chain (bare: which provider, unless a setup is in progress;
+then masked key entry or Keep/Replace/Clear, API mode, base URL, live model
+list fetched with the pending credentials, review, then a test-first atomic
+apply in one settings patch), the `/provider cliproxy` OAuth chain (target,
+login rail, model pick, apply), and bare `/think` (thinking level per writable
+scope, a "This thread" tab only when a thread is active). Clients that render forms should treat unknown
 versions or field kinds as "render the markdown instead".
 
 ```http
@@ -2677,6 +2683,10 @@ from the credential vault first, then settings/env vars.
 server default. With no `base_url`, the list then comes from the route that
 conversation's turns take: the CLIProxy, when the server default runs through
 one that also serves this provider, instead of the provider's own API.
+
+`/model list <provider>` (also typed `/model available <provider>`) is this route
+as a command, for any account and without `for_thread`; `/model list` alone lists
+what the conversation it is typed in can run.
 
 **Stored credentials do not follow a caller-supplied `base_url`.** When the
 request names an address the deployment is not configured for, the vault and
@@ -4077,13 +4087,21 @@ Authorization: Bearer <token>
 **Response:**
 ```json
 {
-  "success": true,
-  "result": "{\"temperature\": 15, \"conditions\": \"cloudy\"}",
-  "execution_time_ms": 234
+  "status": "ok",
+  "tool_id": "get_weather",
+  "result": "{\"temperature\": 15, \"conditions\": \"cloudy\"}"
 }
 ```
 
-This route is a live invocation, not a dry run: it reaches the executors
+`status` is `error`, with `error` in place of `result`, when the runner raised.
+Most failures are reported by the runner as text instead: `status` is then `ok`
+and `result` starts with `[Error]`, so read both. A workflow that stopped at
+`nym.approve` is `ok` too: its `result` starts with `[Workflow suspended]`, and
+it has not finished. A workflow runs on no thread here. **404** for an unknown
+id.
+
+**Admin-only.** `/tools test <tool_id>` is the same run as a command, through the
+same body. It is a live invocation, not a dry run: it reaches the executors
 directly off the stored definition. It therefore enforces the same
 execution-trust gate the agent-facing tools do, for all four implementation
 types, and returns **409** with an `approval_required` detail for a definition

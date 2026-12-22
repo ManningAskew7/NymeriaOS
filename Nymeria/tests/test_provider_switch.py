@@ -239,7 +239,7 @@ class _Server:
                 thread_id=thread_id,
                 actor=actor,  # type: ignore[arg-type]
                 surface="telegram",  # type: ignore[arg-type]
-                is_admin=role == "admin",
+                is_admin=None if shape == "relay" else role == "admin",
                 supports_forms=True,
             )
             if shape == "in_process":
@@ -249,7 +249,12 @@ class _Server:
                     settings_fn=self.provider,
                 )
                 return await CommandService().execute(ctx, command, api=door)
-            door = CommandHttpClient("http://api.test", self.tokens[role], use_act_as=False)
+            # "relay": a process with no agent of its own sends the service token
+            # (an admin's) and names the user it acts as.
+            relay = shape == "relay"
+            door = CommandHttpClient(
+                "http://api.test", self.tokens["admin" if relay else role], use_act_as=relay
+            )
             door._client = httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=self._client.app), base_url="http://api.test"
             )
@@ -1157,6 +1162,120 @@ def test_a_default_model_change_says_this_conversation_did_not_move(server):
     assert "/model claude-opus-4-8 thread" in result.markdown
 
 
+# ── /model available: the models a named provider offers (#745) ──────────────
+
+
+def _listed(markdown: str) -> list[str]:
+    return [line[2:].split(" ")[0] for line in markdown.splitlines() if line.startswith("- ")]
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+@pytest.mark.parametrize("role", ["admin", "user"])
+def test_a_named_providers_models_are_the_ones_the_route_lists(server, net, shape, role):
+    """Any account may ask, as for GET /models/available, and both answer for
+    the provider itself: OpenAI's own catalogue, not what the proxy serves a
+    conversation that is on OpenAI."""
+    net.vendors["api.openai.com"] = _Vendor("sk-real", ["gpt-vendor-only"])
+    server.boot(OPENAI_API_KEY="sk-real")
+    headers = {"Authorization": f"Bearer {server.tokens[role]}"}
+
+    for provider, expected in (("openai", ["gpt-vendor-only"]), ("anthropic", PROXY_IDS)):
+        route = server._client.get(f"/models/available?provider={provider}", headers=headers)
+        result = server.type(
+            f"/model available {provider}", shape=shape, role=role, thread_id=None
+        )
+
+        assert result.success is True, result.markdown
+        assert _listed(result.markdown) == [row["id"] for row in route.json()]
+        assert sorted(_listed(result.markdown)) == sorted(expected)
+        assert f"from {provider}" in result.markdown
+
+
+@pytest.mark.parametrize(
+    ("typed", "first"),
+    [
+        ("/model available", "anthropic/claude-fable-5.2"),
+        ("/model available anthropic", "claude-fable-5-2"),
+        # `/model set` is an alias of `/model`, so this once named a model.
+        ("/model set available", "anthropic/claude-fable-5.2"),
+        ("/models anthropic", "claude-fable-5-2"),
+        # A provider goes by its other names too.
+        ("/model list claude", "claude-fable-5-2"),
+    ],
+)
+def test_available_lists_and_is_never_taken_as_a_model(server, typed, first):
+    """Without a provider it is the conversation's own list, `/model list`."""
+    server.boot().pin(provider="openrouter", model="anthropic/claude-opus-5.5")
+    before = server.own(), server.default()
+
+    for actor in ("user", "agent"):
+        result = server.type(typed, actor=actor)
+
+        assert result.success is True, result.markdown
+        assert _listed(result.markdown)[0] == first
+        assert "form" not in (result.data or {})
+    assert (server.own(), server.default()) == before
+
+
+def test_a_long_list_is_cut_and_names_the_command_that_shows_it_whole(server, net):
+    from nymeria.core.command_service import output_budget
+
+    ids = [f"vendor/model-{n:03}" for n in range(60)]
+    net["openrouter.ai"].models = ids
+    server.boot()
+
+    short = server.type("/model available openrouter")
+    assert _listed(short.markdown) == ids[:25]
+    assert "(showing 25 of 60)" in short.markdown
+    more = short.markdown.splitlines()[-1].split("`")[1]
+    assert more == "/model list openrouter --all"
+
+    whole = server.type(more)
+    assert _listed(whole.markdown) == ids
+    assert "showing" not in whole.markdown
+
+    # What `--all` asks for still answers to the surface's own limit.
+    net["openrouter.ai"].models = [f"vendor/model-{n:05}" for n in range(3000)]
+    huge = server.type(more)
+    assert huge.success is True
+    assert len(huge.markdown) <= output_budget("telegram")
+
+
+def test_the_conversations_own_list_is_shown_whole_the_same_way(server, net):
+    net["openrouter.ai"].models = [f"vendor/model-{n:03}" for n in range(30)]
+    server.boot().pin(provider="openrouter", model="vendor/model-029")
+
+    short = server.type("/model available")
+    whole = server.type("/model available --all")
+
+    assert "See all of them with `/model list --all`." in short.markdown
+    assert len(_listed(short.markdown)) == 25
+    assert len(_listed(whole.markdown)) == 30
+    assert "vendor/model-029 (current)" in whole.markdown
+
+
+@pytest.mark.parametrize("shape", SHAPES)
+def test_a_provider_nobody_knows_is_refused_and_nothing_is_asked(server, net, shape):
+    server.boot()
+
+    result = server.type("/model available opnrouter", shape=shape)
+
+    assert result.success is False
+    assert "/provider list" in result.markdown
+    assert net.sent == []
+
+
+def test_a_provider_with_no_key_here_says_why_the_list_is_empty(server):
+    server.boot()
+
+    result = server.type("/model available groq")
+
+    assert result.success is True
+    assert "groq returned no models" in result.markdown
+    assert "no working key" in result.markdown
+    assert "`/provider groq`" in result.markdown
+
+
 # ── Matching ids across providers ────────────────────────────────────────────
 
 
@@ -1545,6 +1664,19 @@ def test_a_stored_record_is_used_whole_and_for_its_owner(server, net, vault):
 
     theirs = server.type("/provider switch openrouter thread", role="user", thread_id="t-mate")
     assert "An admin has to store one first" in theirs.markdown
+
+
+@pytest.mark.parametrize("shape", ["in_process", "http", "relay"])
+def test_a_named_providers_models_are_listed_with_the_callers_own_key(server, net, vault, shape):
+    """Through a relay too: its own account, an admin's, has no key for this."""
+    server.boot()
+    _store(vault, "mate", "groq", api_key="gsk-real")
+
+    result = server.type("/model available groq", shape=shape, role="user", thread_id=None)
+
+    assert result.success is True, result.markdown
+    assert _listed(result.markdown) == ["llama-5-70b"]
+    assert net.keys_at("api.groq.com") == {"gsk-real"}
 
 
 def test_a_conversation_set_to_go_direct_is_not_tested_through_the_proxy(server, net):

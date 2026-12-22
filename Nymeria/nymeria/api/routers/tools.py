@@ -296,6 +296,33 @@ def apply_default_tools_update(
     return result
 
 
+def apply_default_tools_reset(agent: Any, *, user_id: str) -> dict:
+    """Give the account the fresh-install default set, replacing its own.
+
+    The third of the trio with :func:`serialize_default_tools` and
+    :func:`apply_default_tools_update`: ``DELETE /tools/defaults`` and
+    ``CommandBackendClient.reset_default_tools`` share it. The set is
+    ``fresh_default_thread_tool_names()``: the core seed (capability-expansion
+    names stripped, unlike the raw ``seed_tool_names()`` this wrote before
+    2026-08-30, which produced a set no fresh install ever had) plus the keyless
+    web defaults, i.e. exactly what a brand-new profile is seeded with.
+    """
+    from ...tools import fresh_default_thread_tool_names, resolve_default_tool_names
+
+    fresh = fresh_default_thread_tool_names()
+    with agent.profile_manager.atomic_update(user_id) as profile:
+        prefs = profile.tool_preferences
+        # Every core seed tool comes back on, so every decline clears.
+        prefs.note_default_tools_change(
+            resolve_default_tool_names(prefs.default_thread_tools), fresh
+        )
+        prefs.default_thread_tools = fresh
+
+    agent._rebuild_default_graphs()
+
+    return {"status": "ok", "mode": "custom", "default_tools": sorted(fresh)}
+
+
 def create_tools_router(
     verify_api_key: Callable[..., Any],
     authed_user_id: Callable[..., Any],
@@ -500,36 +527,8 @@ def create_tools_router(
         user_id: str = Depends(authed_user_id),
         user: AuthenticatedUser = Depends(verify_api_key),
     ):
-        """Reset default tools to the fresh-install default set.
-
-        ``fresh_default_thread_tool_names()``: the core seed (capability-
-        expansion names stripped, unlike the raw ``seed_tool_names()`` this
-        wrote before 2026-08-30, which produced a set no fresh install ever
-        had) plus the keyless web defaults, i.e. exactly what a brand-new
-        profile is seeded with.
-        """
-        from ...tools import (
-            fresh_default_thread_tool_names,
-            resolve_default_tool_names,
-        )
-
-        agent = get_agent_fn()
-        with agent.profile_manager.atomic_update(user_id) as profile:
-            prefs = profile.tool_preferences
-            fresh = fresh_default_thread_tool_names()
-            # Every core seed tool comes back on, so every decline clears.
-            prefs.note_default_tools_change(
-                resolve_default_tool_names(prefs.default_thread_tools), fresh
-            )
-            prefs.default_thread_tools = fresh
-
-        agent._rebuild_default_graphs()
-
-        return {
-            "status": "ok",
-            "mode": "custom",
-            "default_tools": sorted(profile.tool_preferences.default_thread_tools),
-        }
+        """Reset default tools to the fresh-install default set."""
+        return apply_default_tools_reset(get_agent_fn(), user_id=user_id)
 
     @router.get("/tools/categories")
     async def list_tool_categories(

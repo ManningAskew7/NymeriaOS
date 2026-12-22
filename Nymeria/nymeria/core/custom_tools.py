@@ -1011,6 +1011,83 @@ def get_custom_tool_loader() -> CustomToolLoader:
     return _loader
 
 
+class CustomToolTestError(Exception):
+    """A custom tool test refused before it ran, with the HTTP status it maps to."""
+
+    def __init__(self, status_code: int, detail: str):
+        super().__init__(detail)
+        self.status_code = status_code
+        self.detail = detail
+
+
+async def run_custom_tool_test(
+    loader: CustomToolLoader, tool_id: str, params: Dict[str, Any], *, user_id: str
+) -> Dict[str, Any]:
+    """Run one stored custom tool with sample parameters, live.
+
+    The one body behind ``POST /tools/custom/{tool_id}/test`` and the in-process
+    ``/tools test`` command. Both callers check for an admin first; the gate is
+    here so that neither can reach a run without it.
+
+    This is a live invocation, not a dry run: it executes straight off the
+    STORED definition, bypassing the StructuredTool wrappers where the execution
+    gates live. Without the check a record planted in ``data/custom_tools/`` is
+    one "Test" click from a subprocess spawn, and it is listed in the admin
+    tools UI, which is what invites the click. Admin auth is not the answer: the
+    admin who runs the test is not the person who wrote the record, and telling
+    those two apart is the whole job of these gates.
+
+    Raises :class:`CustomToolTestError` when nothing ran. A tool that ran and
+    failed comes back as ``status: error``, or as an ``[Error]`` result where
+    its runner reports failures as text.
+    """
+    from .custom_tool_gate import definition_execution_gate_error
+
+    definition = loader.get_definition(tool_id)
+    if not definition:
+        raise CustomToolTestError(404, f"Tool '{tool_id}' not found")
+
+    gate_error = definition_execution_gate_error(definition)
+    if gate_error:
+        raise CustomToolTestError(409, f"approval_required: {gate_error}")
+
+    kind = definition.implementation_type
+    # The schema refuses a definition without the config its type names.
+    config: Any = getattr(definition, f"{kind}_config")
+    try:
+        if kind == "http":
+            result = await execute_http_tool(
+                config,
+                params,
+                actor=user_id,
+                target_type="custom_tool",
+                target_id=definition.id,
+            )
+        elif kind == "mcp":
+            result = await loader.mcp_manager.call_tool(config, params)
+        elif kind == "python":
+            from .python_custom_tools import execute_python_tool
+
+            result = await execute_python_tool(config, params, target_id=definition.id)
+        else:
+            from .workflows.tool_runtime import (
+                format_envelope_for_agent,
+                run_workflow_by_id,
+            )
+
+            refusal, run = await run_workflow_by_id(
+                loader, definition.id, params, user_id=user_id, thread_id=""
+            )
+            if refusal is not None:
+                result = f"[Error]: {refusal}"
+            else:
+                assert run is not None  # one of (refusal, run) is None
+                result = format_envelope_for_agent(run.envelope)
+    except Exception as e:  # noqa: BLE001 - the tool's failure IS the test's result
+        return {"status": "error", "tool_id": tool_id, "error": str(e)}
+    return {"status": "ok", "tool_id": tool_id, "result": result}
+
+
 def load_custom_tools() -> List[BaseTool]:
     """Load all custom tools.
 

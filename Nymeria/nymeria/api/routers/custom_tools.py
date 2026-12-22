@@ -7,7 +7,11 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from ...core.accounts import AuthenticatedUser
-from ...core.custom_tools import execute_http_tool, get_custom_tool_loader
+from ...core.custom_tools import (
+    CustomToolTestError,
+    get_custom_tool_loader,
+    run_custom_tool_test,
+)
 from ...core.custom_tool_retirements import (
     clear_retirement,
     get_custom_tool_retirements_repo,
@@ -256,103 +260,11 @@ def create_custom_tools_router(
         user: AuthenticatedUser = Depends(require_admin_user),
     ):
         """Test a custom tool with sample parameters."""
-        loader = get_custom_tool_loader()
-        definition = loader.get_definition(tool_id)
-
-        if not definition:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Tool '{tool_id}' not found",
-            )
-
-        # This route is a live invocation surface, not a dry run: the branches
-        # below reach execute_http_tool, mcp_manager.call_tool and
-        # execute_python_tool directly off the STORED definition, bypassing the
-        # StructuredTool wrappers where the execution gates live. Without this
-        # check a record planted in data/custom_tools/ is one admin "Test" click
-        # from a subprocess spawn, and it is listed in the admin tools UI, which
-        # is what invites the click. Admin auth is not the answer here: the
-        # admin who clicks Test is not the person who wrote the record, and
-        # telling those two apart is the whole job of these gates.
-        from ...core.custom_tool_gate import definition_execution_gate_error
-
-        gate_error = definition_execution_gate_error(definition)
-        if gate_error:
-            raise HTTPException(status_code=409, detail=f"approval_required: {gate_error}")
-
         try:
-            if definition.implementation_type == "http":
-                if definition.http_config is None:
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"Tool '{tool_id}' is type 'http' but has no http_config",
-                    )
-                result = await execute_http_tool(
-                    definition.http_config,
-                    request.params,
-                    actor=user.id,
-                    target_type="custom_tool",
-                    target_id=definition.id,
-                )
-            elif definition.implementation_type == "mcp":
-                if definition.mcp_config is None:
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"Tool '{tool_id}' is type 'mcp' but has no mcp_config",
-                    )
-                result = await loader.mcp_manager.call_tool(
-                    definition.mcp_config,
-                    request.params,
-                )
-            elif definition.implementation_type == "python":
-                if definition.python_config is None:
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"Tool '{tool_id}' is type 'python' but has no python_config",
-                    )
-                from ...core.python_custom_tools import execute_python_tool
-
-                result = await execute_python_tool(
-                    definition.python_config,
-                    request.params,
-                    target_id=definition.id,
-                )
-            elif definition.implementation_type == "workflow":
-                if definition.workflow_config is None:
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"Tool '{tool_id}' is type 'workflow' but has no workflow_config",
-                    )
-                from ...core.workflows.tool_runtime import (
-                    format_envelope_for_agent,
-                    run_workflow_by_id,
-                )
-
-                refusal, run = await run_workflow_by_id(
-                    loader,
-                    definition.id,
-                    request.params,
-                    user_id=user.id,
-                    thread_id="",
-                )
-                if refusal is not None:
-                    result = f"[Error]: {refusal}"
-                else:
-                    assert run is not None  # one of (refusal, run) is None
-                    result = format_envelope_for_agent(run.envelope)
-            else:
-                result = f"[Error]: Unknown implementation type: {definition.implementation_type}"
-
-            return {
-                "status": "ok",
-                "tool_id": tool_id,
-                "result": result,
-            }
-        except Exception as e:
-            return {
-                "status": "error",
-                "tool_id": tool_id,
-                "error": str(e),
-            }
+            return await run_custom_tool_test(
+                get_custom_tool_loader(), tool_id, request.params, user_id=user.id
+            )
+        except CustomToolTestError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     return router

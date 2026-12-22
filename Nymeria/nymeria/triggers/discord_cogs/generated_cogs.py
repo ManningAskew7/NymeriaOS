@@ -1083,12 +1083,37 @@ class GeneratedCommandsCog(commands.Cog):
         name="list",
         description="List available provider models",
     )
-    async def cmd_model_list(self, interaction: discord.Interaction) -> None:
+    @app_commands.describe(
+        provider="List this provider's models (default: what this conversation can run)",
+        all="Every model instead of the first 25",
+    )
+    async def cmd_model_list(
+        self,
+        interaction: discord.Interaction,
+        provider: Optional[str] = None,
+        all: Optional[bool] = None,
+    ) -> None:
         await interaction.response.defer(ephemeral=True)
+        parts: list[str] = []
+        if all is True:
+            parts.append("--all")
+        if provider is not None:
+            parts.append(shlex.quote(provider))
         await self.bot._send_backend_command(
             interaction,
             "model list",
+            args=" ".join(parts),
             require_admin=False,
+        )
+
+    @cmd_model_list.autocomplete("provider")
+    async def _ac_model_list_provider(
+        self,
+        interaction: discord.Interaction,
+        current: str,
+    ) -> list[app_commands.Choice[str]]:
+        return await AUTOCOMPLETE_RESOLVERS["providers"](
+            self.bot, interaction, current
         )
 
     @model_group.command(

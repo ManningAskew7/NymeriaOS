@@ -636,6 +636,37 @@ def test_depth_three_commands_nest_instead_of_clobbering_their_parent():
     assert client.calls[0]["command"] == "/account tokens issue laptop"
 
 
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "/tools defaults",
+        "/tools defaults list",
+        "/tools defaults enable image rag_search",
+        "/tools defaults rm image",
+        "/tools defaults set nym_todo",
+        "/tools defaults reset",
+        "/tools test weather city='New York' days=3",
+        """/tools test weather '{"city": "New York"}'""",
+    ],
+)
+def test_the_clients_old_tool_verbs_reach_the_server_as_typed(typed):
+    """The server has these commands now (#745), so the client's own wrappers
+    over the same routes step aside: one answer, gate and wording for every
+    surface, the aliases of the old verbs included."""
+    from nymeria.core.command_split import read_line
+
+    client = _FakeCommandClient()
+
+    result = run(
+        merged_registry().dispatch_async(make_context(client, ListCommandOutputSink()), typed)
+    )
+
+    assert result.ok is True
+    assert [list(read_line(call["command"]).words) for call in client.calls] == [
+        list(read_line(typed).words)
+    ]
+
+
 def test_family_root_arriving_after_its_children_keeps_them():
     """Catalog order must not decide whether a family has subcommands.
 

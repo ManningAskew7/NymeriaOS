@@ -16,6 +16,7 @@ no import cycle.
 
 from __future__ import annotations
 
+import dataclasses
 from typing import TYPE_CHECKING
 
 from .command_executor_llm import THINK_DISPLAY_CHOICES, THINK_VALUES
@@ -145,6 +146,15 @@ _TOOL_TARGET_PARAM = CommandParam(
     label="tool_or_category",
     description="Tool name, tool category, or integration group/service key",
 )
+# The `/tools defaults` verbs take several in one line, so a change is one write.
+_DEFAULT_TOOLS_PARAM = CommandParam(
+    "names",
+    required=True,
+    repeatable=True,
+    choices_ref="account_tools",
+    label="tool_or_category",
+    description="Tool names, tool categories, or integration group/service keys",
+)
 # Scope grammar (style guide rule 3), the same shape `/skills enable` uses: the
 # global arm writes the account profile's `default_thread_tools`, which every
 # thread of the account inherits at graph build. Thread stays the default and
@@ -263,6 +273,10 @@ _AGENT_NO_THREAD_COMPACT = (
 _AGENT_NO_DONE = (
     "it arms a follow-up prompt for after the turn; you are in the turn, so "
     "do the follow-up now, or schedule later work as a TODO."
+)
+_AGENT_NO_TOOL_TEST = (
+    "it is the admin's own check of a custom tool. Enable the tool on this "
+    "thread and call it yourself, or draft and test your own with tool_create."
 )
 # Chat-stream commands whose agent-side equivalent is a tool. They were
 # listed in the agent's /help while always answering "runs through chat".
@@ -661,9 +675,24 @@ def register_default_commands(service: "CommandService") -> None:
         category="LLM",
         # The number-pair resolution (backlog #131): /models was a separate
         # root, so `models` leads the aliases to keep it as the chat-bot menu
-        # name for what is now a subcommand.
-        aliases=("models", "model_list"),
-        params=(),
+        # name for what is now a subcommand. `available` was the terminal
+        # client's own verb for this listing with a provider named (#745); as a
+        # whole-path alias it can never be read as a model to switch to.
+        aliases=("models", "model_list", "model available", "model_available"),
+        examples=("/model list", "/model list openrouter", "/model list openrouter --all"),
+        params=(
+            CommandParam(
+                "provider",
+                choices_ref="providers",
+                description="List this provider's models (default: what this conversation can run)",
+            ),
+            CommandParam(
+                "all",
+                kind="flag",
+                type="bool",
+                description="Every model instead of the first 25",
+            ),
+        ),
     )
     # The background model (the optional `background` role). The `set`,
     # `set-url`, and `clear` verbs are registered children (the /fallback
@@ -980,7 +1009,9 @@ def register_default_commands(service: "CommandService") -> None:
     # a chat platform would persist them in the platform's message history.
     service.register(
         "provider cliproxy",
-        bare="picker",
+        # The overview, with the targets and their logins in it. (A login in
+        # progress also brings its own form back.)
+        bare="view",
         description="CLIProxy subscription OAuth: login and route apply",
         category="LLM",
         usage=(
@@ -1634,6 +1665,103 @@ def register_default_commands(service: "CommandService") -> None:
                 description="What the tool should do, or part of its name",
             ),
         ),
+    )
+    service.register(
+        "tools test",
+        description="Run a custom tool once, for real, and show what it returns",
+        category="Tools",
+        aliases=("tools_test",),
+        requires_admin=True,
+        # A live run of stored code or a live request, not a dry run: whatever
+        # the tool does, this does.
+        mutates_state=True,
+        danger_level="dangerous",
+        agent_access="never",
+        agent_reason=_AGENT_NO_TOOL_TEST,
+        examples=(
+            "/tools test weather city=Sydney days=3",
+            '/tools test weather city="New York"',
+            """/tools test weather '{"city": "Sydney", "days": 3}'""",
+        ),
+        params=(
+            # No option set: a picker's Enter would run the tool with no
+            # arguments.
+            CommandParam(
+                "tool_id",
+                required=True,
+                label="custom-tool-id",
+                description="Id of the custom tool, as `/tools list custom` shows it",
+            ),
+            CommandParam(
+                "arguments",
+                kind="rest",
+                multiline=True,
+                label="key=value ...|JSON",
+                description=(
+                    "The tool's arguments: key=value words, each read as the type "
+                    "the tool declares for it, or one JSON object"
+                ),
+            ),
+        ),
+    )
+    # The account's default tools: the same list the `global` scope of
+    # `/tools enable|disable` writes one entry of. A noun sub-family (like
+    # `/account tokens`), because replacing and resetting act on the LIST and
+    # have no thread-scope twin to hang a scope word on. The old terminal
+    # client's spellings follow as whole-path aliases (#745).
+    service.register(
+        "tools defaults",
+        description="Show the tools every thread of this account has by default",
+        category="Tools",
+        aliases=("tools_defaults", "tools defaults list", "tools defaults show"),
+        params=(),
+    )
+    service.register(
+        "tools defaults add",
+        description="Add tools to this account's default tools",
+        category="Tools",
+        aliases=("tools_defaults_add", "tools defaults enable"),
+        mutates_state=True,
+        danger_level="normal",
+        examples=("/tools defaults add harness_report", "/tools defaults add github rag_search"),
+        params=(_DEFAULT_TOOLS_PARAM,),
+    )
+    service.register(
+        "tools defaults remove",
+        description="Remove tools from this account's default tools",
+        category="Tools",
+        aliases=(
+            "tools_defaults_remove",
+            "tools defaults disable",
+            "tools defaults rm",
+        ),
+        mutates_state=True,
+        danger_level="normal",
+        params=(dataclasses.replace(_DEFAULT_TOOLS_PARAM, choices_ref="default_tools"),),
+    )
+    service.register(
+        "tools defaults set",
+        confirm=True,
+        description="Replace this account's default tools with exactly the ones given",
+        category="Tools",
+        aliases=("tools_defaults_set",),
+        mutates_state=True,
+        danger_level="dangerous",
+        # Both whole-list writes change every thread of the account at once and
+        # keep no copy of the old list.
+        agent_access="full",
+        params=(_DEFAULT_TOOLS_PARAM,),
+    )
+    service.register(
+        "tools defaults reset",
+        confirm=True,
+        description="Bring back the default tools a new account starts with",
+        category="Tools",
+        aliases=("tools_defaults_reset",),
+        mutates_state=True,
+        danger_level="dangerous",
+        agent_access="full",
+        params=(),
     )
     service.register(
         "sequential-tools",

@@ -284,7 +284,7 @@ During streamed replies, Discord now surfaces compaction events instead of hidin
 | Command | Description |
 |---------|-------------|
 | `/set-model <name> [scope] [force]` | Switch the LLM model. `scope` is `thread` (channel override, default) or `global` (server default); `force` accepts a model the provider does not list. A `thread` switch also ends an active fallback hold on this channel. Hand-written: `/model` is a group on Discord, so the bare switch needs its own name. |
-| `/model list` | List all available models from this channel's provider with context window sizes. |
+| `/model list [provider] [all]` | List the models this channel can run, with context window sizes, or the ones a named `provider` offers. The first 25, or every one with `all`. |
 | `/model show` | Show the server default model, this channel's override, and an active fallback hold (the readout alone, no switch). |
 | `/think [mode]` | Set extended thinking mode: `off`, `on`, `low`, `medium`, `high`. Without argument, shows current state. |
 | `/status` | Comprehensive dashboard: model, provider, context bar, tools count, uptime, watchdog, task counts, Discord respond mode and channel context state. |
@@ -355,7 +355,7 @@ Reasoning is not shown in chat. A progress update is: when a thread runs in thin
 | `/tools disable <name>` | Disable a tool or entire category for this channel. Works for core tools (disabling a default) and optional tools. |
 | `/sequential-tools [mode] [scope]` | Run tool calls one at a time instead of in parallel. |
 
-Tool overrides are per-thread (per-channel). Changes made with `/tools enable` and `/tools disable` are visible in `/tools enabled` and the frontend.
+Tool overrides are per-thread (per-channel). Changes made with `/tools enable` and `/tools disable` are visible in `/tools enabled` and the frontend. The account-wide list (`/tools defaults`) and the custom tool trial run (`/tools test`) have no Discord subcommand: use another client.
 
 The four listing subcommands are a Discord-only shape. Backlog #131 folded the
 backend's `tools core|optional|enabled|category` into one `tools list [filter]`

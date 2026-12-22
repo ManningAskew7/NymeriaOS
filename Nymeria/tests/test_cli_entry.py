@@ -1,9 +1,22 @@
+import logging
 from pathlib import Path
 
 import pytest
 
 from nymeria import _runtime_paths
 from nymeria.config import settings as settings_module
+
+
+@pytest.fixture(autouse=True)
+def _nymeria_log_level_restored():
+    """``run_cli`` silences the ``nymeria`` logger for the REPL and ``main``
+    configures it, for the life of the process: left like that, a later test in
+    the same worker reads an empty ``caplog``, and its "not in" checks pass
+    without checking anything."""
+    logger = logging.getLogger("nymeria")
+    level = logger.level
+    yield
+    logger.setLevel(level)
 
 
 def test_runtime_bootstrap_uses_source_checkout_when_markers_exist(
@@ -507,8 +520,6 @@ def test_run_cli_fat_agent_never_takes_over_a_schedule(monkeypatch):
     """#397: a fat CLI opened beside a service stays on standby for its whole
     life; taking over in a service restart's gap would strand the service's
     scheduled work in this terminal."""
-    import logging
-
     import nymeria
     import nymeria.triggers.cli as cli_module
     import run as run_module
@@ -518,12 +529,7 @@ def test_run_cli_fat_agent_never_takes_over_a_schedule(monkeypatch):
     monkeypatch.setattr(run_module, "_apply_fat_runtime_env", lambda: None)
     captured = {}
     monkeypatch.setattr(cli_module, "run_cli", lambda **kw: captured.update(kw))
-    nymeria_logger = logging.getLogger("nymeria")
-    level = nymeria_logger.level
-    try:
-        run_module.run_cli(run_module.build_parser().parse_args(["cli", "--fat"]))
-    finally:
-        nymeria_logger.setLevel(level)  # run_cli silences it for the REPL
+    run_module.run_cli(run_module.build_parser().parse_args(["cli", "--fat"]))
 
     assert len(_RecordingAgent.built) == 1
     assert _RecordingAgent.built[0]["scheduler_takeover"] is False

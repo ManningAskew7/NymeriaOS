@@ -254,8 +254,9 @@ def test_setup_full_chain_applies_one_atomic_patch() -> None:
             "openai_api_mode": "responses",
         }
     ]
-    # The store is cleared: a bare resume reports nothing in progress.
-    assert _run(api, "/provider setup").success is False
+    # The store is cleared: a bare resume finds nothing in progress and asks
+    # which provider, instead of coming back to the chain.
+    assert [tab["label"] for tab in _form(_run(api, "/provider setup"))["tabs"]] == ["Providers"]
 
 
 def test_setup_revisiting_a_decided_step_returns_to_review() -> None:
@@ -492,6 +493,33 @@ def test_setup_quoted_value_is_unquoted() -> None:
     record = provider_setup.get_setup("alice")
     assert record is not None
     assert record.model == "my custom model"
+
+
+def test_bare_setup_picks_a_provider_and_picking_starts_its_chain() -> None:
+    api = FakeSetupApi()
+
+    result = _run(api, "/provider setup")
+
+    assert result.success is True, result.markdown
+    form = _form(result)
+    options = [
+        option["id"] for field in form["tabs"][0]["fields"] for option in field.get("options", [])
+    ]
+    assert {"anthropic", "openai", "groq"} <= set(options)
+    assert provider_setup.get_setup("alice") is None  # asking starts nothing
+
+    chosen = form["submit"]["command"].format(provider="groq")
+    assert _active_tab(_form(_run(api, f"/{chosen}")))["label"] == "API key"
+    pending = provider_setup.get_setup("alice")
+    assert pending is not None and pending.provider == "groq"
+
+
+def test_bare_setup_lists_the_providers_where_there_is_no_panel() -> None:
+    result = _run_formless(FakeSetupApi(), "/provider setup")
+
+    assert result.success is True
+    assert "/provider setup <provider>" in result.markdown
+    assert "\n- anthropic" in result.markdown
 
 
 def test_setup_cancel_discards_state() -> None:

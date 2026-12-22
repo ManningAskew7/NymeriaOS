@@ -56,6 +56,10 @@ EXCLUDED_COMMANDS: dict[str, str] = {
         "ordered multi-model chain; a single-select picker would quietly "
         "write a one-model chain"
     ),
+    "tools.defaults.set": (
+        "replaces the whole list; a single-select picker would quietly leave "
+        "the account with one tool"
+    ),
 }
 
 # Above this option count the tab gets a filter line (the /model shape);

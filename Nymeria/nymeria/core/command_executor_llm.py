@@ -29,6 +29,8 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, cast
 
+import httpx
+
 if TYPE_CHECKING:
     from ..cliproxy.catalog import CLIProxyProviderSpec
     from ..config.llm_providers import LLMProviderSpec
@@ -207,6 +209,58 @@ def model_pick_tab(
         ],
         submit_command=submit_command,
     )
+
+
+# How many models ``/model list`` shows unless asked for all of them.
+MODEL_LIST_LIMIT = 25
+
+
+def format_model_list(
+    models: list[dict[str, Any]],
+    *,
+    source: str,
+    current: str = "",
+    base_url: str = "",
+    every_command: str | None = None,
+) -> str:
+    """A provider's models as lines, the first :data:`MODEL_LIST_LIMIT` of them
+    unless ``every_command`` is None (the caller asked for all). Otherwise it is
+    the command that shows the rest, named under a shortened list."""
+    from ..vendor.react_agent.cliproxy import looks_like_cliproxy_url
+    from .command_service import fmt_tokens
+
+    def row(m: dict[str, Any]) -> str:
+        model_id = m.get("id") or m.get("name", "?")
+        ctx_len = m.get("context_length") or m.get("context_window")
+        ctx_str = f" | {fmt_tokens(ctx_len)} ctx" if ctx_len else ""
+        marker = " (current)" if model_id == current else ""
+        return f"- {model_id}{marker}{ctx_str}"
+
+    lines = [f"Available Models: {len(models)} from {source}"]
+    shown = models if every_command is None else models[:MODEL_LIST_LIMIT]
+    # Group by source only against a CLIProxy pool (it spans every
+    # logged-in subscription, and the flat view is how Claude ids read
+    # as a bug on a Gemini route) and only when the DISPLAYED rows span
+    # more than one source. Direct providers carry owned_by too
+    # (OpenAI: system/openai/openai-internal) and there it is noise,
+    # so the gate is the runtime's own URL predicate. Headings and
+    # rows stay at column 0: the outcome renderer dedents the first
+    # body line, so indented group blocks would render lopsided.
+    via_cliproxy = bool(base_url) and looks_like_cliproxy_url(base_url)
+    owners = {str(m.get("owned_by") or "") for m in shown}
+    if via_cliproxy and len({owner for owner in owners if owner}) > 1:
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for m in shown:
+            groups.setdefault(str(m.get("owned_by") or ""), []).append(m)
+        for owner in sorted(groups, key=lambda o: (o == "", o)):
+            lines.append(f"[{owner or 'unattributed'}]")
+            lines.extend(row(m) for m in groups[owner])
+    else:
+        lines.extend(row(m) for m in shown)
+    if len(shown) < len(models):
+        lines.append(f"(showing {len(shown)} of {len(models)})")
+        lines.append(f"See all of them with `{every_command}`.")
+    return "\n".join(lines)
 
 
 class LLMCommandsMixin:
@@ -1805,6 +1859,39 @@ class LLMCommandsMixin:
         raw = self._normalize_provider(value)
         spec = get_llm_provider_spec(raw) if raw else None
         return spec.id if spec else raw
+
+    async def _named_provider_models(
+        self, named: str, *, every: bool
+    ) -> str | CommandOutput:
+        """What ``GET /models/available?provider=`` answers this account.
+
+        The provider as a server default would reach it, whatever route this
+        conversation is on: ``/model list`` alone answers that question.
+        """
+        from ..config.llm_providers import get_llm_provider_spec
+
+        spec = get_llm_provider_spec(named)
+        if spec is None:
+            return self._unknown_provider_error(named)
+        models = await self.api.list_available_models(spec.id, self.user_id)
+        if not models:
+            return command_info(
+                f"{spec.id} returned no models. It may have no working key here, "
+                f"or offer no list. `/provider {spec.id}` says which key it takes."
+            )
+        try:
+            settings = await self.api.get_settings()
+        except httpx.HTTPStatusError:
+            # The settings route is for admins; without it the list is the
+            # same, only not grouped by subscription.
+            settings = {}
+        is_default = self._canonical_provider(settings.get("llm_provider")) == spec.id
+        return format_model_list(
+            models,
+            source=spec.id,
+            base_url=str(settings.get("llm_base_url") or "") if is_default else "",
+            every_command=None if every else f"/model list {spec.id} --all",
+        )
 
     async def _cmd_provider_list(self, bound: BoundArgs) -> str | CommandOutput:
         """The provider table: CLIProxy targets, then the registry by tier.

@@ -84,6 +84,11 @@ SANCTIONED_LEAF_TOKENS: dict[str, str] = {
         "'clear' (nothing is erased: the held TODOs run) and not 'enable' "
         "(no toggle flips)"
     ),
+    "reset": (
+        "default tools family: write back the list a new account starts with. "
+        "Not 'clear' (which would read as emptying the list) and not 'set' "
+        "(the caller names no tools)"
+    ),
     "issue": "tokens are issued",
     "revoke": "tokens are revoked",
     "branch": "thread branching",
@@ -93,7 +98,10 @@ SANCTIONED_LEAF_TOKENS: dict[str, str] = {
     "install": "skills, hooks: fetched then installed",
     "discover": "mcp tool discovery",
     "retry": "mcp reconnect",
-    "test": "connectivity probes and dry runs (mcp, hook, provider, trigger)",
+    "test": (
+        "connectivity probes and dry runs (mcp, hook, provider, trigger), and "
+        "the one live trial run (a custom tool)"
+    ),
     "logs": "raw log OUTPUT (mcp); distinct from history",
     "history": "past executions (hook, triggers) and a thread's past messages",
     "setup": "the chained provider setup flow",
@@ -102,6 +110,7 @@ SANCTIONED_LEAF_TOKENS: dict[str, str] = {
     # Noun leaves: sub-family collections and named views
     "platforms": "noun sub-list: linked platforms",
     "tokens": "noun sub-family: account tokens",
+    "defaults": "noun sub-family: the account's default tools",
     "notifications": "noun sub-list: notification routes",
     "templates": "noun sub-list: hook templates",
     "auth": "doctor section name",

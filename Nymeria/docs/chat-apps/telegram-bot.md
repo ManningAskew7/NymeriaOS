@@ -220,7 +220,7 @@ During streamed replies, Telegram surfaces compaction events instead of hiding t
 | Command | Description |
 |---------|-------------|
 | `/model [name] [scope]` | Show or change the LLM model. Scope: global (default) or thread. The bare form names an active fallback hold; a thread switch ends it |
-| `/models` | List all available models from this chat's provider (relays `/model list`) |
+| `/models [provider] [--all]` | List the models this chat can run, or the ones a named provider offers; the first 25, or all of them (relays `/model list`; `/model available <provider>` is the same) |
 | `/model_show` | The model readout alone: server default, this chat's override, an active fallback hold |
 | `/provider switch <provider> [model] [scope]` | Switch provider: model, address and key together, for the server default and this chat. Add `thread` for this chat only. Changes nothing unless the new route answers a test first. `/provider switch cliproxy` goes back to the subscription proxy |
 | `/provider set <provider> <key>` | Store a provider's API key. Admin only; the bot deletes your message |
@@ -346,6 +346,10 @@ message is deleted where the bot may.
 | `/tools_search <query>` | Ranked tool search with enable hints (bot-local rendering) |
 | `/tools_enable <name>` | Enable a tool, an entire category, or an integration group/service for this chat |
 | `/tools_disable <name>` | Disable a tool, an entire category, or an integration group/service for this chat |
+| `/tools_defaults` | The tools every thread of your account has by default |
+| `/tools_defaults_add <names>`, `/tools_defaults_remove <names>` | Change that list by one or more tools, categories, or integration groups/services |
+| `/tools_defaults_set <names>`, `/tools_defaults_reset` | Replace the list, or bring back the one a new account starts with. Both act at once here |
+| `/tools_test <tool-id> [key=value ...]` | Run a custom tool once, for real, and show what it returns. Admin only |
 
 The four filter spellings folded into `tools list [filter]` in the backend, but
 they stay registered here and each relays its filter VALUE (`/tools list core`).

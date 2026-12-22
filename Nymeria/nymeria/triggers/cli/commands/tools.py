@@ -1,19 +1,13 @@
 """Tool commands: the client-side halves of the /tools family.
 
-``defaults`` and ``test`` are genuinely local (the backend registers no such
-verbs); ``/tools search`` is a backend command, so the line forwards like any
-other backend proxy. The root and ``list`` handlers are defensive fallbacks
-for a failed catalog registration. Backlog #321 gave account-wide
-enablement a backend verb WITHOUT taking this one over, deliberately: it landed
-as a scope token on the existing commands (``/tools enable <name> global``,
-style-guide rule 3), so every surface can now write `default_thread_tools`
-while ``defaults`` keeps the CLI's whole-list ``set``/``reset`` and its
-``Default Core Toolset`` table, which registering a backend ``tools defaults``
-would have shadowed away. Backlog #131 folded
-``/tools core|optional|enabled|category`` into ``/tools list [filter]`` and
-retired the local ``core`` and ``optional`` declarations with it: the fold
-freed both keys, which would otherwise have made the CLI the one surface
-where those spellings still rendered their own view.
+The server registers every verb of the family, ``defaults`` and ``test``
+included (#745), and a server command wins its key, so these lines forward like
+any other backend proxy. The handlers here answer only when the server's
+catalog lacks the command (an older server) or could not be read. Backlog #131
+folded ``/tools core|optional|enabled|category`` into ``/tools list [filter]``
+and retired the local ``core`` and ``optional`` declarations with it: the fold
+freed both keys, which would otherwise have made the CLI the one surface where
+those spellings still rendered their own view.
 """
 
 from __future__ import annotations

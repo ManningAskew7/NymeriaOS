@@ -367,9 +367,10 @@ nobody authored. An update re-stamps only when the request actually carried a
 config or `parameters`; a name, description, `enabled` or `tags` edit never
 touches an approval, for any of the four types.
 
-`POST /tools/custom/{tool_id}/test` is gated too, and returns `409` with
-`approval_required` for an unapproved record of any type. That route reaches the
-executors directly off the stored definition rather than through the
+`POST /tools/custom/{tool_id}/test` and the `/tools test` command are gated too
+(one shared body, `core/custom_tools.py::run_custom_tool_test`): the route returns
+`409` and the command an error, both with `approval_required`, for an unapproved
+record of any type. That body reaches the executors directly off the stored definition rather than through the
 loader-bound tool, so without the check a planted record was one admin "Test"
 click from running, and it appears in the admin tools list, which is what
 invites the click.

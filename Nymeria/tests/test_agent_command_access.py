@@ -252,6 +252,8 @@ def test_the_gated_sets_are_the_ones_this_file_was_written_against() -> None:
         "/thread delete",
         "/thread pin",
         "/thread rename",
+        "/tools defaults reset",
+        "/tools defaults set",
         # Authoring a trigger sits at the `/hooks create|edit` level: an
         # admin's agent on a private thread, never an open one.
         "/triggers create",
@@ -276,6 +278,7 @@ def test_the_gated_sets_are_the_ones_this_file_was_written_against() -> None:
         "/scheduler release",
         "/provider setup",
         "/provider cliproxy",
+        "/tools test",
     } <= set(NEVER_COMMANDS)
 
 

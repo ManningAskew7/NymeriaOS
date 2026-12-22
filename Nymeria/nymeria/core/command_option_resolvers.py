@@ -268,6 +268,21 @@ async def resolve_tools(executor: "_CommandExecutor") -> list[dict[str, Any]]:
     tools are on at once, so marking them all would fill a picker with
     selected markers and park its cursor on an already-enabled tool.
     """
+    return await _tool_options(executor)
+
+
+async def resolve_account_tools(executor: "_CommandExecutor") -> list[dict[str, Any]]:
+    """What the account's DEFAULT tools accept (``/tools defaults add|set``):
+    :func:`resolve_tools` without what the write would refuse. That is every
+    custom definition (they bind per thread), and for a non-admin the
+    role-gated tools and each category with one in it. On and off are the
+    account's, not the thread's."""
+    return await _tool_options(executor, account=True)
+
+
+async def _tool_options(
+    executor: "_CommandExecutor", *, account: bool = False
+) -> list[dict[str, Any]]:
     try:
         categories_payload = await executor.api.get_tool_categories()
         categories = (categories_payload or {}).get("categories") or {}
@@ -289,7 +304,7 @@ async def resolve_tools(executor: "_CommandExecutor") -> list[dict[str, Any]]:
     thread_extras: set[str] = set()
     thread_disabled: set[str] = set()
     live_temp: set[str] = set()
-    if executor.thread_id:
+    if executor.thread_id and not account:
         try:
             tc = await executor.api.get_thread_config(executor.thread_id) or {}
             thread_extras = {str(name) for name in (tc.get("enabled_tools") or [])}
@@ -298,6 +313,12 @@ async def resolve_tools(executor: "_CommandExecutor") -> list[dict[str, Any]]:
         except Exception:  # noqa: BLE001 - state marking is cosmetic.
             logger.debug("options: thread tool state lookup failed", exc_info=True)
     active = (default_names | thread_extras | live_temp) - thread_disabled
+    refused: frozenset[str] = frozenset()
+    if account and executor.is_admin is False:
+        from ..tools import ADMIN_ONLY_TOOL_NAMES, DEVELOPER_ONLY_TOOL_NAMES
+
+        # Only what a write ADDS is checked (``apply_default_tools_update``).
+        refused = (ADMIN_ONLY_TOOL_NAMES | DEVELOPER_ONLY_TOOL_NAMES) - default_names
 
     from .tool_listing import integration_targets
 
@@ -305,7 +326,7 @@ async def resolve_tools(executor: "_CommandExecutor") -> list[dict[str, Any]]:
     seen: set[str] = set()
     for category, names in sorted(categories.items()):
         category_name = str(category)
-        if not category_name or category_name in seen:
+        if not category_name or category_name in seen or refused.intersection(names or ()):
             continue
         seen.add(category_name)
         count = len(names or [])
@@ -321,7 +342,7 @@ async def resolve_tools(executor: "_CommandExecutor") -> list[dict[str, Any]]:
         key=lambda tool: str(tool.get("name") or ""),
     ):
         name = str(entry.get("name") or "")
-        if not name or name in seen:
+        if not name or name in seen or name in refused:
             continue
         seen.add(name)
         meta_parts = ["on" if name in active else "off"]
@@ -350,6 +371,8 @@ async def resolve_tools(executor: "_CommandExecutor") -> list[dict[str, Any]]:
             )
         )
     options: list[dict[str, Any]] = category_rows + integration_rows + tool_rows
+    if account:
+        return options
     definitions: list[Mapping[str, Any]] = []
     reader = getattr(executor.api, "get_custom_tool_definitions", None)
     if reader is not None:
@@ -372,6 +395,31 @@ async def resolve_tools(executor: "_CommandExecutor") -> list[dict[str, Any]]:
             )
         )
     return options
+
+
+async def resolve_default_tools(executor: "_CommandExecutor") -> list[dict[str, Any]]:
+    """The account's default tools as STORED: the value set of
+    ``/tools defaults remove``. Not the catalog, which would offer mostly
+    tools that are not on the list and could never offer the one this command
+    is most needed for: a name whose tool is gone (#325)."""
+    try:
+        data = await executor.api.get_default_tools(executor.user_id) or {}
+    except Exception:  # noqa: BLE001 - option sets degrade, never block.
+        logger.debug("options: default tools read failed", exc_info=True)
+        return []
+    known = {
+        str(tool.get("name")): tool
+        for tool in data.get("available_tools") or []
+        if isinstance(tool, Mapping)
+    }
+    return [
+        form_option(
+            name,
+            meta=str(known[name].get("category") or "") if name in known else "not available now",
+            description=_first_line(known.get(name, {}).get("description")),
+        )
+        for name in sorted(str(name) for name in data.get("default_tools") or [])
+    ]
 
 
 async def resolve_skills(executor: "_CommandExecutor") -> list[dict[str, Any]]:
@@ -640,6 +688,8 @@ OPTION_RESOLVERS: dict[str, OptionResolver] = {
     "providers": resolve_providers,
     "fallback_models": resolve_fallback_models,
     "tools": resolve_tools,
+    "account_tools": resolve_account_tools,
+    "default_tools": resolve_default_tools,
     "skills": resolve_skills,
     "threads": resolve_threads,
     "todos": resolve_todos,

@@ -99,7 +99,7 @@ User input → Agent responds (with profile + notepad context)
 NymeriaOS adapts its capabilities at runtime without code changes. The agent discovers, installs, and enables tools and skills on the fly.
 
 ### User-Defined Default Tools
-- Users configure their personal default tool set via API (`GET/PUT/DELETE /tools/defaults`) or desktop UI
+- Users configure their personal default tool set via the desktop UI, the `/tools defaults` commands, or API (`GET/PUT/DELETE /tools/defaults`)
 - New threads inherit this personalized baseline automatically
 - Core tools always available; optional tools curated per user preference
 

@@ -22,10 +22,11 @@ import hashlib
 import inspect
 import logging
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from ..config.llm_providers import LLMProviderSpec
+    from .command_service import _CommandExecutor
 
 from .command_executor_llm import (
     OPENAI_API_MODES,
@@ -45,6 +46,7 @@ from .command_forms import (
     form_tab,
     radio_field,
     rest_value,
+    search_field,
     text_field,
 )
 
@@ -113,10 +115,7 @@ class ProviderSetupCommandsMixin:
         if not args:
             pending = setup_store.get_setup(self.user_id)
             if pending is None:
-                return command_error(
-                    "Usage: /provider setup <provider> "
-                    "(see /provider list for the registered providers)."
-                )
+                return await self._setup_pick_provider()
             spec = get_llm_provider_spec(pending.provider)
             if spec is None:
                 setup_store.clear_setup(self.user_id)
@@ -132,6 +131,36 @@ class ProviderSetupCommandsMixin:
         if spec is None:
             return self._unknown_provider_error(args[0])
         return await self._setup_start(spec)
+
+    async def _setup_pick_provider(self) -> CommandOutput:
+        """Nothing in progress and no provider named: which one? Picking a row
+        starts the chain exactly as typing its id does."""
+        from .command_option_resolvers import resolve_providers
+
+        options = await resolve_providers(cast("_CommandExecutor", self))
+        if not options:
+            return command_error(
+                "Usage: /provider setup <provider> "
+                "(see /provider list for the registered providers)."
+            )
+        tab = form_tab(
+            "Providers",
+            [
+                search_field("filter", placeholder="Filter providers…"),
+                radio_field("provider", options),
+            ],
+        )
+        return command_info(
+            "Choose the provider to set up: /provider setup <provider>",
+            data=command_data(
+                form=form_payload(
+                    "Provider setup",
+                    [tab],
+                    submit_command="provider setup {provider}",
+                    footer_hint="Enter select · Esc cancel",
+                )
+            ),
+        )
 
     async def _setup_start(self, spec: "LLMProviderSpec") -> str | CommandOutput:
         """Start (or restart) the chain: provider brief, then the step rail."""

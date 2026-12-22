@@ -39,6 +39,10 @@ from .envelope import STATUS_NEEDS_APPROVAL, STATUS_OK, WorkflowEnvelope
 
 logger = logging.getLogger(__name__)
 
+# How the text of a run that stopped at ``nym.approve`` starts. A reader that
+# has only the text (``/tools test``) tells it from a finished run by this.
+SUSPENDED_PREFIX = "[Workflow suspended]"
+
 
 def format_envelope_for_agent(envelope: WorkflowEnvelope) -> str:
     """Envelope to tool-result text (output, or taxonomy + traceback)."""
@@ -60,7 +64,7 @@ def format_envelope_for_agent(envelope: WorkflowEnvelope) -> str:
         record_id = details.get("record_id") or envelope.resume_token or ""
         prompt = str(details.get("prompt") or "")[:200]
         expires = details.get("expires_at") or ""
-        text = f"[Workflow suspended] approval requested (id: {record_id})"
+        text = f"{SUSPENDED_PREFIX} approval requested (id: {record_id})"
         if prompt:
             text += f": {prompt}"
         text += (
