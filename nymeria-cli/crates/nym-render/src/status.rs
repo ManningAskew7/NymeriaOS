@@ -845,6 +845,9 @@ pub struct BarCtx<'a> {
 const SEPARATOR: &str = " | ";
 const THREAD_MAX_CELLS: usize = 30;
 const MODEL_MAX_CELLS: usize = 40;
+/// The server's words beside the activity (a compaction's message, who holds
+/// the thread): with more, an error notice would find no room.
+const DETAIL_MAX_CELLS: usize = 30;
 const NOTICE_MAX_CELLS: usize = 60;
 const NOTICE_MIN_CELLS: usize = 20;
 const CWD_MAX_CELLS: usize = 30;
@@ -1076,7 +1079,7 @@ fn activity_text(activity: &Activity, ctx: &BarCtx<'_>) -> String {
         } => {
             let frame = spinner_frame(ctx).unwrap_or("");
             let time = format_duration(*elapsed);
-            let detail = collapse(detail);
+            let detail = truncate(&collapse(detail), DETAIL_MAX_CELLS);
             [frame, phase.label(), time.as_str(), detail.as_str()]
                 .into_iter()
                 .filter(|part| !part.is_empty())

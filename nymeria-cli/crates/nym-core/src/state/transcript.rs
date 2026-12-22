@@ -151,6 +151,44 @@ pub struct UserMessage {
     /// Whether the thread on the server holds it, as far as this client
     /// knows: only a message it holds can be taken back (`/undo`, `/retry`).
     pub on_server: OnServer,
+    /// The line typed for it here when it was sent with files: its `@path`
+    /// tokens are not in `text`. Empty for any other message.
+    pub typed: String,
+    /// The id it was queued under before a running turn took it in, exact:
+    /// it tells which client sent it. Empty for any other message.
+    pub prompt_id: String,
+}
+
+impl UserMessage {
+    /// What goes into the composer when the message comes back to be
+    /// edited: the line as typed here, else the text without the notes the
+    /// server puts above it for its files.
+    #[must_use]
+    pub fn to_edit(&self) -> &str {
+        if self.typed.is_empty() {
+            without_notes(&self.text)
+        } else {
+            &self.typed
+        }
+    }
+}
+
+/// A stored message's text without the server's notes on the files sent
+/// with it (`attachment_sandbox.py`: where it saved the images, then the
+/// documents), which stand above it, each ending in a blank line.
+fn without_notes(mut text: &str) -> &str {
+    let note = |text: &str| {
+        text.starts_with("[Attached image")
+            || text.starts_with("The user attached ")
+                && text
+                    .lines()
+                    .next()
+                    .is_some_and(|line| line.contains(" in your sandbox under "))
+    };
+    while note(text) {
+        text = text.split_once("\n\n").map_or("", |(_, rest)| rest);
+    }
+    text
 }
 
 /// Whether the server holds a user message in its thread, as far as this

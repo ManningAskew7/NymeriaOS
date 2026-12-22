@@ -9,6 +9,8 @@
 
 use std::fmt;
 
+use nym_core::text::one_line;
+
 /// The title shown for a thread that has none.
 pub const UNTITLED: &str = "New Chat";
 
@@ -63,20 +65,24 @@ pub enum ResolveError {
     NoThreads,
 }
 
+/// One line, with no server or typed text that a terminal would act on.
 impl fmt::Display for ResolveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Missing { reference } => write!(f, "No thread matching '{reference}'."),
+            Self::Missing { reference } => {
+                write!(f, "No thread matching '{}'.", one_line(reference))
+            }
             Self::Ambiguous { reference, matches } => {
                 let preview: Vec<String> = matches
                     .iter()
                     .take(AMBIGUITY_PREVIEW)
-                    .map(|thread| format!("{} {}", thread.id, thread.display_title()))
+                    .map(|thread| one_line(&format!("{} {}", thread.id, thread.display_title())))
                     .collect();
                 write!(
                     f,
-                    "Ambiguous: {} threads match '{reference}': {}",
+                    "Ambiguous: {} threads match '{}': {}",
                     matches.len(),
+                    one_line(reference),
                     preview.join(", ")
                 )
             }
@@ -284,6 +290,23 @@ mod tests {
             resolve(&[], "a1"),
             Err(ResolveError::Missing { .. })
         ));
+    }
+
+    #[test]
+    fn a_refusal_is_one_clean_line_whatever_was_typed_or_the_titles_hold() {
+        let clears = "\u{1b}[2J";
+        let missing = resolve(&sample(), &format!("ze{clears}\nbra")).unwrap_err();
+        assert_eq!(missing.to_string(), "No thread matching 'ze bra'.");
+        let threads = ["one", "two"].map(|name| {
+            let title = format!("Job{clears}\n{name}");
+            thread(&format!("id-{name}"), &title, "")
+        });
+        assert_eq!(
+            resolve(&threads, &format!("job{clears}"))
+                .unwrap_err()
+                .to_string(),
+            "Ambiguous: 2 threads match 'job': id-one Job one, id-two Job two"
+        );
     }
 
     #[test]

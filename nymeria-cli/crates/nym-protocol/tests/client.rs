@@ -213,6 +213,27 @@ async fn no_token_and_no_user_send_no_authorization_and_no_act_as() {
 }
 
 #[tokio::test]
+async fn an_anonymous_client_says_nothing_of_who_asks() {
+    let backend = MockBackend::start();
+    backend.respond("GET", "/health", Reply::json(200, OK));
+    let config = ClientConfig {
+        token: Some("token-1".to_owned()),
+        act_as: Some("user-1".to_owned()),
+        ..ClientConfig::new(backend.base_url())
+    };
+    let client = Client::anonymous(config).unwrap();
+    client.health().await.unwrap();
+    let request = &backend.requests()[0];
+    for name in ["authorization", "x-nymeria-act-as", "x-nymeria-client-id"] {
+        assert_eq!(request.header(name), None, "{name}");
+    }
+    assert_eq!(
+        request.header("user-agent"),
+        Some(concat!("nym/", env!("CARGO_PKG_VERSION")))
+    );
+}
+
+#[tokio::test]
 async fn every_client_in_the_process_sends_the_same_client_id() {
     let backend = MockBackend::start();
     backend.respond("GET", "/health", Reply::json(200, OK));

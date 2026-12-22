@@ -211,6 +211,26 @@ impl Client {
     /// a user name or password, or the token or user id cannot be carried in
     /// a header.
     pub fn new(config: ClientConfig) -> Result<Self, Error> {
+        Self::build(config, true)
+    }
+
+    /// A client that says nothing of who asks: no token, no user and no
+    /// [`client_id`], whatever `config` holds. For asking an address
+    /// whether it is a backend before anything is trusted to it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Invalid`], as [`Client::new`].
+    pub fn anonymous(config: ClientConfig) -> Result<Self, Error> {
+        let config = ClientConfig {
+            token: None,
+            act_as: None,
+            ..config
+        };
+        Self::build(config, false)
+    }
+
+    fn build(config: ClientConfig, identified: bool) -> Result<Self, Error> {
         let base = base_url(&config.base_url)?;
         let mut headers = HeaderMap::new();
         if let Some(token) = config.token.as_deref().filter(|token| !token.is_empty()) {
@@ -229,10 +249,12 @@ impl Client {
             })?;
             headers.insert(HeaderName::from_static(ACT_AS_HEADER), value);
         }
-        headers.insert(
-            HeaderName::from_static(CLIENT_ID_HEADER),
-            HeaderValue::from_static(client_id()),
-        );
+        if identified {
+            headers.insert(
+                HeaderName::from_static(CLIENT_ID_HEADER),
+                HeaderValue::from_static(client_id()),
+            );
+        }
         install_crypto_provider();
         let mut builder = reqwest::Client::builder()
             .user_agent(USER_AGENT)
@@ -1129,6 +1151,28 @@ pub fn check_base_url(text: &str) -> Result<String, Error> {
 #[must_use]
 pub fn is_loopback_url(text: &str) -> bool {
     base_url(text).is_ok_and(|url| is_loopback(&url))
+}
+
+/// `text` as an address may be shown: no user name, password, query or
+/// fragment, any of which may be a secret. An address [`check_base_url`]
+/// takes has none; one it refuses is still named to the user. Not cleaned
+/// for a terminal.
+#[must_use]
+pub fn shown_address(text: &str) -> String {
+    let text = text.trim();
+    if let Ok(mut url) = Url::parse(text)
+        && url.set_username("").is_ok()
+        && url.set_password(None).is_ok()
+    {
+        url.set_query(None);
+        url.set_fragment(None);
+        return url.as_str().trim_end_matches('/').to_owned();
+    }
+    // No URL with a host: whatever comes before an `@` may be a password,
+    // whatever characters it holds.
+    let host = text.rsplit_once('@').map_or(text, |(_, host)| host);
+    let end = host.find(['?', '#']).unwrap_or(host.len());
+    host[..end].trim_end_matches('/').to_owned()
 }
 
 /// The base URL, checked. Its text is never echoed: it could hold a

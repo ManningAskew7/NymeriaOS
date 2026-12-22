@@ -232,7 +232,7 @@ impl Chat {
         if let Err(reason) = result {
             self.show_answer("/transcript", reason, CommandLevel::Error);
         }
-        self.handed_back(now);
+        self.handed_back(None, now);
     }
 }
 

@@ -19,7 +19,7 @@ use nym_protocol::{Delivery, StopOutcome, StopStatus, Withdrawal};
 use nym_render::status::{NoticeLevel, StatusNotice};
 
 use super::attach::{Attached, pill};
-use super::{Busy, Chat, Effect, NOTICE_TTL, Phase, TimedNotice};
+use super::{Busy, Chat, Effect, Phase, TimedNotice};
 use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
 
 /// The notice a recall shows while its withdrawals are out. The machine says
@@ -194,13 +194,16 @@ impl Chat {
                             NoticeLevel::Warning
                         }
                     };
-                    // "Stopping..." and its kind stay up until an answer
-                    // replaces them.
-                    let until = (!text.ends_with("...")).then_some(now + NOTICE_TTL);
-                    self.notice = Some(TimedNotice {
-                        notice: StatusNotice { text, level },
-                        until,
-                    });
+                    if text.ends_with("...") {
+                        // "Stopping..." and its kind stay up until an
+                        // answer replaces them.
+                        self.notice = Some(TimedNotice {
+                            notice: StatusNotice { text, level },
+                            until: None,
+                        });
+                    } else {
+                        self.set_notice(&text, level, now);
+                    }
                 }
                 steering::Effect::Render {
                     id,
@@ -244,6 +247,9 @@ impl Chat {
         };
         let pills = files.iter().map(|path| pill(path)).collect();
         self.session.start_turn(&message, pills, now);
+        if !files.is_empty() {
+            self.session.typed(&typed);
+        }
         let mut busy = Busy::new(id, thread_id.clone(), typed, false);
         busy.reading = !files.is_empty();
         self.busy = Some(busy);

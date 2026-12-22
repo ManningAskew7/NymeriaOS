@@ -20,7 +20,7 @@ use nym_testkit::backend::{LiveStream, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
 use nym_testkit::script::executable;
 use serde_json::{Value, json};
-use support::{IDLE_BAR, READY, REPLY, WAIT, assert_restored, fresh_home, serve};
+use support::{IDLE_BAR, READY, REPLY, WAIT, assert_restored, fresh_home, leave, serve};
 
 /// A pager that takes the terminal's own screen, says what it was given in
 /// `pager-record` and keeps a copy of the file, then waits: for a line when
@@ -58,12 +58,6 @@ fn open(test: &str, backend: &MockBackend, environment: &[(&str, &str)]) -> PtyS
     session.wait_for_text(READY, WAIT);
     session.wait_for_text(IDLE_BAR, WAIT);
     session
-}
-
-fn leave(mut session: PtySession) {
-    session.send(b"\x04");
-    session.wait_for_text("exit=0", WAIT);
-    assert_restored(&session);
 }
 
 /// The test home's pager stand-in.

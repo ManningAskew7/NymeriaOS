@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use nym_testkit::backend::{EventScript, MockBackend, RecordedRequest, Reply};
 use nym_testkit::pty::PtySession;
 use serde_json::{Value, json};
-use support::{IDLE_BAR, READY, WAIT, assert_restored, fresh_home, serve, start_connected};
+use support::{IDLE_BAR, READY, WAIT, fresh_home, serve, start_connected};
 
 const CHAT: &str = "/chat";
 const HISTORY: &str = "/threads/thread-1/history";
@@ -134,12 +134,12 @@ fn turn_over(session: &PtySession, reply: &str) {
 }
 
 /// Clears the draft (Ctrl+C at rest), then leaves (Ctrl+D).
+/// [`support::leave`] with what is in the composer dropped first.
 fn leave(mut session: PtySession) {
+    support::wait_at_rest(&session);
     session.send(b"\x03");
     wait_until("an empty draft", || composer_text(&session) == "›");
-    session.send(b"\x04");
-    session.wait_for_text("exit=0", WAIT);
-    assert_restored(&session);
+    support::leave(session);
 }
 
 #[test]

@@ -382,6 +382,15 @@ fn without_a_token_a_backend_on_this_machine_is_signed_in_to_through_the_install
             "the token is never shown\n{all}"
         );
     }
+    // The token in use is not a setting's: `/doctor` says whose it is.
+    session.send(b"/doctor api\r");
+    session.wait_for_text("Acting as", WAIT);
+    let from = session.emu().all_text();
+    let from = from.iter().find(|row| row.contains("Token from"));
+    assert!(
+        from.is_some_and(|row| row.trim_end().ends_with("this install's sign-in")),
+        "{from:?}"
+    );
     session.send(b"\x04");
     session.wait_for_text("exit=0", WAIT);
     assert_restored(&session);

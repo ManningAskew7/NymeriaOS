@@ -155,6 +155,8 @@ pub struct Session {
     /// only while that step is still the reply's last and of its kind; only
     /// a rewind can put another step at the same place.
     stream: Option<TextStream>,
+    /// [`Session::take_refused`].
+    refused: Vec<UserMessage>,
     /// What the event being reduced has changed so far.
     change: TranscriptChange,
 }
@@ -258,8 +260,8 @@ impl Session {
         self.push_entry(Entry::User(UserMessage {
             text: clean(message),
             attachments,
-            context_summary: String::new(),
             on_server: OnServer::Sending,
+            ..UserMessage::default()
         }));
         self.push_entry(Entry::Assistant(AssistantMessage::new(
             Phase::Processing,
@@ -328,6 +330,25 @@ impl Session {
         if let Some(user) = sending {
             user.on_server = on_server;
         }
+    }
+
+    /// The line typed for the turn just started ([`Session::start_turn`]),
+    /// when it was sent with files: more than the text sent.
+    pub fn typed(&mut self, line: &str) {
+        if let Some(Entry::User(user)) = self
+            .transcript
+            .iter_mut()
+            .rfind(|entry| matches!(entry, Entry::User(_)))
+        {
+            line.clone_into(&mut user.typed);
+        }
+    }
+
+    /// The messages the last `turn_rewound` was about, oldest first, once:
+    /// the provider refused them and the server took them out of the thread.
+    /// None when that event repeats one already reduced.
+    pub fn take_refused(&mut self) -> Vec<UserMessage> {
+        std::mem::take(&mut self.refused)
     }
 
     /// The thread was rewound one exchange (`/undo`, `/retry`): the
@@ -564,9 +585,7 @@ impl Session {
                     ("model", model.as_str().into()),
                     ("autonomous", (*autonomous).into()),
                 ]);
-                if !autonomous {
-                    self.truncate_rewound_exchange();
-                }
+                self.rewind_refused(!autonomous);
                 let text = or(content, "The turn was rewound after a provider refusal.");
                 self.push_notice(NoticeKind::TurnRewound, text, details);
             }
@@ -1295,43 +1314,66 @@ impl Session {
         self.settled = self.settled.max(frontier);
     }
 
-    /// Cuts the refused interactive exchange: from the last user message
-    /// (extended left over a run of user messages, a queued batch) to the
-    /// end. Stops at an autonomous or rewind notice, or anything else
-    /// unexpected, before reaching one.
+    /// The provider refused the messages the turn ends on: the last run of
+    /// user messages (a queued batch is several), kept for
+    /// [`Session::take_refused`]. `cut`: an interactive turn's, so its
+    /// exchange goes, from the run to the end. The search stops at an
+    /// autonomous or rewind notice before reaching one; a run from before
+    /// the last compaction is out of the reducer's reach and stays.
+    ///
+    /// The server takes back only messages nothing ran for, so a run with a
+    /// tool call after it is not the one it means (that was an input drawn
+    /// as a notice): it is not reported. It is cut all the same, as the
+    /// Python client cuts it.
     ///
     /// A command run during the refused turn is not part of the refusal:
     /// one not yet final (held behind the open reply, so never printed) is
     /// appended again after the cut. One already final was printed, and a
     /// copy would print it twice, so it goes with the cut.
-    fn truncate_rewound_exchange(&mut self) {
-        let start = self.segment_start;
-        let mut cut = self.transcript.len();
-        for index in (start..self.transcript.len()).rev() {
+    fn rewind_refused(&mut self, cut: bool) {
+        self.refused.clear();
+        let mut run = None;
+        let mut ran = false;
+        for index in (0..self.transcript.len()).rev() {
             match &self.transcript[index] {
                 Entry::User(_) => {
-                    cut = index;
-                    while cut > start && matches!(self.transcript[cut - 1], Entry::User(_)) {
-                        cut -= 1;
-                    }
+                    let before = self.transcript[..index]
+                        .iter()
+                        .rposition(|entry| !matches!(entry, Entry::User(_)));
+                    run = Some(before.map_or(0, |at| at + 1)..index + 1);
                     break;
                 }
                 Entry::Notice(Notice {
                     kind: NoticeKind::Autonomous | NoticeKind::TurnRewound,
                     ..
                 }) => break,
-                Entry::Assistant(_)
-                | Entry::Notice(_)
-                | Entry::TurnSummary(_)
-                | Entry::Command(_) => {}
+                Entry::Assistant(reply) => {
+                    ran |= reply.steps.iter().any(|step| matches!(step, Step::Tool(_)));
+                }
+                Entry::Notice(_) | Entry::TurnSummary(_) | Entry::Command(_) => {}
             }
         }
-        let held: Vec<Entry> = self.transcript[cut.max(self.settled)..]
+        let Some(run) = run else {
+            return;
+        };
+        if !ran {
+            self.refused = self.transcript[run.clone()]
+                .iter()
+                .filter_map(|entry| match entry {
+                    Entry::User(user) => Some(user.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        if !cut || run.start < self.segment_start {
+            return;
+        }
+        let held: Vec<Entry> = self.transcript[run.start.max(self.settled)..]
             .iter()
             .filter(|entry| matches!(entry, Entry::Command(_)))
             .cloned()
             .collect();
-        self.truncate_entries(cut);
+        self.truncate_entries(run.start);
         for entry in held {
             self.push_entry(entry);
         }
@@ -1702,6 +1744,7 @@ pub(crate) fn absorbed_entry(prompt: &JsonMap, already_echoed: &[String]) -> Opt
         return (!already_echoed.contains(&prompt_id)).then(|| {
             Entry::User(UserMessage {
                 text: clean(&truthy_text(prompt.get("text"))),
+                prompt_id,
                 ..UserMessage::default()
             })
         });

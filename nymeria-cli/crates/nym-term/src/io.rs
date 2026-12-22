@@ -23,7 +23,7 @@ use std::io::{self, Write as _};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, Once, TryLockError, mpsc};
-use std::task::Poll;
+use std::task::{Context, Poll};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -472,9 +472,11 @@ const BATCH_MAX: usize = 1024;
 /// handoff to an external program needs: nothing may steal that program's
 /// keystrokes. It idles without periodic wakeups. `S` is the input
 /// library's event stream, or a scripted one in tests.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct InputStream<S = EventStream> {
     events: S,
+    /// Whether the terminal was closed: [`stdin_is_closed`], but in tests.
+    closed: fn() -> bool,
     /// The end was met behind a batch, to be said by the next call.
     ended: bool,
 }
@@ -482,8 +484,33 @@ pub struct InputStream<S = EventStream> {
 impl InputStream {
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            events: EventStream::default(),
+            closed: stdin_is_closed,
+            ended: false,
+        }
     }
+}
+
+impl Default for InputStream {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Whether standard input is a terminal that was closed.
+fn stdin_is_closed() -> bool {
+    #[cfg(unix)]
+    return is_closed(io::stdin());
+    #[cfg(not(unix))]
+    return false;
+}
+
+/// Whether `input` is a terminal that was closed: its settings cannot be
+/// read any more. Of anything but a terminal they never can (`NOTTY`).
+#[cfg(unix)]
+fn is_closed(input: impl std::os::fd::AsFd) -> bool {
+    rustix::termios::tcgetattr(input).is_err_and(|error| error != rustix::io::Errno::NOTTY)
 }
 
 impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
@@ -493,7 +520,7 @@ impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
             return None;
         }
         loop {
-            let event = poll_fn(|context| Pin::new(&mut self.events).poll_next(context)).await;
+            let event = poll_fn(|context| self.poll_event(context)).await;
             match event {
                 Some(Ok(event)) => {
                     if let Some(input) = convert(Platform::CURRENT, event) {
@@ -503,6 +530,19 @@ impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
                 Some(Err(_)) | None => return None,
             }
         }
+    }
+
+    /// The library's next event. A closed terminal is the end, and the
+    /// library is not asked: it would read that terminal again and again
+    /// inside this one call, and with the session's thread in there no
+    /// signal ends the client either. What is left is a terminal closed
+    /// between the two calls below: 5 of 4,000 closed right behind a key,
+    /// where it was half of them.
+    fn poll_event(&mut self, context: &mut Context<'_>) -> Poll<Option<io::Result<Event>>> {
+        if (self.closed)() {
+            return Poll::Ready(None);
+        }
+        Pin::new(&mut self.events).poll_next(context)
     }
 
     /// The next input and every one already waiting behind it, in order,
@@ -519,7 +559,7 @@ impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
         // poll that found nothing, once, when input next arrives.
         poll_fn(|context| {
             while batch.len() < BATCH_MAX {
-                match Pin::new(&mut self.events).poll_next(context) {
+                match self.poll_event(context) {
                     Poll::Ready(Some(Ok(event))) => batch.extend(convert(Platform::CURRENT, event)),
                     Poll::Ready(Some(Err(_)) | None) => {
                         // Said by the next call, after this batch is handled.
@@ -590,7 +630,7 @@ fn convert(platform: Platform, event: Event) -> Option<Input> {
 mod tests {
     use std::collections::VecDeque;
     use std::future::Future;
-    use std::task::{Context, Waker};
+    use std::task::Waker;
 
     use crossterm::event::KeyEvent;
 
@@ -611,6 +651,7 @@ mod tests {
     fn stream(items: Vec<Option<io::Result<Event>>>) -> InputStream<Scripted> {
         InputStream {
             events: Scripted(items.into()),
+            closed: || false,
             ended: false,
         }
     }
@@ -692,5 +733,33 @@ mod tests {
         let mut inputs = stream(vec![key('a'), None]);
         assert_eq!(at_once(inputs.next_batch()), Some(vec![typed('a')]));
         assert_eq!(at_once(inputs.next_batch()), Some(Vec::new()), "the end");
+    }
+
+    #[test]
+    fn a_closed_terminal_is_the_end_and_the_library_is_not_asked() {
+        // It would never come back from such a read.
+        let mut inputs = stream(vec![key('a')]);
+        inputs.closed = || true;
+        assert_eq!(at_once(inputs.next_batch()), Some(Vec::new()));
+        assert_eq!(at_once(inputs.next()), Some(None));
+        assert_eq!(inputs.events.0.len(), 1);
+        // Closed behind a key that arrived: that key is still handed over.
+        static ASKED: AtomicBool = AtomicBool::new(false);
+        let mut inputs = stream(vec![key('a'), key('b')]);
+        inputs.closed = || ASKED.swap(true, Ordering::Relaxed);
+        assert_eq!(at_once(inputs.next_batch()), Some(vec![typed('a')]));
+        assert_eq!(at_once(inputs.next_batch()), Some(Vec::new()), "the end");
+        assert_eq!(inputs.events.0.len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_terminal_is_closed_once_its_other_end_is_gone() {
+        let (end, open) = nym_testkit::pty::open_terminal();
+        assert!(!is_closed(&end));
+        drop(open);
+        assert!(is_closed(&end));
+        let file = File::open("/dev/null").expect("open it");
+        assert!(!is_closed(file), "no terminal, so none that was closed");
     }
 }

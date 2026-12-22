@@ -4,9 +4,10 @@
 //!
 //! The addresses are the user's own settings, never something an answer
 //! named, and only ones on this machine. Each is asked for `GET /health`
-//! with no token and no user, and of what answers only whether it says it is
-//! up is used: whoever has the port, the hint shows none of its text and
-//! does not vouch for it.
+//! with no token, no user and no client id, and of what answers only whether
+//! it says it is up is used: whoever has the port, the hint shows none of
+//! its text and does not vouch for it. Doing what the hint says sends no
+//! token there but one given for it or saved for it.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -14,7 +15,10 @@ use std::time::Duration;
 use nym_core::text::sanitize;
 use nym_protocol::{Client, ClientConfig, is_loopback_url};
 
-use crate::config::{Ambient, CliConfig, DEFAULT_PORT, EnvFiles, URL_VAR, api_port, from_env};
+use crate::config::{
+    Ambient, CliConfig, Connection, DEFAULT_PORT, EnvFiles, Source, URL_VAR, api_port, from_env,
+    is_port,
+};
 use crate::connect::{Backend, Problem};
 
 /// The conventional port, when it is another one. The tests set it: the
@@ -45,7 +49,10 @@ impl Nearby {
         cli_config: Option<PathBuf>,
     ) -> Self {
         let here = |port: &str| format!("http://127.0.0.1:{port}");
-        let conventional = ambient.var(PORT_VAR).unwrap_or(DEFAULT_PORT);
+        let conventional = ambient
+            .var(PORT_VAR)
+            .filter(|port| is_port(port))
+            .unwrap_or(DEFAULT_PORT);
         Self {
             addresses: [
                 api_port(ambient, env_files).map(|port| here(&port.value)),
@@ -102,27 +109,55 @@ impl Nearby {
         });
         addresses
     }
+
+    /// Whether the token `connection` carries is the saved login's, and that
+    /// login is not for `address`.
+    fn token_is_for_another(&self, connection: &Connection, address: &str) -> bool {
+        let saved = |path| CliConfig::load(path).active().cloned();
+        connection
+            .token
+            .as_ref()
+            .is_some_and(|token| token.source == Source::Saved)
+            && !self
+                .cli_config
+                .as_deref()
+                .and_then(saved)
+                .is_some_and(|profile| same_place(&profile.api_url, address))
+    }
 }
 
-/// Why a launch ends, with the hint under it when a backend answers
-/// elsewhere on this machine and the one asked for (`address`) did not
+/// Why a launch with `connection` ends, with the hint under it when a
+/// backend answers elsewhere on this machine and the one asked for did not
 /// answer as it should.
-pub async fn last_words(nearby: &Nearby, address: &str, problem: Problem) -> String {
+pub async fn last_words(nearby: &Nearby, connection: &Connection, problem: Problem) -> String {
     let mut text = problem.message;
+    let asked = &connection.api_url.value;
     if problem.backend != Backend::Fine
-        && let Some(found) = nearby.look(address, None, BEFORE_LEAVING).await
+        && let Some(found) = nearby.look(asked, None, BEFORE_LEAVING).await
     {
         text.push('\n');
-        text.push_str(&hint_for_a_launch(&found));
+        text.push_str(&hint_for_a_launch(
+            &found,
+            nearby.token_is_for_another(connection, &found),
+        ));
     }
     text
 }
 
-/// [`hint`] where there is no session to type `/login` in.
-fn hint_for_a_launch(address: &str) -> String {
+/// [`hint`] where there is no session to type `/login` in. A launch sends
+/// the saved token to the address it is given (the parity matrix's CN04), so
+/// with one saved for another address (`needs_token`) the hint asks for a
+/// token along with it.
+fn hint_for_a_launch(address: &str, needs_token: bool) -> String {
     let address = sanitize(address);
+    let token = if needs_token {
+        " and a token for it with --api-key (the saved login is for another address)"
+    } else {
+        ""
+    };
     format!(
-        "A backend answers at {address}. If that is the one you meant, pass --api-url {address}."
+        "A backend answers at {address}. If that is the one you meant, pass --api-url \
+         {address}{token}."
     )
 }
 
@@ -135,6 +170,12 @@ pub fn hint(address: &str) -> String {
     )
 }
 
+/// Whether two addresses name one backend, as far as their text can say. A
+/// token saved for one goes unasked only to the same place.
+pub fn same_place(one: &str, other: &str) -> bool {
+    spelling(one) == spelling(other)
+}
+
 /// One spelling for an address: `localhost` and `127.0.0.1` are the same
 /// machine.
 fn spelling(url: &str) -> String {
@@ -144,13 +185,13 @@ fn spelling(url: &str) -> String {
         .replacen("://localhost", "://127.0.0.1", 1)
 }
 
-/// Whether a backend at `url` says it is up. Nothing identifies the user to
-/// it.
+/// Whether a backend at `url` says it is up. Nothing identifies the user or
+/// this session to it.
 async fn up(url: &str) -> bool {
     let mut config = ClientConfig::new(url);
     config.connect_timeout = EACH / 2;
     config.request_deadline = EACH;
-    let Ok(client) = Client::new(config) else {
+    let Ok(client) = Client::anonymous(config) else {
         return false;
     };
     client.health().await.is_ok_and(|health| health.is_ok())

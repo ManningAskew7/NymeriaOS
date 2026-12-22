@@ -57,12 +57,12 @@ is judged.
 | [D34](deviations/D34-alt-enter-newline-in-forms.md) | Input | Works in forms too |
 | [D35](deviations/D35-up-down-move-by-screen-rows.md) | Input | Screen rows; history from the first or last row |
 | [D36](deviations/D36-history-suggestion-rules.md) | Input | Whole-draft prefix, single line; End accepts; never in a form |
-| [D37](deviations/D37-history-edits-forgotten-after-walk.md) | Input | Kept during the walk only |
+| [D37](deviations/D37-history-edits-forgotten-after-walk.md) | Input | Kept during the walk only; when something else takes the composer, the draft under the walk and an entry the user changed are both kept |
 | [D38](deviations/D38-backspace-deletes-a-whole-cluster.md) | Input | One grapheme cluster |
 | [D39](deviations/D39-ctrl-c-clear-is-undoable.md) | Input | Undo restores the text |
 | [D40](deviations/D40-stricter-input-cleaning.md) | Input | Escapes, controls, bidi controls removed |
 | [D41](deviations/D41-secret-fields-leave-no-trace.md) | Input | No kill ring, undo or suggestion |
-| [D42](deviations/D42-draft-swaps-not-undoable.md) | Input | Undo history starts fresh |
+| [D42](deviations/D42-draft-swaps-not-undoable.md) | Input | Undo history starts fresh; what the editor or a hand-back adds is one undoable edit |
 | [D43](deviations/D43-table-header-needs-leading-pipe.md) | Rendering | Recognized only with a leading pipe |
 | [D44](deviations/D44-shell-beats-install-env-file.md) | Files | The shell wins; the file is read for five keys only |
 | [D45](deviations/D45-identifies-itself-on-every-request.md) | Transport | Every request carries a client id and a `nym` user agent |
@@ -80,7 +80,7 @@ is judged.
 | [D57](deviations/D57-notices-carry-no-clock-time.md) | Rendering | `System` rules and autonomous headers show no time |
 | [D58](deviations/D58-stream-error-is-one-block.md) | Rendering | One indented `Error:` block in the reply, plain text, nothing on standard error |
 | [D59](deviations/D59-welcome-panel-fits-and-leaves-out-what-is-missing.md) | Rendering | Fits any width; facts without data (failed sections included) have no row |
-| [D60](deviations/D60-status-bar-fitting-glyphs-and-startup-values.md) | Status bar | A short notice that fits shows; `#`/`-` bar in ASCII; title, reasoning and context from the overview at startup |
+| [D60](deviations/D60-status-bar-fitting-glyphs-and-startup-values.md) | Status bar | A short notice that fits shows; the server's words beside the activity are cut at 30 cells; `#`/`-` bar in ASCII; title, reasoning and context from the overview at startup |
 | [D61](deviations/D61-live-and-replayed-rows-are-the-same.md) | Rendering | Tool rows carry their artifacts; verbose reasoning as one document; a tool reload is one line under the reply; no payload rows, live or replayed |
 | [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn, or takes back a message only queued; shell exit statuses; a lost stream is rejoined, or said when it cannot be; `list` ends quietly on a closed pipe too |
 | [D63](deviations/D63-list-prints-the-servers-listing.md) | Commands | `nym list` prints the server's `/thread list` text line for line; a failed listing exits 1 |
@@ -96,7 +96,7 @@ is judged.
 | [D73](deviations/D73-clear-and-redraw-reprint-the-transcript.md) | Rendering | `clear`, `/redraw` and Ctrl+L reprint from data and clear scrollback; newest 3,000 rows |
 | [D74](deviations/D74-a-stop-that-came-too-early-is-sent-again.md) | Lifecycle | A stop answered "nothing running" (or not answered) before the turn began is sent again, once, when it begins |
 | [D75](deviations/D75-a-layout-is-never-saved-over-an-unreadable-settings-file.md) | Files | An unreadable `cli.json` is left alone; the layout is then not applied |
-| [D76](deviations/D76-leaving-says-what-is-left-behind.md) | Lifecycle | The reply so far stays; lines for a running turn, messages still queued on the server, unsent or brought back; no farewell |
+| [D76](deviations/D76-leaving-says-what-is-left-behind.md) | Lifecycle | The reply so far stays; lines for a running turn, messages still queued on the server, unsent or brought back (one that may hold a secret is not kept, and the line says so); no farewell |
 | [D77](deviations/D77-the-composer-shows-what-does-not-fit.md) | Rendering | Scroll marks on a tall draft, a search label, a count of tail rows above |
 | [D78](deviations/D78-small-differences-of-the-chat-session.md) | Input | `/verbose` wording, Alt after Escape, feed errors noted once |
 | [D79](deviations/D79-a-chat-stream-answer-is-sent-again-as-chat.md) | Commands | A line the server says runs in a turn is sent again as chat, once; every spelling of `/stop` stops locally |
@@ -117,7 +117,7 @@ is judged.
 | [D98](deviations/D98-look-commands-save-only-their-change.md) | Commands | `/theme`, `/toolicon`, `/statusbar` save only their change, never over an unreadable `cli.json` |
 | [D99](deviations/D99-details-small-differences.md) | Commands | `/details` adds a `diagnostic` target and shows payloads as text in a fence |
 | [D100](deviations/D100-transcript-in-a-pager.md) | Commands | `/transcript` (new) hands the whole transcript to `$PAGER` or `less` |
-| [D101](deviations/D101-connection-changes-in-the-session.md) | Commands | `/login` steps are masked local forms; a change waits, is proven first, changes nothing on failure; another backend or identity starts a new thread; `/reconnect` proves the session's own token first, the saved login or local sign-in only after a 401 |
+| [D101](deviations/D101-connection-changes-in-the-session.md) | Commands | `/login` steps are masked local forms; a change waits, is proven first, changes nothing on failure; a saved token goes only to the address it was saved for; another backend or identity starts a new thread; `/reconnect` proves the session's own token first, the saved login or local sign-in only after a 401 |
 | [D102](deviations/D102-logout-says-what-it-removed.md) | Commands | `/logout` says what it removed, refuses an unreadable `cli.json`, leaves the session signed out |
 | [D103](deviations/D103-artifact-download-saves-the-file.md) | Commands | `/artifacts download` saves the file (`--output`, `--force`) under a safe name, capped and never over a file |
 | [D104](deviations/D104-export-never-writes-over-a-file.md) | Commands | `/export` adds `--force` and never writes over a file unasked; owner-only file; `/import` capped at 50 MiB |
@@ -173,16 +173,17 @@ is judged.
 | [D182](deviations/D182-a-dumb-terminal-is-refused.md) | Modes | A dumb or unset `TERM` is refused before anything is drawn, exit 2, naming what works |
 | [D183](deviations/D183-sync-output-switches-the-frame-brackets.md) | Terminal | `NYMERIA_CLI_SYNC_OUTPUT` takes Python's spellings and switches the frame brackets; no probe |
 | [D184](deviations/D184-the-window-title-on-windows-and-its-cleaning.md) | Terminal | The window title is left alone on Windows and given back for the editor and the pager; a title's escape sequences are removed whole, and it is never cut inside a character |
-| [D185](deviations/D185-emacs-keys-not-carried-over.md) | Input | prompt_toolkit's rarer emacs keys (macros, counts, the mark, last arguments, quoted insert and more) do nothing; Alt+C leaves `3rd` as it is |
-| [D186](deviations/D186-the-activity-time-is-the-turns.md) | Status bar | The time beside the activity is the turn's in every phase |
-| [D187](deviations/D187-a-refused-message-never-joins-a-draft.md) | Background turns | A message the provider refused comes back as typed into a blank draft only; else a notice says Up finds it |
-| [D188](deviations/D188-which-editor-opens-when-none-is-set.md) | Input | With no editor set, the usual ones are looked up on the `PATH` (Notepad on Windows); a configured one that fails is reported, and so is having none |
+| [D185](deviations/D185-emacs-keys-not-carried-over.md) | Input | prompt_toolkit's rarer emacs keys (macros, counts, the mark, last arguments, quoted insert and more) are not commands here; Alt+C leaves `3rd` as it is |
+| [D186](deviations/D186-the-activity-time-is-the-turns.md) | Status bar | The time beside the activity is the turn's in every phase, from when its message was drawn |
+| [D187](deviations/D187-a-refused-message-never-joins-a-draft.md) | Background turns | The messages the provider refused come back as typed, into a blank draft only; else a notice says Up finds them (one that may hold a secret goes below the draft) |
+| [D188](deviations/D188-which-editor-opens-when-none-is-set.md) | Input | With no editor set, the usual ones, `editor` first, are looked up on the `PATH` (Notepad on Windows); a configured one that fails is reported, and so is having none |
 | [D190](deviations/D190-doctor-api-names-where-the-connection-came-from.md) | Connection | `/doctor api` says where the address and the token came from; no startup notice |
 | [D191](deviations/D191-api-error-is-an-answer-disconnected-is-none.md) | Status bar | `api error` when something answered with a failure, `disconnected` when nothing did |
-| [D192](deviations/D192-a-hint-at-another-backend-on-this-machine.md) | Connection | The hint at another backend on this machine asks with no token and does not vouch for what answers; a launch that ends for its address gives it too |
+| [D192](deviations/D192-a-hint-at-another-backend-on-this-machine.md) | Connection | The hint at another backend on this machine asks with no token, does not vouch for what answers, and never leads a saved token there; a launch that ends for its address gives it too |
 | [D193](deviations/D193-only-the-nymeria-directory-is-closed.md) | Files | A write to `cli.json` sets `.nymeria` to 0700, and no other directory |
-| [D194](deviations/D194-export-from-the-command-line.md) | Launch | `nym --export` is `/export`: threads by title, the saved login, a working default format, `--force` |
+| [D194](deviations/D194-export-from-the-command-line.md) | Launch | `nym --export` is `/export`: threads by title, the saved login, a working default format, `--force`, `-o -` for standard output; what is not a file is never written over |
 | [D195](deviations/D195-the-commands-own-row-while-its-arguments-are-typed.md) | Slash menu | While a command's arguments are typed the panel shows that command's row, not `No matching commands` |
+| [D196](deviations/D196-what-arrives-during-the-editor-is-kept.md) | Input | What comes back while the editor has the draft goes below its text; notices said meanwhile are said again after it |
 
 ## Open gaps
 

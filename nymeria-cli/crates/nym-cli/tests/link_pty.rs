@@ -12,16 +12,9 @@ mod support;
 use std::os::unix::fs::PermissionsExt as _;
 
 use nym_testkit::backend::{MockBackend, Reply};
-use nym_testkit::pty::PtySession;
-use support::{IDLE_BAR, READY, WAIT, assert_restored, fresh_home, serve};
+use support::{IDLE_BAR, READY, WAIT, fresh_home, leave, serve};
 
 const TYPED: &str = "nym_pty_typed_secret";
-
-fn leave(mut session: PtySession) {
-    session.send(b"\x04");
-    session.wait_for_text("exit=0", WAIT);
-    assert_restored(&session);
-}
 
 /// Every file in `dir` but `cli.json`, as text.
 fn other_files(dir: &std::path::Path) -> String {

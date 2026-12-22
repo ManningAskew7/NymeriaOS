@@ -6,7 +6,7 @@
 //! and it has no `Display`, so no notice, error or log line can carry one.
 
 use nym_core::text::sanitize;
-use nym_protocol::{Client, ClientConfig, Error, IssuedToken, TokenInfo};
+use nym_protocol::{Client, ClientConfig, Error, IssuedToken, Rejection, TokenInfo};
 use sha2::{Digest, Sha256};
 
 use crate::config::Sourced;
@@ -79,19 +79,21 @@ impl Refusal {
 pub type Said = (String, bool);
 
 /// Proves `token` at `place`: the backend answers `GET /health` as a ready
-/// Nymeria backend, then `GET /me` accepts the token (acting as the place's
-/// user unless that is `default`). Nothing else is sent.
+/// Nymeria backend, asked with no token and no user, and only then `GET /me`
+/// accepts the token (acting as the place's user unless that is `default`).
+/// Nothing else is sent.
 pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refusal> {
     let url = sanitize(&place.api_url).into_owned();
+    let unusable = |error| Refusal::Unreachable(format!("Cannot use {url}: {error}"));
     let mut config = ClientConfig::new(place.api_url.clone());
     config.token = Some(token.value.expose().to_owned());
     if place.user_id != "default" {
         config.act_as = Some(place.user_id.clone());
     }
-    let client = Client::new(config)
-        .map_err(|error| Refusal::Unreachable(format!("Cannot use {url}: {error}")))?;
+    let stranger = Client::anonymous(config.clone()).map_err(unusable)?;
+    let client = Client::new(config).map_err(unusable)?;
     let asked = std::time::Instant::now();
-    let health = client
+    let health = stranger
         .health()
         .await
         .map_err(|error| Refusal::Unreachable(format!("Cannot reach {url}: {error}")))?;
@@ -115,7 +117,11 @@ pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refus
             return Err(Refusal::Token {
                 status: rejection.status,
                 detail: sanitize(&rejection.message).into_owned(),
-                message: format!("{url} refused the token for {user}: {rejection}"),
+                message: if rejection.status == 403 && place.user_id != "default" {
+                    may_not_act_as(&url, &user, &rejection)
+                } else {
+                    format!("{url} refused the token for {user}: {rejection}")
+                },
             });
         }
         Err(error) => {
@@ -132,6 +138,18 @@ pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refus
         latency_ms,
         backend_version: health.version.unwrap_or_default(),
     })
+}
+
+/// The backend's answer to acting as `user` with a token that may not. It
+/// gives a 403 at `/me` for one thing only (`triggers/api.py`
+/// `resolve_authenticated_user`): a valid token that is not an admin's,
+/// acting as somebody else. Another token for the same account would be
+/// refused the same. `api_url` and `user` are clean.
+pub fn may_not_act_as(api_url: &str, user: &str, rejection: &Rejection) -> String {
+    format!(
+        "{api_url} does not let this token act as {user}: {rejection}. Acting as somebody else \
+         takes an admin's token."
+    )
 }
 
 /// The label a token this client has issued carries: `nymeria-cli <host>`.
@@ -376,9 +394,6 @@ pub fn saved_token_refused(api_url: &str, status: u16, detail: &str, user_id: &s
             "The saved token was rejected by {api_url}{reason}: it has probably expired or been \
              revoked. Paste a new one (mint one on the host with `nymeria users issue-token \
              {user_id}`)."
-        ),
-        403 => format!(
-            "{api_url} refused the saved token for {user_id}{reason}. Enter a token for that account."
         ),
         _ if detail.is_empty() => {
             format!("{api_url} did not accept the saved token (HTTP {status}).")

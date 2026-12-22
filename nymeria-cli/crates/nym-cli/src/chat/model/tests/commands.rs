@@ -476,7 +476,7 @@ fn counted_id() -> String {
 #[test]
 fn a_command_before_the_first_message_runs_on_the_thread_that_message_will_claim() {
     let mut chat = Chat::new(
-        "http://backend.test".to_owned(),
+        "http://backend.test",
         History::default(),
         crate::look::Appearance::default(),
         true,

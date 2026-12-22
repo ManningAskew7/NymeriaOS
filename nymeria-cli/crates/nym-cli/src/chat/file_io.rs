@@ -10,27 +10,73 @@ use nym_protocol::Client;
 use serde_json::Value;
 
 use super::model::{DownloadRequest, ExportRequest};
-use crate::export::{self, Export, Imported};
+use crate::export::{self, Export, Format, Imported};
 use crate::files::{self, FILE_LIMIT, Pending};
 
-/// `/export`: the history and the thread's row, written in the format
-/// asked for. The destination is checked first, so a refusal costs no
-/// request.
+/// An export's text, and how much is in it.
+struct Rendered {
+    text: String,
+    messages: usize,
+    format: Format,
+}
+
+impl Rendered {
+    /// The answer: what was exported to where.
+    fn said(&self, place: &str) -> String {
+        format!(
+            "Exported {} messages to {place} ({}, {} bytes)",
+            self.messages,
+            self.format.word(),
+            self.text.len()
+        )
+    }
+}
+
+/// `/export`: the thread written to a file in the format asked for. The
+/// destination is checked first, so a refusal costs no request.
 pub async fn export(
     client: Client,
     request: ExportRequest,
     home: Option<PathBuf>,
 ) -> Result<String, String> {
-    let ExportRequest { thread_id, args } = request;
     let now = SystemTime::now();
-    let name = files::safe_name(&export::default_name(&thread_id, args.format, now));
+    let args = &request.args;
+    let name = files::safe_name(&export::default_name(&request.thread_id, args.format, now));
     let dest = files::destination(args.output.as_deref(), &name, home.as_deref());
-    files::check_free(&dest, args.force).map_err(|error| sentence(&error))?;
+    let force = args.force;
+    files::check_free(&dest, force).map_err(|error| sentence(&error))?;
+    let rendered = render(&client, request, now).await?;
+    blocking(move || {
+        let path = files::save(&dest, &rendered.text, force)
+            .map_err(|error| format!("Failed to write export: {error}."))?;
+        Ok(rendered.said(&files::shown(&path)))
+    })
+    .await
+}
+
+/// `nym --export -o -`: the same text for standard output, and the answer.
+pub async fn export_text(
+    client: Client,
+    request: ExportRequest,
+) -> Result<(String, String), String> {
+    let rendered = render(&client, request, SystemTime::now()).await?;
+    let said = rendered.said("standard output");
+    Ok((rendered.text, said))
+}
+
+/// Reads the history and the thread's row, and writes them in the format
+/// asked for.
+async fn render(
+    client: &Client,
+    request: ExportRequest,
+    now: SystemTime,
+) -> Result<Rendered, String> {
+    let ExportRequest { thread_id, args } = request;
     let (history, rows) = tokio::join!(client.history(&thread_id, true), client.thread_rows());
     let history =
         history.map_err(|error| format!("Could not read the thread's history: {error}"))?;
-    // The rest is work on the whole thread and a file write: off the
-    // session's thread, which draws and reads keys meanwhile.
+    // The rest is work on the whole thread: off the session's thread, which
+    // draws and reads keys meanwhile.
     blocking(move || {
         let mut messages: Vec<Value> = history
             .messages
@@ -63,15 +109,11 @@ pub async fn export(
             },
             args.format,
         );
-        let path = files::save(&dest, &text, args.force)
-            .map_err(|error| format!("Failed to write export: {error}."))?;
-        Ok(format!(
-            "Exported {} messages to {} ({}, {} bytes)",
-            messages.len(),
-            files::shown(&path),
-            args.format.word(),
-            text.len()
-        ))
+        Ok(Rendered {
+            text,
+            messages: messages.len(),
+            format: args.format,
+        })
     })
     .await
 }

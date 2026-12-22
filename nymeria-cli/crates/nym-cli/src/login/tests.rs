@@ -69,11 +69,36 @@ async fn a_token_is_proven_as_the_named_user_and_the_default_one_acts_as_nobody(
         .map(|request| request.header("x-nymeria-act-as"))
         .collect();
     assert_eq!(acting, [None, Some("robin")]);
-    assert!(
-        requests
-            .iter()
-            .all(|request| bearer(request) == format!("Bearer {TYPED}"))
-    );
+    // Whether it is a backend is asked first, by nobody: what it is not yet
+    // known to be gets no token, no user and no id of this session.
+    for request in &requests {
+        if request.path == "/health" {
+            assert_eq!(request.header("authorization"), None);
+            assert_eq!(request.header("x-nymeria-act-as"), None);
+            assert_eq!(request.header("x-nymeria-client-id"), None);
+        } else {
+            assert_eq!(bearer(request), format!("Bearer {TYPED}"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_address_that_does_not_answer_as_a_backend_never_gets_the_token() {
+    for (status, body) in [
+        (200, r#"{"hello": 1}"#),
+        (200, r#"{"status": "starting"}"#),
+        (404, r#"{"detail": "Not Found"}"#),
+        (502, "<html>Bad Gateway"),
+    ] {
+        let other = MockBackend::start();
+        other.respond("GET", "/health", Reply::json(status, body));
+        other.respond("GET", "/me", Reply::json(200, ME));
+        let refusal = prove(&place(&other, "robin"), &typed()).await.unwrap_err();
+        assert!(matches!(refusal, Refusal::Unreachable(_)), "{refusal:?}");
+        let requests = other.requests();
+        assert_eq!(requests.len(), 1, "{requests:?}");
+        assert_eq!(requests[0].header("authorization"), None);
+    }
 }
 
 #[tokio::test]
@@ -468,13 +493,12 @@ fn the_saved_token_refusals_read_as_the_python_clients() {
          default`)."
     );
     assert_eq!(
-        saved_token_refused(url, 403, "admin only", "robin"),
-        "http://localhost:8010 refused the saved token for robin (admin only). Enter a token for \
-         that account."
+        saved_token_refused(url, 404, "user not found", "robin"),
+        "http://localhost:8010 did not accept the saved token (HTTP 404: user not found)."
     );
     assert_eq!(
-        saved_token_refused(url, 500, "boom", "default"),
-        "http://localhost:8010 did not accept the saved token (HTTP 500: boom)."
+        saved_token_refused(url, 403, "", "default"),
+        "http://localhost:8010 did not accept the saved token (HTTP 403)."
     );
     assert_eq!(
         saved_token_cancel_note(url, 401, "default"),
@@ -482,7 +506,7 @@ fn the_saved_token_refusals_read_as_the_python_clients() {
          with `nymeria users issue-token default`."
     );
     assert_eq!(
-        saved_token_cancel_note(url, 403, "robin"),
-        "The saved token was not accepted by http://localhost:8010 (HTTP 403)."
+        saved_token_cancel_note(url, 404, "robin"),
+        "The saved token was not accepted by http://localhost:8010 (HTTP 404)."
     );
 }

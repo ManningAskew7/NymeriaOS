@@ -60,6 +60,23 @@ fn size(columns: u16, rows: u16) -> PtySize {
     }
 }
 
+/// A pseudo terminal with no program on it: the end a program would have,
+/// and what closes the terminal when it is dropped.
+///
+/// # Panics
+///
+/// Panics when the pseudo terminal cannot be opened.
+#[cfg(unix)]
+#[must_use]
+pub fn open_terminal() -> (std::fs::File, Box<dyn MasterPty + Send>) {
+    let pair = native_pty_system()
+        .openpty(size(80, 24))
+        .expect("open a pty");
+    let name = pair.master.tty_name().expect("the terminal's name");
+    let end = std::fs::File::open(name).expect("open the program's end");
+    (end, pair.master)
+}
+
 impl PtySession {
     /// Starts `program` with `arguments` on a terminal of the given size.
     ///

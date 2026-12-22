@@ -49,6 +49,14 @@ impl Chat {
             let output = "No active thread is selected.".to_owned();
             return self.answer(text, output, CommandLevel::Error);
         };
+        if args.to_stdout() {
+            let output = format!(
+                "Standard output is what this session draws on, so an export cannot go there. \
+                 Name a file, or run nym --export {} -o - in a shell.",
+                sanitize(&thread_id)
+            );
+            return self.answer(text, output, CommandLevel::Error);
+        }
         if let Some(effects) = self.local_refused(Owned::Export, text, now) {
             return effects;
         }

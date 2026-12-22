@@ -19,10 +19,12 @@
 //! that cannot be read whole, or holds anything unexpected, is a miss: the
 //! session then works without a catalog until the fetch answers.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 /// The file's name beside `cli.json`.
@@ -82,23 +84,20 @@ impl CatalogCache {
 
     /// The catalog saved for this backend address and user, with the
     /// identity and version it came from (`nym_core::command::Catalog::new`
-    /// reads the entries).
+    /// reads the entries). Only this pair's commands are parsed: a launch
+    /// waits for it before its first frame.
     pub fn load(&self, api_url: &str, user: &str) -> Option<Cached> {
-        let entries = self.read()?;
-        let entry = entries
-            .into_iter()
-            .find(|entry| is_pair(entry, api_url, user))?;
-        let text = |name: &str| entry.get(name)?.as_str().map(str::to_owned);
-        let identity = text("identity")?;
-        let backend_version = text("backend_version")?;
-        match entry.get("commands") {
-            Some(Value::Array(commands)) => Some(Cached {
-                identity,
-                backend_version,
-                commands: commands.clone(),
-            }),
-            _ => None,
-        }
+        let text = self.read()?;
+        let entries: Vec<Object<'_>> = serde_json::from_str(catalogs(&text)?).ok()?;
+        let entry = entries.iter().find(|entry| {
+            member(entry, "api_url").as_deref() == Some(address(api_url))
+                && member(entry, "user").as_deref() == Some(user)
+        })?;
+        Some(Cached {
+            identity: member(entry, "identity")?,
+            backend_version: member(entry, "backend_version")?,
+            commands: serde_json::from_str(entry.get("commands")?.get()).ok()?,
+        })
     }
 
     /// Keeps `commands` for `key`, in place of what this backend and user
@@ -112,7 +111,7 @@ impl CatalogCache {
             "backend_version": key.backend_version,
             "commands": commands,
         });
-        let mut entries = self.read().unwrap_or_default();
+        let mut entries = self.entries().unwrap_or_default();
         if entries.first() == Some(&entry) {
             return;
         }
@@ -125,24 +124,40 @@ impl CatalogCache {
         }
     }
 
-    /// The stored entries, or `None` when the file is missing, larger than
-    /// [`MAX_BYTES`], or not this format.
-    fn read(&self) -> Option<Vec<Value>> {
+    /// The stored entries, each whole.
+    fn entries(&self) -> Option<Vec<Value>> {
+        serde_json::from_str(catalogs(&self.read()?)?).ok()
+    }
+
+    /// The file's text, or `None` when it is missing, larger than
+    /// [`MAX_BYTES`], or not text.
+    fn read(&self) -> Option<String> {
         let file = File::open(&self.path).ok()?;
         let mut bytes = Vec::new();
         file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
         if bytes.len() as u64 > MAX_BYTES {
             return None;
         }
-        let mut document: Value = serde_json::from_slice(&bytes).ok()?;
-        if document.get("version").and_then(Value::as_u64) != Some(FORMAT) {
-            return None;
-        }
-        match document.get_mut("catalogs").map(Value::take) {
-            Some(Value::Array(entries)) => Some(entries),
-            _ => None,
-        }
+        String::from_utf8(bytes).ok()
     }
+}
+
+/// A JSON object whose values are read only where they are asked for.
+type Object<'a> = HashMap<String, &'a RawValue>;
+
+/// A member that is a string.
+fn member(object: &Object<'_>, name: &str) -> Option<String> {
+    serde_json::from_str(object.get(name)?.get()).ok()
+}
+
+/// The list of entries in the file's text, not read yet; `None` when the
+/// file is not this format.
+fn catalogs(text: &str) -> Option<&str> {
+    let document: Object<'_> = serde_json::from_str(text).ok()?;
+    let version: u64 = serde_json::from_str(document.get("version")?.get()).ok()?;
+    (version == FORMAT)
+        .then(|| document.get("catalogs").map(|entries| entries.get()))
+        .flatten()
 }
 
 #[cfg(test)]

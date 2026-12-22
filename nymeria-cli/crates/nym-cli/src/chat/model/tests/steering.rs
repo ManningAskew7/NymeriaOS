@@ -18,7 +18,7 @@ use super::commands::{admin, answer, exchanges, form_fixture, opened_thread, run
 use super::*;
 
 /// What the turn on screen's request said when it took the thread.
-fn took_the_thread() -> TurnUpdate {
+pub(super) fn took_the_thread() -> TurnUpdate {
     TurnUpdate::Started(
         event::parse(
             &json!({"type": "turn_started", "turn_id": "turn-1", "thread_id": THREAD, "seq": 1})
@@ -29,7 +29,7 @@ fn took_the_thread() -> TurnUpdate {
     )
 }
 
-fn receipt(prompt_id: &str) -> TurnUpdate {
+pub(super) fn receipt(prompt_id: &str) -> TurnUpdate {
     wire(
         json!({"type": "prompt_queued", "prompt_id": prompt_id, "queue_thread_id": THREAD,
                 "position": 1, "thread_id": THREAD}),
@@ -37,7 +37,7 @@ fn receipt(prompt_id: &str) -> TurnUpdate {
 }
 
 /// The holder's stream says its turn read `text` (`prompt_id`).
-fn injected(prompt_id: &str, text: &str) -> TurnUpdate {
+pub(super) fn injected(prompt_id: &str, text: &str) -> TurnUpdate {
     wire(
         json!({"type": "prompt_injected", "prompt_ids": [prompt_id], "count": 1,
                 "prompts": [{"prompt_id": prompt_id, "text": text, "source": "user",
@@ -79,7 +79,7 @@ fn on_screen(chat: &Chat) -> MessageId {
 }
 
 /// `text` sent into the running turn; its id.
-fn steer(chat: &mut Chat, text: &str, now: Duration) -> MessageId {
+pub(super) fn steer(chat: &mut Chat, text: &str, now: Duration) -> MessageId {
     let effects = submit(chat, text, now);
     let (id, request) = steered(&effects);
     assert_eq!(
@@ -121,7 +121,7 @@ fn remembered(effects: &[Effect]) -> Vec<&str> {
         .collect()
 }
 
-fn stopping_with(restored: &[(&str, &str)]) -> StopOutcome {
+pub(super) fn stopping_with(restored: &[(&str, &str)]) -> StopOutcome {
     StopOutcome {
         status: StopStatus::Stopping,
         restored_prompts: restored
@@ -666,6 +666,62 @@ fn stop_and_leave_waits_for_the_answer_and_keeps_what_came_back() {
         [
             "The turn was stopped.",
             "2 messages came back from the queue. Up recalls them in the next session."
+        ]
+    );
+}
+
+#[test]
+fn leaving_keeps_nothing_that_may_hold_a_secret_and_says_so() {
+    let secret = "try\n/providr key set openai sk-live-123456";
+    let mut chat = admin();
+    submit(&mut chat, "first", at(10));
+    chat.turn(took_the_thread(), at(11));
+    let send = |chat: &mut Chat, text: &str, prompt: &str| {
+        chat.composer.load(text);
+        let effects = chat.submit(text, at(20));
+        assert_eq!(
+            remembered(&effects).contains(&text),
+            text != secret,
+            "the rule when it was typed"
+        );
+        let (id, _) = steered(&effects);
+        chat.stream(id, receipt(prompt), at(21));
+    };
+    send(&mut chat, "harmless", "p1");
+    send(&mut chat, secret, "p2");
+    let ticket = stop_of(&choose(&mut chat, 1, at(22)));
+    let answer = stopping_with(&[("p1", "harmless"), ("p2", secret), ("p3", "theirs")]);
+    let effects = chat.stopped(ticket, Ok(answer), at(23));
+    assert_eq!(remembered(&effects), ["theirs"]);
+    assert_eq!(
+        chat.farewell(),
+        [
+            "The turn was stopped.",
+            "2 messages came back from the queue. Up recalls them in the next session.",
+            "1 message came back from the queue. It may hold a secret, so it was not kept.",
+        ]
+    );
+
+    // Nor does Up recall one that never left this client.
+    let mut chat = admin();
+    submit(&mut chat, "first", at(10));
+    for text in [secret, "and @bob, look", secret] {
+        chat.composer.load(text);
+        chat.submit(text, at(20));
+        chat.checked(
+            chat.check_ticket,
+            Ok(Checked {
+                message: text.to_owned(),
+                ..Checked::default()
+            }),
+            at(20),
+        );
+    }
+    assert_eq!(
+        chat.farewell()[1..],
+        [
+            "1 queued message was not sent. Up recalls it in the next session.",
+            "2 queued messages were not sent. They may hold secrets, so they were not kept.",
         ]
     );
 }

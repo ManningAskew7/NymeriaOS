@@ -502,6 +502,20 @@ impl Steering {
             .is_some_and(|screen| screen.stop_wanted)
     }
 
+    /// Whether a message a turn took in is one this client sent into it, by
+    /// the id it was queued under. One whose receipt is still on its way
+    /// here is known by its `text`.
+    #[must_use]
+    pub fn sent_from_here(&self, prompt_id: &str, text: &str) -> bool {
+        self.sent.iter().any(|sent| {
+            if sent.answered {
+                !prompt_id.is_empty() && sent.prompt_id == prompt_id
+            } else {
+                sent.text == text
+            }
+        })
+    }
+
     /// The session can (`false`) or cannot (`true`) start a turn now. While
     /// held nothing is sent either, not even into the turn on screen: the
     /// thread or the turn the session shows may be about to change. What

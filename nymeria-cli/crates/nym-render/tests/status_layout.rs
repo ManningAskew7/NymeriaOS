@@ -11,8 +11,9 @@ use std::time::Duration;
 use nym_core::event::JsonMap;
 use nym_core::state::{Outcome, TurnSummary};
 use nym_render::status::{
-    ContextFigures, DEFAULT_TOP, EXTRA_SEGMENTS, LayoutChange, SegmentGroup, SegmentKey,
-    SegmentRef, StatusBarLayout, Trigger, UsageFigures, cli_config_command, cli_config_save_failed,
+    Activity, ActivityPhase, ContextFigures, DEFAULT_TOP, EXTRA_SEGMENTS, LayoutChange,
+    NoticeLevel, SegmentGroup, SegmentKey, SegmentRef, StatusBarLayout, StatusNotice, Trigger,
+    UsageFigures, cli_config_command, cli_config_save_failed,
 };
 use nym_render::{BarCtx, StatusInput, status_bar, turn_summary};
 use serde_json::{Value, json};
@@ -610,5 +611,39 @@ fn a_layout_that_could_not_be_saved_is_reported_as_python_reports_it() {
             "status": "error",
             "error": "Could not persist the layout: disk full",
         })
+    );
+}
+
+#[test]
+fn a_long_compaction_message_is_cut_and_leaves_an_error_its_place() {
+    let theme = theme();
+    let bar = |detail: &str| {
+        let ctx = BarCtx {
+            width: 80,
+            theme: &theme,
+            caps: UNICODE,
+            spinner: None,
+        };
+        let input = StatusInput {
+            activity: Some(Activity::Working {
+                phase: ActivityPhase::Compacting,
+                elapsed: Duration::from_secs(12),
+                detail: detail.to_owned(),
+            }),
+            notice: Some(StatusNotice {
+                text: "Model overloaded".to_owned(),
+                level: NoticeLevel::Error,
+            }),
+            ..StatusInput::default()
+        };
+        status_bar(&input, None, &ctx).text()
+    };
+    assert_eq!(
+        bar("Summarizing 120 messages"),
+        "Compacting... 12s Summarizing 120 messages | Error: Model overloaded"
+    );
+    assert_eq!(
+        bar(&"Summarizing the thread ".repeat(9)),
+        "Compacting... 12s Summarizing the thread Summ... | Error: Model overloaded"
     );
 }

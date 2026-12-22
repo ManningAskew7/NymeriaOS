@@ -78,7 +78,7 @@ anywhere on your `PATH`. Use `aarch64-unknown-linux-musl` for 64-bit Arm.
 | `nym -r <id-or-title>` | Opens a thread by id, id prefix, title or part of a title (the backend's `/thread switch` rules). |
 | `nym -m "text"` | Sends one message, prints the reply and exits. `-m -` reads the message from standard input. Add `-r` or `-c` to send it to an existing thread. |
 | `nym -m "text" --format json` | The same, as one JSON object per line on standard output, ending with a `done` object. |
-| `nym --export <id-or-title>` | Writes a thread to a file, prints where and exits. `-o PATH` (`--output`) names the file, and its extension the format (`.json`, `.md`, `.jsonl`); `--format` names the format itself. JSON and a name of its own in the current directory unless you say otherwise. Never writes over a file unless you add `--force`. |
+| `nym --export <id-or-title>` | Writes a thread to a file, prints where and exits. `-o PATH` (`--output`) names the file, and its extension the format (`.json`, `.md`, `.jsonl`); `--format` names the format itself. JSON and a name of its own in the current directory unless you say otherwise. `-o -` writes the export to standard output. Never writes over a file unless you add `--force`. |
 | `nym list` | Prints the account's threads (the server's `/thread list`) and exits. |
 | `nym --help`, `nym --version` | What they say. |
 
@@ -98,8 +98,12 @@ is missing, `TERM=xterm-256color nym` starts the session.
 
 A one-shot `nym -m` exits 0 when the turn finished, 1 on an error, and 130
 when you stop it with Ctrl+C (the backend is asked to stop the turn).
-`nym --export` exits 0 when the file is written, else 1. A launch that
-cannot connect with a setting you gave it explicitly exits 1.
+`nym --export` exits 0 when the export is written and 1 on an error. Flags
+that do not go together exit 2, and a signal ends any of these with 128 plus
+its number. When whatever reads standard output has gone (`| head`), the exit
+status is 141, as a shell gives it; an export to a file is written all the
+same. A launch that cannot connect with a setting you gave it explicitly
+exits 1.
 
 ## Connecting
 
@@ -138,7 +142,13 @@ your saved logins) and names the first that answers, with the `/login` that
 goes there. It asks each only whether it is up, and sends no token. A
 launch that ends there (an address you gave for this run, or `nym -m`,
 `nym list` and `nym --export`) names it under the error, with the
-`--api-url` to pass.
+`--api-url` to pass, and says when that address needs a token of its own
+(`--api-key`).
+
+**Where a saved token goes.** `/login` and `/reconnect` send a saved token
+only to the address it was saved for; for any other address `/login` asks
+for one. A launch does send the saved token to the address `--api-url` or
+`NYMERIA_API_URL` names, so pass that backend's own token with it.
 
 **When the backend refuses the token** (401), it has expired or was
 revoked: `/login` takes a new one. When it does not let the token act as
@@ -169,7 +179,7 @@ itself also honors `NYMERIA_CLI_LOCAL_LOGIN=0`.
 
 | Command | What it does |
 | --- | --- |
-| `/login [api-url] [--user-id <id>]` | Connects to a backend. It asks for the address and the token in steps under the composer (the token step is masked), proves the token before anything changes, swaps a token that expires within seven days for a longer-lived one, and saves the login. If it fails, the session stays as it was. |
+| `/login [api-url] [--user-id <id>]` | Connects to a backend. It asks for the address and the token in steps under the composer (the token step is masked; at the saved login's own address on this machine the saved token is tried first), proves the token before anything changes, swaps a token that expires within seven days for a longer-lived one, and saves the login. If it fails, the session stays as it was. |
 | `/logout` | Disconnects, removes the saved token from `cli.json` and says what it removed. |
 | `/reconnect` | Proves the session's own token again. Only when there is none, or the backend refuses it, does it use the saved login (if that holds a different token), else local sign-in; the answer says which. A backend that does not answer is not a reason to try another token. |
 | `/account switch <user-id>` | Acts as another user on the same backend (admin tokens only). |
@@ -188,7 +198,7 @@ bare word) for a one-paragraph summary inside the client.
 | --- | --- |
 | Enter | Sends the message. With a single unescaped `\` before the caret, inserts a line break instead. |
 | Ctrl+J, Alt+Enter, Shift+Enter, Ctrl+Enter | Inserts a line break. Shift+Enter and Ctrl+Enter only where the terminal reports them (terminals with the kitty keyboard protocol). |
-| Ctrl+X Ctrl+E | Opens the draft in your editor (`$VISUAL`, else `$EDITOR`, else the first there is of `/usr/bin/editor`, `nano`, `pico`, `vi` and `emacs`; Notepad on Windows). |
+| Ctrl+X Ctrl+E | Opens the draft in your editor (`$VISUAL`, else `$EDITOR`, else the first your `PATH` has of `editor`, `nano`, `pico`, `vi` and `emacs`; Notepad on Windows). What comes back to the draft meanwhile goes below the editor's text. |
 
 **Moving and editing**
 
@@ -225,7 +235,8 @@ Ctrl+F or Ctrl+E takes it. History is kept in `nym_history` beside
 you); lines that may carry a secret and anything typed into a form are
 never written. A message the model's provider refuses comes back to an
 empty composer for you to change; with a draft there already, a notice says
-so and Up finds the message.
+so and Up finds the message (one that may carry a secret goes below the
+draft instead).
 
 **Stopping and clearing**
 
@@ -299,7 +310,7 @@ server's, and `/help <command>` shows each one's card.
 | `/details [tool\|thinking\|artifact\|error\|diagnostic] [id-or-index] [--full]` | Shows what the transcript keeps folded: tool arguments and results, thinking, artifacts, errors. |
 | `/transcript` | Opens the whole transcript in a pager (`$PAGER`, else `less`). |
 | `/copy [N\|code]` | Copies the last reply (or the Nth from the end, or the code blocks of the last one) to the clipboard. |
-| `/export [json\|md\|jsonl] [--output PATH] [--sanitize] [--force]` | Writes this thread to a file, named `nymeria-export-...` in the current directory unless `--output` says where. Never writes over a file unless you add `--force`. |
+| `/export [json\|md\|jsonl] [--output PATH] [--sanitize] [--force]` | Writes this thread to a file, named `nymeria-export-...` in the current directory unless `--output` says where. Never writes over a file unless you add `--force`, nor over a pipe or a device at all. |
 | `/import <file>` | Imports an exported thread as a new thread. |
 | `/artifacts open <index-or-path>` | Shows where an artifact is and what it holds. |
 | `/artifacts download <index-or-path> [--output PATH] [--force]` | Saves a workspace artifact to this machine. |
@@ -499,5 +510,9 @@ first:
 - **The window title** is never set on Windows.
 - **The kitty keyboard flags** survive if the client is killed with
   SIGKILL; run `reset` in the shell afterwards.
+- **A terminal closed at the very moment a key arrives** can, rarely (about
+  one time in a thousand of those), leave `nym` running with nothing to
+  read, and then only `kill -9` ends it. The cause is in the input library,
+  which reads a closed terminal without end.
 - **Local sign-in needs the Python install's `nymeria` command.** With only
   `nym` on a machine, pass `--api-key` or use `/login`.

@@ -33,7 +33,8 @@ pub struct Args {
     )]
     pub export: Option<String>,
 
-    /// The file `--export` writes; its extension names the format.
+    /// The file `--export` writes; its extension names the format. `-` is
+    /// standard output.
     #[arg(short, long, value_name = "PATH")]
     pub output: Option<String>,
 

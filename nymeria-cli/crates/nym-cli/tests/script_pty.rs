@@ -16,8 +16,9 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{EventScript, MockBackend, Reply};
+use nym_testkit::backend::{EventScript, LiveStream, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
+use nym_testkit::script::executable;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
 use support::{IDLE_BAR, READY, TOKEN, WAIT, assert_restored, fresh_home, serve, start};
@@ -269,6 +270,74 @@ fn a_turns_summary_line_keeps_what_the_command_gave_when_the_turn_ended() {
     });
     session.wait_for_text(IDLE_BAR, WAIT);
     assert_eq!(summary_lines(&session), ["❋ VALUE-ONE", "❋ VALUE-TWO"]);
+    session.send(b"\x04");
+    session.wait_for_text("exit=0", WAIT);
+}
+
+#[test]
+fn a_turn_that_ends_while_an_editor_is_open_keeps_what_the_command_gave_then() {
+    let test = "script-editor";
+    let home = fresh_home(test);
+    let value = home.join("value");
+    let runs = home.join("runs");
+    std::fs::write(&value, "VALUE-ONE\n").expect("write");
+    let command = "script:cat \"$HOME/value\"; echo >> \"$HOME/runs\"";
+    std::fs::write(
+        home.join("cli.json"),
+        json!({"status_bar": {"under_prompt": [command], "turn": [command, "turn_time"]}})
+            .to_string(),
+    )
+    .expect("seed cli.json");
+    let editor = home.join("editor.sh");
+    executable(
+        &editor,
+        "#!/bin/sh\necho 'editor is open'\nwhile [ ! -e \"$HOME/close\" ]; do sleep 0.05; done\n",
+    );
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let turn = LiveStream::new();
+    backend.respond("POST", "/chat", Reply::live(&turn));
+    let url = backend.base_url();
+    let mut session = start(
+        test,
+        "-r thread-1",
+        &[
+            ("NYMERIA_API_URL", url.as_str()),
+            ("NYMERIA_CLI_API_KEY", TOKEN),
+            ("EDITOR", editor.to_str().expect("UTF-8")),
+        ],
+        100,
+        30,
+    );
+    session.wait_for_text(READY, WAIT);
+    session.wait_for_text("VALUE-ONE", WAIT);
+    session.send(b"first\r");
+    turn.send(
+        json!({"type": "turn_started", "turn_id": "turn-1", "thread_id": "thread-1", "seq": 1})
+            .to_string(),
+    );
+    turn.send(
+        json!({"type": "response", "content": "Noted.", "thread_id": "thread-1", "seq": 2})
+            .to_string(),
+    );
+    session.wait_for_text("Noted.", WAIT);
+    session.send(b"\x18\x05");
+    session.wait_for_text("editor is open", WAIT);
+    std::fs::write(&value, "VALUE-TWO\n").expect("write");
+    // The second run from here on starts once the first gave its line.
+    let ran = || std::fs::read_to_string(&runs).map_or(0, |runs| runs.lines().count());
+    let before = ran();
+    until("two more runs of the command", || ran() >= before + 2);
+    turn.send(
+        json!({"type": "done", "thread_id": "thread-1", "model": "model-x", "seq": 3}).to_string(),
+    );
+    turn.end();
+    // Nothing outside shows that the client has read the end; closed too
+    // soon, the turn only ends after the editor, which is right as well.
+    std::thread::sleep(Duration::from_millis(500));
+    std::fs::write(home.join("close"), "").expect("write");
+    until("the summary line", || summary_lines(&session).len() == 1);
+    assert_eq!(summary_lines(&session), ["❋ VALUE-TWO"]);
     session.send(b"\x04");
     session.wait_for_text("exit=0", WAIT);
 }

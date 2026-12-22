@@ -10,7 +10,7 @@
 
 ## Rust client
 
-The time counts from when the message was sent, whatever the turn is doing: waiting, compacting or replying. The summary line under the turn shows the same count at its end.
+The time counts from when the turn's message was drawn above it, whatever the turn is doing: waiting, compacting or replying. For a message sent while the session was at rest that is when it was sent. For one sent into a running turn that came too late for it and became a turn of its own, it is when that turn began here, not when the message was typed: until then it was a queued row, not a turn. The summary line under the turn shows the same count at its end.
 
 ## Why
 

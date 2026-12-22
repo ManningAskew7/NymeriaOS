@@ -114,7 +114,7 @@ pub(super) fn hello_history() -> Value {
 }
 
 /// The server's notes on a message with a document, as it stores them.
-fn with_notes(text: &str) -> String {
+pub(super) fn with_notes(text: &str) -> String {
     format!(
         "The user attached 1 file in your sandbox under /w/threads/t/attachments. Use file_read \
          for extracted text and bash_execute for binary inspection.\n- notes.md (1 KB) at \
@@ -444,9 +444,9 @@ fn retry_sends_its_files_again_from_their_paths_checked_before_the_rewind() {
         (sent[0].message.as_str(), sent[0].files.as_slice()),
         ("see", [PathBuf::from(NOTES)].as_slice())
     );
-    // Unsent after all, it comes back as a line that sends its file.
+    // Unsent after all, it comes back as the line that sends its file.
     chat.turn(ended(Delivery::NotSent), at(31));
-    assert_eq!(chat.composer.text(), format!("see @{NOTES}"));
+    assert_eq!(chat.composer.text(), "see @notes.md");
 }
 
 #[test]

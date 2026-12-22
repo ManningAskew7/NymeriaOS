@@ -1130,6 +1130,21 @@ mod tests {
             "Cannot start a new thread: HTTP 404: Not found"
         );
         assert!(sent(&backend.requests(), "POST", "/chat").is_empty());
+        // A dead token is said as one, with what to do about it.
+        backend.respond(
+            "POST",
+            "/threads/thread-1/claim",
+            Reply::json(401, r#"{"detail": "Token expired"}"#),
+        );
+        let refused = run(backend.base_url(), request(true)).await;
+        let said = error(&events(&refused)[0]).0.to_owned();
+        assert!(
+            said.starts_with(&format!(
+                "Cannot start a new thread: {} rejected the token (HTTP 401: Token expired)",
+                backend.base_url()
+            )) && said.contains("Run /login"),
+            "{said}"
+        );
 
         backend.respond(
             "POST",
@@ -1149,6 +1164,7 @@ mod tests {
             [
                 "/threads/thread-1/claim",
                 "/threads/thread-1/claim",
+                "/threads/thread-1/claim",
                 "/chat"
             ]
         );
@@ -1158,7 +1174,7 @@ mod tests {
         assert_eq!(outline(&plain)[..2], ["sent", "2"]);
         assert_eq!(
             sent(&backend.requests(), "POST", "/threads/thread-1/claim").len(),
-            2
+            3
         );
     }
 

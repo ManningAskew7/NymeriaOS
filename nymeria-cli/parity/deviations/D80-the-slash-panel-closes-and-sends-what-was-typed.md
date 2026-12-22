@@ -8,7 +8,7 @@
 
 - Escape with the panel open does not stop the turn, and the panel stays open while the draft starts with `/`: no number of Escapes stops a turn while the draft starts with `/` (`input.py` lines 459 to 480).
 - Enter on a row first writes the row's spelling into the composer: `/Thread Show` is sent as `/thread show`.
-- The rows include the client's endpoint wrappers (`/model set`, `/model available`, `/tools defaults`, ...) and its own command texts ("Exit the CLI"); `/help` reads `/help [query]`.
+- The rows include the client's endpoint wrappers (`/model set`, `/model available`, `/mcp add`) and its own command texts ("Exit the CLI"); `/help` reads `/help [query]`.
 
 ## Rust client
 

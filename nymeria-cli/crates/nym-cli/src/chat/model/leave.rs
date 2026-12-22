@@ -5,7 +5,8 @@
 //! this client's own). A signal never asks. Stopping first waits until
 //! nothing of the stop is outstanding: its answer, or the stop the machine
 //! still means to send when the turn takes the thread. What comes back on
-//! the way out, or while the question is open, goes to the history file.
+//! the way out, or while the question is open, goes to the history file,
+//! unless it may carry a secret; the last lines say which.
 //! The lines printed on the way out say what became of the turn, what is
 //! still queued on the server and what came back. Two turns never ask: one
 //! this client did not start (it runs on, plan-m5 decision 7), and one
@@ -25,8 +26,8 @@ use crate::config::LeaveChoice;
 /// Leaving: what the way out waits for, and what came back.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Quitting {
-    /// Texts that came back on the way out, kept in the history file.
-    returned: usize,
+    /// Texts that came back on the way out.
+    returned: Vec<String>,
     /// The user's stop (or the withdrawal it became) the way out waits
     /// for. Kept here as well as in the machine: a switch that lands
     /// meanwhile leaves it to the thread left, and its answer still says
@@ -40,8 +41,7 @@ const RUNNING: &str = "The turn is still running on the server; its reply will b
 const WATCHED: &str =
     "The turn started elsewhere is still running on the server; its reply will be in the thread.";
 /// ...while the message's files were still being read.
-const READING: &str = "The message was not sent: its files were still being read. Up recalls it \
-                       in the next session.";
+const READING: &str = "The message was not sent: its files were still being read.";
 const UNANSWERED: &str =
     "A stop was asked and not answered before leaving; the turn may still be running.";
 
@@ -160,15 +160,14 @@ impl Chat {
         }
     }
 
-    /// `texts` came back on the way out: counted, and kept in the history
-    /// file unless already there.
+    /// `texts` came back on the way out: told in the last lines, and kept
+    /// for the next session.
     pub(super) fn kept(&mut self, texts: &[String]) -> Vec<Effect> {
-        self.quitting.get_or_insert_default().returned += texts.len();
-        texts
-            .iter()
-            .filter(|text| self.composer.remember(text))
-            .map(|text| Effect::Remember(text.clone()))
-            .collect()
+        self.quitting
+            .get_or_insert_default()
+            .returned
+            .extend_from_slice(texts);
+        self.keep_for_up(texts)
     }
 
     /// Leaving from the question: what came back while it was open is kept.
@@ -183,8 +182,9 @@ impl Chat {
     /// The lines to print on the way out, before how to resume.
     pub fn farewell(&self) -> Vec<String> {
         let mut lines = Vec::new();
-        if self.busy.as_ref().is_some_and(|busy| busy.reading) {
-            lines.push(READING.to_owned());
+        if let Some(busy) = self.busy.as_ref().filter(|busy| busy.reading) {
+            let next_time = self.next_time(std::iter::once(busy.message.as_str()));
+            lines.extend(next_time.map(|(_, what)| format!("{READING} {what}")));
         } else if self.running() || self.quitting.is_some() {
             let unanswered = self.steering.stop_out().is_some()
                 || self
@@ -223,29 +223,45 @@ impl Chat {
                 counted(commands, "command was", "commands were")
             ));
         }
-        let unsent = rows.len() - on_server;
-        if unsent > 0 {
-            // Typed and never left this client: kept in the history file
-            // when they were submitted.
-            lines.push(format!(
-                "{} not sent. Up recalls {} in the next session.",
-                counted(unsent, "queued message was", "queued messages were"),
-                if unsent == 1 { "it" } else { "them" },
-            ));
-        }
-        let returned = self
-            .quitting
-            .as_ref()
-            .map_or(0, |quitting| quitting.returned);
-        if returned > 0 {
-            lines.push(format!(
-                "{} back from the queue. Up recalls {} in the next session.",
-                counted(returned, "message came", "messages came"),
-                if returned == 1 { "it" } else { "them" },
-            ));
-        }
+        // Typed and never left this client: kept, or not, when they were
+        // submitted.
+        let unsent = rows.iter().filter(|row| !row.sent).map(|row| {
+            self.attached
+                .get(&row.id)
+                .map_or(row.text, |attached| &attached.typed)
+        });
+        lines.extend(self.next_time(unsent).map(|(count, what)| {
+            let messages = counted(count, "queued message was", "queued messages were");
+            format!("{messages} not sent. {what}")
+        }));
+        let returned = self.quitting.iter().flat_map(|out| &out.returned);
+        lines.extend(
+            self.next_time(returned.map(String::as_str))
+                .map(|(count, what)| {
+                    let messages = counted(count, "message came", "messages came");
+                    format!("{messages} back from the queue. {what}")
+                }),
+        );
         lines.extend(self.saved_note.clone());
         lines
+    }
+
+    /// Of messages that stay unsent, how many Up recalls in the next
+    /// session and how many it does not, with the words for each.
+    fn next_time<'a>(
+        &self,
+        texts: impl Iterator<Item = &'a str>,
+    ) -> impl Iterator<Item = (usize, &'static str)> {
+        let (kept, secret): (Vec<&str>, Vec<&str>) = texts.partition(|text| self.may_keep(text));
+        let kept = match kept.len() {
+            1 => (1, "Up recalls it in the next session."),
+            count => (count, "Up recalls them in the next session."),
+        };
+        let secret = match secret.len() {
+            1 => (1, "It may hold a secret, so it was not kept."),
+            count => (count, "They may hold secrets, so they were not kept."),
+        };
+        [kept, secret].into_iter().filter(|(count, _)| *count > 0)
     }
 }
 

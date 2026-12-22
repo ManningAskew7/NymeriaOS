@@ -13,6 +13,7 @@
 //! line, not a path (`code -w`, `emacs -nw`), so a shell runs it with the
 //! file as one argument that the shell never parses.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
@@ -23,16 +24,19 @@ pub const DRAFT_FILE: &str = "message.md";
 /// The most text read back: a draft is a message, not a document.
 const MAX_BYTES: u64 = 1024 * 1024;
 
-/// The editors opened when the environment names none, the first that
-/// exists: prompt_toolkit's, in its order. A bare name is looked up in
-/// `$PATH`.
-const USUAL: [&str; 5] = ["/usr/bin/editor", "nano", "pico", "vi", "emacs"];
+/// The editors opened when the environment names none, the first the shell
+/// finds: prompt_toolkit's, in its order.
+const USUAL: [&str; 5] = ["editor", "nano", "pico", "vi", "emacs"];
+
+/// Where a shell looks for programs when there is no `PATH`.
+const STANDARD_PATH: &str = "/usr/bin:/bin";
 
 /// The editor's command line: `$VISUAL`, else `$EDITOR`, else the first of
-/// [`USUAL`] for which `exists` says there is a program. `Err` is what to
-/// tell the user; nothing opens then.
+/// [`USUAL`] in a directory of `path` (the `PATH`), going by `exists`.
+/// `Err` is what to tell the user; nothing opens then.
 pub fn choose(
     var: impl Fn(&str) -> Option<String>,
+    path: Option<OsString>,
     exists: impl Fn(&Path) -> bool,
 ) -> Result<String, String> {
     let set = ["VISUAL", "EDITOR"]
@@ -46,19 +50,12 @@ pub fn choose(
     if cfg!(not(unix)) {
         return Ok("notepad".to_owned());
     }
-    let path = var("PATH");
-    let there = |editor: &str| {
-        if editor.starts_with('/') {
-            exists(Path::new(editor))
-        } else {
-            path.iter()
-                .flat_map(std::env::split_paths)
-                .any(|directory| exists(&directory.join(editor)))
-        }
-    };
+    let path = path.unwrap_or_else(|| STANDARD_PATH.into());
     USUAL
         .into_iter()
-        .find(|editor| there(editor))
+        .find(|editor| {
+            std::env::split_paths(&path).any(|directory| exists(&directory.join(editor)))
+        })
         .map(str::to_owned)
         .ok_or_else(|| "none found; set EDITOR to the one to use".to_owned())
 }
@@ -139,12 +136,17 @@ fn command(editor: &str, file: &Path) -> Command {
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::ffi::OsStr;
     use std::fs;
 
     use super::*;
 
     /// [`choose`] with these variables set and these programs installed.
-    fn chosen(variables: &[(&str, &str)], installed: &[&str]) -> Result<String, String> {
+    fn chosen(
+        variables: &[(&str, &str)],
+        path: Option<&OsStr>,
+        installed: &[&str],
+    ) -> Result<String, String> {
         choose(
             |name| {
                 variables
@@ -152,6 +154,7 @@ mod tests {
                     .find(|(key, _)| *key == name)
                     .map(|(_, value)| (*value).to_owned())
             },
+            path.map(OsStr::to_owned),
             |path| installed.iter().any(|program| Path::new(program) == path),
         )
     }
@@ -159,7 +162,8 @@ mod tests {
     #[test]
     fn visual_wins_over_editor_and_blank_settings_do_not_count() {
         let there = ["/usr/bin/editor", "/usr/bin/nano"];
-        let editor = |variables: &[(&str, &str)]| chosen(variables, &there);
+        let path = Some(OsStr::new("/usr/bin"));
+        let editor = |variables: &[(&str, &str)]| chosen(variables, path, &there);
         assert_eq!(
             editor(&[("VISUAL", "code -w"), ("EDITOR", "vi")]).as_deref(),
             Ok("code -w")
@@ -170,13 +174,13 @@ mod tests {
         );
         assert_eq!(
             editor(&[("VISUAL", ""), ("EDITOR", " ")]).as_deref(),
-            Ok("/usr/bin/editor")
+            Ok("editor")
         );
     }
 
     #[test]
     fn with_neither_set_the_first_usual_editor_there_is_opens() {
-        let path = [("PATH", "/usr/local/bin:/usr/bin")];
+        let path = Some(OsStr::new("/usr/local/bin:/usr/bin"));
         // One fewer each time, from the first choice to the last.
         let installed = [
             "/usr/bin/editor",
@@ -185,10 +189,10 @@ mod tests {
             "/usr/bin/vi",
             "/usr/local/bin/emacs",
         ];
-        let opens = ["/usr/bin/editor", "nano", "pico", "vi", "emacs"];
+        let opens = ["editor", "nano", "pico", "vi", "emacs"];
         for (index, editor) in opens.into_iter().enumerate() {
             assert_eq!(
-                chosen(&path, &installed[index..]).as_deref(),
+                chosen(&[], path, &installed[index..]).as_deref(),
                 Ok(editor),
                 "{:?}",
                 &installed[index..]
@@ -196,15 +200,28 @@ mod tests {
         }
         // One the shell would not find is not there.
         assert_eq!(
-            chosen(&path, &["/opt/bin/nano", "/usr/bin/vi"]).as_deref(),
+            chosen(&[], path, &["/opt/bin/nano", "/usr/bin/vi"]).as_deref(),
             Ok("vi")
         );
-        for variables in [&path[..], &[]] {
-            assert_eq!(
-                chosen(variables, &["/opt/bin/nano"]),
-                Err("none found; set EDITOR to the one to use".to_owned())
-            );
-        }
+        assert_eq!(
+            chosen(&[], path, &["/opt/bin/nano"]),
+            Err("none found; set EDITOR to the one to use".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_not_there_or_not_text_is_searched_as_the_shell_searches_it() {
+        use std::os::unix::ffi::OsStrExt as _;
+        // Without one a shell still finds what is in the standard places.
+        assert_eq!(
+            chosen(&[], None, &["/bin/vi", "/opt/bin/nano"]).as_deref(),
+            Ok("vi")
+        );
+        let odd = OsStr::from_bytes(b"/home/caf\xe9/bin:/usr/bin");
+        assert_eq!(
+            chosen(&[], Some(odd), &["/usr/bin/vi"]).as_deref(),
+            Ok("vi")
+        );
     }
 
     #[test]

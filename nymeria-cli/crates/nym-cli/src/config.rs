@@ -818,8 +818,13 @@ pub(crate) fn from_env(
 /// The port the install says its backend listens on, when it says one that
 /// is a number.
 pub(crate) fn api_port(ambient: &Ambient, env_files: &EnvFiles) -> Option<Sourced<String>> {
-    from_env(ambient, env_files, PORT_VAR)
-        .filter(|port| port.value.bytes().all(|b| b.is_ascii_digit()))
+    from_env(ambient, env_files, PORT_VAR).filter(|port| is_port(&port.value))
+}
+
+/// Whether a port setting is a number: anything else would put its own text
+/// into an address.
+pub(crate) fn is_port(text: &str) -> bool {
+    text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Resolves the connection. First non-blank wins, per value:
@@ -1458,8 +1463,8 @@ mod tests {
         );
     }
 
-    /// FL10: every write of the file closes the `.nymeria` it is in, as the
-    /// Python client does.
+    /// FL10: every write of the file closes the `.nymeria` it is in. The
+    /// Python client closes it when it writes a login, and at no other.
     #[cfg(unix)]
     #[test]
     fn every_write_closes_the_nymeria_directory_and_no_other() {

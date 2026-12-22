@@ -14,7 +14,8 @@
 //! keyed by the machine's message id. Everything handed back goes through
 //! [`Chat::hand_back`]: into the composer, or, while a form has it, into
 //! the chat draft the form put aside, which comes back when the form
-//! closes. Leaving during a turn asks first (`model/leave.rs`).
+//! closes, or, while the editor has the draft, below the editor's text
+//! (`model/away.rs`). Leaving during a turn asks first (`model/leave.rs`).
 //!
 //! Slash commands (milestone 3) are in two parts of their own:
 //! `model/commands.rs` routes a submitted line, runs the client's own
@@ -48,7 +49,7 @@ use nym_core::state::{
 use nym_core::steering::{Message, MessageId, Steering, Ticket};
 use nym_core::text::sanitize;
 use nym_core::watch::{self, FeedEvent, Watch};
-use nym_protocol::{Delivery, Identity, ThreadOverview};
+use nym_protocol::{Delivery, Identity, ThreadOverview, shown_address};
 use nym_render::status::{
     Activity, ActivityPhase, Connection as LinkState, LayoutChange, NoticeLevel, StatusBarLayout,
     StatusNotice,
@@ -60,6 +61,7 @@ use serde_json::Value;
 
 use self::attach::{Attached, Checking};
 pub use self::attach::{Check, Checked};
+use self::away::Away;
 use self::commands::{CatalogState, CommandLine, Pending, Switching};
 pub use self::files::{DownloadRequest, ExportRequest};
 use self::leave::Quitting;
@@ -82,6 +84,7 @@ use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
 
 mod appearance;
 mod attach;
+mod away;
 mod commands;
 mod doctor;
 mod files;
@@ -396,7 +399,7 @@ struct TimedNotice {
 
 pub struct Chat {
     pub phase: Phase,
-    /// The backend address as the user gave or saved it, cleaned.
+    /// The backend address as it may be shown ([`shown_address`]), cleaned.
     pub api_url: String,
     /// The user the session acts as (`default`: the token's own).
     pub user_id: String,
@@ -474,6 +477,10 @@ pub struct Chat {
     /// rest): its "Stop requested." is the only word of it, so it stays.
     stop_at_rest: bool,
     notice: Option<TimedNotice>,
+    /// The terminal is handed to the editor or a pager.
+    away: Option<Away>,
+    /// Notices said meanwhile and not shown since.
+    unseen: VecDeque<StatusNotice>,
     escape: EscapeFilter,
     /// Pastes told apart by their speed, after the Escape filter (so the
     /// rest of a key split after its Escape is still dropped). Off until
@@ -544,7 +551,7 @@ pub struct Chat {
 
 impl Chat {
     pub fn new(
-        api_url: String,
+        api_url: &str,
         history: History,
         appearance: Appearance,
         animation: bool,
@@ -555,7 +562,7 @@ impl Chat {
         let new_thread = new_id();
         let mut chat = Self {
             phase: Phase::Connecting,
-            api_url,
+            api_url: sanitize(&shown_address(api_url)).into_owned(),
             user_id: "default".to_owned(),
             origin: Origin::default(),
             identity: None,
@@ -590,6 +597,8 @@ impl Chat {
             stop_said: None,
             stop_at_rest: false,
             notice: None,
+            away: None,
+            unseen: VecDeque::new(),
             escape: EscapeFilter::default(),
             bursts: PasteBursts::default(),
             held_in: None,
@@ -781,6 +790,7 @@ impl Chat {
             .as_ref()
             .and_then(|timed| timed.until)
             .filter(|until| *until > now);
+        let unseen = (self.notice.is_none() && !self.unseen.is_empty()).then_some(now);
         let busy = self.running().then(|| {
             now + if self.animation {
                 SPINNER_TICK
@@ -788,10 +798,16 @@ impl Chat {
                 SECOND_TICK
             }
         });
-        [self.escape.deadline(), self.bursts.deadline(), notice, busy]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.escape.deadline(),
+            self.bursts.deadline(),
+            notice,
+            unseen,
+            busy,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     // ----- inputs ----------------------------------------------------------
@@ -805,6 +821,7 @@ impl Chat {
         {
             self.notice = None;
         }
+        self.say_unseen(now);
         // An Escape the filter lets go counts from when it was pressed: one
         // pressed with a paste came with it (D139).
         let pressed = self
@@ -911,7 +928,7 @@ impl Chat {
             KeyOutcome::Exit => self.leave(now),
             KeyOutcome::Redraw => vec![Effect::Replay],
             KeyOutcome::OpenEditor => {
-                self.handing_off();
+                self.handing_draft_off();
                 vec![Effect::OpenEditor(self.composer.text().to_owned())]
             }
             KeyOutcome::RecallQueued => {
@@ -928,18 +945,19 @@ impl Chat {
 
     /// The editor came back with this text (`Err`: it failed, the draft
     /// stays). The text is the chat draft, also when a form opened
-    /// meanwhile.
+    /// meanwhile, with what came back since below it.
     pub fn edited(&mut self, text: Result<String, String>, now: Duration) {
-        match text {
+        let failed = match text {
             Ok(text) => {
                 // Editors end a file with a line feed the user did not type.
                 let text = text.strip_suffix('\n').unwrap_or(&text);
                 let text = text.strip_suffix('\r').unwrap_or(text);
                 self.set_draft(text);
+                None
             }
-            Err(reason) => self.warn(&format!("Editor: {reason}"), now),
-        }
-        self.handed_back(now);
+            Err(reason) => Some(format!("Editor: {reason}")),
+        };
+        self.handed_back(failed, now);
     }
 
     /// A chat message, for the steering machine. One that may name files
@@ -1059,12 +1077,17 @@ impl Chat {
     /// Hands `texts` back to the user (messages not sent, commands that
     /// cannot run), joined below the chat draft: the composer's, or, while
     /// a form has the composer, the one it put aside, which comes back when
-    /// the form closes. A form's own field is never touched. Returns how
-    /// many were handed back.
-    fn hand_back(&mut self, texts: &[String]) -> usize {
+    /// the form closes. A form's own field is never touched, and while the
+    /// editor has the draft they wait for its text.
+    fn hand_back(&mut self, texts: &[String]) {
+        if self.waits_for_the_editor(texts) {
+            return;
+        }
         match &mut self.form {
             Some(open) => open.hand_back(texts),
-            None => self.composer.restore(texts),
+            None => {
+                self.composer.restore(texts);
+            }
         }
     }
 
@@ -1226,7 +1249,7 @@ impl Chat {
                         prompt,
                         autonomous: false,
                         ..
-                    } => self.message_refused(prompt, now),
+                    } => self.messages_refused(prompt, now),
                     _ => Vec::new(),
                 };
                 effects.extend(self.steer(now, |machine| machine.turn_event(&parsed.event)));
@@ -1594,11 +1617,15 @@ impl Chat {
     }
 
     fn set_notice(&mut self, text: &str, level: NoticeLevel, now: Duration) {
+        let notice = StatusNotice {
+            text: text.to_owned(),
+            level,
+        };
+        if let Some(away) = &mut self.away {
+            away.say(notice.clone());
+        }
         self.notice = Some(TimedNotice {
-            notice: StatusNotice {
-                text: text.to_owned(),
-                level,
-            },
+            notice,
             until: Some(now + NOTICE_TTL),
         });
     }

@@ -13,7 +13,7 @@ use nym_protocol::{Client, ClientConfig, Error, Health, Identity, VersionWarning
 
 use crate::config::{CliConfig, Connection, Profile, Source, Sourced, save_active_profile};
 use crate::local_signin::{LocalSignIn, SignIn};
-use crate::login::Secret;
+use crate::login::{Secret, may_not_act_as};
 
 /// A backend that answered and accepted the token.
 #[derive(Debug)]
@@ -66,6 +66,8 @@ impl Backend {
                 }
             }
             Error::Invalid(_) => Self::Fine,
+            // Something may have answered, but nothing that can be talked
+            // to: the address or the certificate is what to look at.
             Error::Unreachable(_) | Error::Tls(_) => Self::Silent,
         }
     }
@@ -396,17 +398,11 @@ fn rejected_problem(connection: &Connection, token: &Source, error: &Error) -> P
     };
     if rejection.status != 401 {
         let explicit = connection.explicit();
-        // The backend answers this 403 to one thing only (`triggers/api.py`
-        // `resolve_authenticated_user`): a valid token that is not an
-        // admin's, acting as somebody else. Another token for the same
-        // account would be refused the same.
         let message = match acting_as(connection) {
             Some(user) if rejection.status == 403 => format!(
-                "{} does not let this token act as {}: {rejection}. Acting as somebody else takes \
-                 an admin's token. To use this token's own account, pass --user-id default, or run \
-                 /login --user-id default in nym.",
-                url.value,
-                sanitize(user)
+                "{} To use this token's own account, pass --user-id default, or run /login \
+                 --user-id default in nym.",
+                may_not_act_as(&url.value, &sanitize(user), rejection)
             ),
             _ => format!("{} refused the sign-in check: {rejection}", url.value),
         };
@@ -796,6 +792,23 @@ mod tests {
                 )
             );
         }
+        // Any other refusal while acting as somebody is said as it came:
+        // whom the token may act as is not what is wrong.
+        for (status, detail) in [(404, "user not found"), (500, "boom")] {
+            let body = format!(r#"{{"detail": "{detail}"}}"#);
+            backend.respond("GET", "/me", Reply::json(status, body));
+            let mut acting = connection(&url, Source::Saved, Some(Source::Saved));
+            acting.user_id = user(Source::Saved);
+            assert_eq!(
+                problem(&acting).await.message,
+                format!("{url} refused the sign-in check: HTTP {status}: {detail}")
+            );
+        }
+        backend.respond(
+            "GET",
+            "/me",
+            Reply::json(403, r#"{"detail": "Act-As requires admin"}"#),
+        );
         // Acting as nobody else, a 403 is not the backend's own: it is said
         // as it came, and the token is not blamed.
         let problem = problem(&connection(&url, Source::Saved, Some(Source::Saved))).await;
@@ -840,6 +853,25 @@ mod tests {
         }
         let unsigned = connection(&url, Source::Saved, None);
         assert_eq!(problem(&unsigned).await.backend, Backend::Fine);
+        // An answer that began and was lost is an answer; a TLS failure is
+        // none (D191).
+        let cut = |answer_began| Error::Transport {
+            reason: "cut".to_owned(),
+            answer_began,
+        };
+        let late = |answer_began| Error::TimedOut {
+            after: std::time::Duration::from_secs(1),
+            answer_began,
+        };
+        for (error, says) in [
+            (cut(true), Backend::Failing),
+            (cut(false), Backend::Silent),
+            (late(true), Backend::Failing),
+            (late(false), Backend::Silent),
+            (Error::Tls("bad certificate".to_owned()), Backend::Silent),
+        ] {
+            assert_eq!(Backend::after(&error), says, "{error:?}");
+        }
     }
 
     #[tokio::test]

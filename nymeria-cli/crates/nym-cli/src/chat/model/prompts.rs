@@ -63,9 +63,6 @@ pub(super) struct Prompts {
     /// The notice telling prompts on other threads, and those it tells,
     /// while it may still show: one told meanwhile joins it.
     telling: Option<(String, Vec<Prompt>)>,
-    /// The terminal is handed to the editor or a pager, or is about to be:
-    /// no form opens until it is back.
-    away: bool,
 }
 
 impl Prompts {
@@ -166,7 +163,7 @@ impl Chat {
     /// Nothing else is in the way of a form: the terminal is here, and no
     /// form, panel, menu or search is up, nor is the session leaving.
     fn screen_free(&mut self) -> bool {
-        !self.prompts.away
+        self.away.is_none()
             && self.form.is_none()
             && self.quitting.is_none()
             && self.composer.completion_menu().is_none()
@@ -205,19 +202,6 @@ impl Chat {
     /// about leaving): the prompt waits again, first in line.
     pub(super) fn prompt_put_back(&mut self, prompt: Prompt) {
         self.prompts.waiting.push_front(prompt);
-    }
-
-    /// The terminal goes to the editor or a pager once the screen is idle:
-    /// no prompt's form opens until it is back.
-    pub(super) fn handing_off(&mut self) {
-        self.prompts.away = true;
-    }
-
-    /// The terminal is back from the editor or a pager: a prompt that
-    /// waited for it opens now, its Enter guard counted from now.
-    pub(super) fn handed_back(&mut self, now: Duration) {
-        self.prompts.away = false;
-        self.open_waiting_prompt(now);
     }
 
     /// Enter on a prompt's form: the row under the cursor is the answer,

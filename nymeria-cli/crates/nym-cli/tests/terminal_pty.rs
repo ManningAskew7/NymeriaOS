@@ -124,6 +124,7 @@ fn a_link_shows_its_address_where_gnu_screen_would_drop_the_link() {
         session.wait_for_text(READY, WAIT);
         session.send(b"where?\r");
         session.wait_for_text(shown, WAIT);
+        support::wait_at_rest(&session);
         session.send(b"\x04");
         session.wait_for_text("exit=0", WAIT);
         assert_restored(&session);

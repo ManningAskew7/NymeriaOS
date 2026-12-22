@@ -12,7 +12,7 @@
 ## Rust client
 
 - `/doctor terminal` lists what `nym-term` detected from the environment (nothing is asked of the terminal): `TERM`, the program, colors, Unicode, hyperlinks, synchronized output, how `/copy` reaches the clipboard, whether narrowed rows re-wrap or are cut, whether the terminal clears scrollback, multiplexer, SSH, animation, and the window size.
-- `/doctor api` times one `GET /health` and shows the address (without any user information in it), where the address and the token came from (D190), status, version, the call's milliseconds, whose token it is (id, name, role), who the session acts as, and whether the event feed is connected. Offline it answers at once with the address, where it and the token came from, and `not connected`. The token itself is never shown.
+- `/doctor api` times one `GET /health` and shows the address (without a user, a password, a query or a fragment), where the address and the token came from (D190), status, version, the call's milliseconds, whose token it is (id, name, role), who the session acts as, and whether the event feed is connected. Offline it answers at once with the address, where it and the token came from, and `not connected`. The token itself is never shown.
 
 ## Why
 

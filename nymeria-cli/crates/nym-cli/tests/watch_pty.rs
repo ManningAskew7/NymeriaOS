@@ -16,7 +16,7 @@ use nym_testkit::payloads;
 use nym_testkit::pty::PtySession;
 use serde_json::{Value, json};
 use support::{
-    IDLE_BAR, READY, REPLY, WAIT, after_the_shell_line, assert_restored, fresh_home, serve,
+    IDLE_BAR, READY, REPLY, WAIT, after_the_shell_line, assert_restored, fresh_home, leave, serve,
     start_connected,
 };
 
@@ -104,12 +104,6 @@ fn open(test: &str, backend: &MockBackend, columns: u16) -> PtySession {
     session.wait_for_text(READY, WAIT);
     session.wait_for_text(REPLY, WAIT);
     session
-}
-
-fn leave(mut session: PtySession) {
-    session.send(b"\x04");
-    session.wait_for_text("exit=0", WAIT);
-    assert_restored(&session);
 }
 
 /// The feed is up, and the watcher's one lookup for what may have started

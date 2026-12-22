@@ -529,6 +529,17 @@ fn an_export_needs_a_thread_and_runs_one_at_a_time() {
         last(&chat).output,
         "Unknown format 'pdf'. Supported: json, md, jsonl"
     );
+    // Standard output is the session's own screen.
+    let effects = acts(run(&mut chat, "/export md -o -", at(1)));
+    assert!(effects.is_empty(), "{effects:?}");
+    assert_eq!(last(&chat).level, CommandLevel::Error);
+    assert!(
+        last(&chat)
+            .output
+            .ends_with("Name a file, or run nym --export thread-1 -o - in a shell."),
+        "{}",
+        last(&chat).output
+    );
     let effects = acts(run(
         &mut chat,
         "/export md -o '~/my notes.md' --force",
@@ -748,13 +759,12 @@ fn doctor_api_times_health_and_never_shows_the_token() {
     assert!(last(&chat).output.contains("failed: connection refused"));
     // Not connected: said, nothing asked.
     let mut chat = super::chat();
-    chat.api_url = "http://sam:pw@backend.test/x".to_owned();
     chat.stuck("Not signed in.", false, at(0));
     let effects = run(&mut chat, "/doctor api", at(1));
     assert!(acts(effects).is_empty());
     let note = chat.notes().last().map(Note::text).unwrap_or_default();
     assert!(
-        note.contains("http://backend.test/x") && !note.contains("pw"),
+        note.contains("http://backend.test") && note.contains("not connected"),
         "{note}"
     );
 }

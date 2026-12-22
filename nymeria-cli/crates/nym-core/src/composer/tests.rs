@@ -245,8 +245,9 @@ fn alt_less_shows_the_oldest_entry_and_alt_greater_the_draft() {
     press(&mut c, Key::char('!'));
     press(&mut c, Key::alt('<'));
     assert_eq!(c.text(), "oldest");
+    press(&mut c, Key::char('!'));
     press(&mut c, Key::alt('<'));
-    assert_eq!(c.text(), "oldest");
+    assert_eq!(c.text(), "oldest!", "shown already: the change to it stays");
     press(&mut c, Key::alt('>'));
     assert_eq!(state(&c), ("dra", 2), "the draft and its caret");
     assert!(!c.browsing_history());
@@ -875,6 +876,8 @@ fn alt_u_l_and_c_change_the_case_to_the_end_of_the_word() {
         "|straße e\u{301}te\u{301}",
         "STRASSE| e\u{301}te\u{301}",
     );
+    // One letter whose upper case is two: only the first is a capital.
+    edits(&capital, "|ßABC", "Ssabc|");
     edits(&upper, "|日本 x", "日本| x");
     edits(&lower, "same|", "same|");
 }
@@ -1072,6 +1075,25 @@ fn the_editor_result_ends_a_walk_and_becomes_the_draft() {
 }
 
 #[test]
+fn the_editor_result_over_a_history_entry_is_undone_back_to_the_draft() {
+    let mut c = with_history(&["old prompt"]);
+    type_str(&mut c, "draft");
+    press(&mut c, key(KeyCode::Up));
+    type_str(&mut c, "!");
+    c.set_text("written in vim");
+    let mut back = Vec::new();
+    for _ in 0..3 {
+        press(&mut c, Key::ctrl('z'));
+        back.push(c.text().to_owned());
+    }
+    assert_eq!(
+        back[..2],
+        ["old prompt!", "draft"],
+        "the entry as changed, then what was typed before the walk"
+    );
+}
+
+#[test]
 fn the_editor_result_ends_a_search() {
     let mut c = with_history(&["deploy"]);
     type_str(&mut c, "draft");
@@ -1130,6 +1152,56 @@ fn a_draft_put_aside_comes_back_with_its_caret_and_nothing_to_undo() {
     assert!(!c.browsing_history());
     press(&mut c, Key::ctrl('z'));
     assert_eq!(state(&c), ("chat draft", 7), "nothing to undo");
+}
+
+#[test]
+fn a_draft_put_aside_is_what_was_typed_under_a_walk_and_a_search() {
+    let walk = |keys: &[Key]| {
+        let mut c = with_history(&["deploy prod", "old prompt"]);
+        type_str(&mut c, "draft");
+        press(&mut c, key(KeyCode::Left));
+        for key in keys {
+            press(&mut c, key.clone());
+        }
+        let draft = c.draft();
+        c.load("step");
+        c.take_back(&draft);
+        (c.text().to_owned(), c.caret())
+    };
+    let up = key(KeyCode::Up);
+    let typed = ("draft".to_owned(), 4);
+    let search = [Key::ctrl('r'), Key::char('d'), Key::char('e')];
+    assert_eq!(walk(std::slice::from_ref(&up)), typed);
+    assert_eq!(walk(&search), typed);
+    // A search begun on a history entry: both are over the draft.
+    assert_eq!(
+        walk(&[std::slice::from_ref(&up), &search[..]].concat()),
+        typed
+    );
+    // An entry cleared or left as it was is nothing of the user's.
+    assert_eq!(walk(&[up.clone(), Key::ctrl('u')]), typed);
+    // One the user changed is: below the draft, or in its place when there
+    // is none.
+    assert_eq!(
+        walk(&[up.clone(), Key::char('!')]).0,
+        "draft\n---\nold prompt!"
+    );
+    let mut c = with_history(&["old prompt"]);
+    press(&mut c, up);
+    type_str(&mut c, "!");
+    press(&mut c, key(KeyCode::Left));
+    let draft = c.draft();
+    c.load("step");
+    c.take_back(&draft);
+    assert_eq!(state(&c), ("old prompt!", 10));
+}
+
+#[test]
+fn a_draft_made_of_text_is_cleaned_as_a_paste_is() {
+    // The editor's result while a form has the composer goes this way.
+    let mut c = Composer::default();
+    c.take_back(&Draft::new("a\r\nb\u{1b}[31mc\u{7}"));
+    assert_eq!(state(&c), ("a\nbc", 4));
 }
 
 #[test]
@@ -1192,6 +1264,16 @@ fn restore_mid_walk_joins_the_real_draft_and_ends_the_walk() {
     assert_eq!(c.text(), "draft\n---\nqueued message");
     assert_eq!(press(&mut c, key(KeyCode::Down)), Outcome::RecallQueued);
     assert_eq!(c.text(), "draft\n---\nqueued message");
+}
+
+#[test]
+fn restore_keeps_a_history_entry_the_user_changed() {
+    let mut c = with_history(&["old prompt"]);
+    type_str(&mut c, "draft");
+    press(&mut c, key(KeyCode::Up));
+    type_str(&mut c, "!");
+    c.restore(&["queued".into()]);
+    assert_eq!(c.text(), "draft\n---\nold prompt!\n---\nqueued");
 }
 
 #[test]

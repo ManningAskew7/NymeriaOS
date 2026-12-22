@@ -16,6 +16,7 @@
 
 mod support;
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use nym_testkit::backend::{
@@ -25,7 +26,7 @@ use nym_testkit::pty::PtySession;
 use nym_testkit::script::executable;
 use serde_json::{Value, json};
 use support::{
-    IDLE_BAR, READY, WAIT, after_the_shell_line, assert_restored, fresh_home, home, serve,
+    IDLE_BAR, READY, WAIT, after_the_shell_line, assert_restored, fresh_home, home, leave, serve,
     start_connected,
 };
 
@@ -111,13 +112,6 @@ fn open(test: &str, backend: &MockBackend) -> PtySession {
     fresh_home(test);
     let session = start_connected(test, backend, "-r thread-1", 80, 30);
     session.wait_for_text(READY, WAIT);
-    session
-}
-
-fn leave(mut session: PtySession) -> PtySession {
-    session.send(b"\x04");
-    session.wait_for_text("exit=0", WAIT);
-    assert_restored(&session);
     session
 }
 
@@ -609,6 +603,58 @@ fn the_editor_gets_the_terminal_and_its_text_becomes_the_draft() {
     session.send(b"\r");
     session.wait_for_text("Edited message received.", WAIT);
     assert_eq!(chat_messages(&backend), ["text from the editor"]);
+    leave(session);
+}
+
+/// A session of the client alone with this `PATH`, no editor set, the draft
+/// typed and the editor's keys pressed.
+fn editor_from(test: &str, backend: &MockBackend, path: &Path) -> PtySession {
+    let mut session = support::start_line(
+        test,
+        &format!("PATH='{}' {} -r thread-1", path.display(), support::NYM),
+        &[
+            ("NYMERIA_API_URL", &backend.base_url()),
+            ("NYMERIA_CLI_API_KEY", support::TOKEN),
+        ],
+        80,
+        30,
+    );
+    session.wait_for_text(READY, WAIT);
+    session.send(b"the draft");
+    session.wait_for_text("› the draft", WAIT);
+    session.send(b"\x18\x05");
+    session
+}
+
+#[test]
+fn with_no_editor_set_the_first_usual_one_on_the_path_opens() {
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let home = fresh_home("editor-usual");
+    let bin = home.join("bin");
+    // Named as an earlier choice, and no program.
+    std::fs::create_dir_all(bin.join("nano")).expect("create");
+    std::os::unix::fs::symlink("/bin/sh", bin.join("sh")).expect("link");
+    executable(
+        &bin.join("vi"),
+        "#!/bin/sh\nread -r text < \"$1\"\nprintf 'vi was given: %s\\n' \"$text\" > \"$1\"\n",
+    );
+    let session = editor_from("editor-usual", &backend, &bin);
+    session.wait_for_text("› vi was given: the draft", WAIT);
+}
+
+#[test]
+fn with_no_editor_to_be_found_the_draft_stays_and_the_bar_says_so() {
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    backend.respond("POST", CHAT, turn("The reply."));
+    let home = fresh_home("editor-none");
+    let mut session = editor_from("editor-none", &backend, &home);
+    session.wait_for_text("Editor: none found; set EDITOR to the one to use", WAIT);
+    session.send(b" stays\r");
+    session.wait_for_text("The reply.", WAIT);
+    assert_eq!(chat_messages(&backend), ["the draft stays"]);
+    session.wait_for_text(IDLE_BAR, WAIT);
     leave(session);
 }
 

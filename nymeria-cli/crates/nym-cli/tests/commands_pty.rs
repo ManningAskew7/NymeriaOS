@@ -22,8 +22,8 @@ use nym_testkit::emu::Emu;
 use nym_testkit::pty::PtySession;
 use serde_json::{Value, json};
 use support::{
-    HEALTH, IDLE_BAR, READY, REPLY, WAIT, after_the_shell_line, assert_restored, fresh_home, home,
-    serve, start_connected,
+    HEALTH, IDLE_BAR, READY, REPLY, WAIT, after_the_shell_line, fresh_home, home, leave, serve,
+    start_connected,
 };
 
 const EXECUTE: &str = "/commands/execute";
@@ -171,13 +171,6 @@ fn open_with(
             .iter()
             .all(|row| !row.contains("/restart api"))
     });
-    session
-}
-
-fn leave(mut session: PtySession) -> PtySession {
-    session.send(b"\x04");
-    session.wait_for_text("exit=0", WAIT);
-    assert_restored(&session);
     session
 }
 

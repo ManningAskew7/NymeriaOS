@@ -157,8 +157,11 @@ async fn on_this_machine_the_saved_token_is_tried_and_a_refusal_asks_for_one() {
         backend.requests().is_empty(),
         "nothing asked of the backend"
     );
-    // Saved and accepted: used as it is.
-    save(&scratch, "http://elsewhere.example", "nym_saved");
+    // Saved for this very place, however it is spelled, and accepted: used
+    // as it is.
+    let spelled = url.replace("127.0.0.1", "LOCALHOST") + "/";
+    assert_ne!(spelled, url);
+    save(&scratch, &spelled, "nym_saved");
     let done = run(login_to(&url, None), here(&scratch, &url, None)).await;
     assert_eq!(
         done.1.as_ref().map(|(_, token)| token.value.expose()),
@@ -174,8 +177,146 @@ async fn on_this_machine_the_saved_token_is_tried_and_a_refusal_asks_for_one() {
     );
     // The backend not there: said, no step.
     let dead = "http://127.0.0.1:1";
+    save(&scratch, dead, "nym_saved");
     let done = run(login_to(dead, None), here(&scratch, dead, None)).await;
     assert!(matches!(done.0, LinkOutcome::Failed(_)), "{:?}", done.0);
+}
+
+/// The requests that carried a token, as `method path token`.
+fn bearers(backend: &MockBackend) -> Vec<String> {
+    backend
+        .requests()
+        .iter()
+        .filter_map(|request| {
+            let token = request.header("authorization")?;
+            Some(format!("{} {} {token}", request.method, request.path))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_token_saved_for_another_address_is_never_sent_and_one_is_asked_for() {
+    // The backend's own hint may have named this address (CN20): whatever
+    // listens there says it is up and would take any token. A port, a
+    // scheme or a machine apart is another address.
+    let scratch = Scratch::new("another-address");
+    let stranger = backend();
+    let url = stranger.base_url();
+    let secure = url.replacen("http://", "https://", 1);
+    let below = format!("{url}/nymeria");
+    for saved_for in [
+        "http://127.0.0.1:1",
+        "https://nymeria.example",
+        &secure,
+        &below,
+    ] {
+        save(&scratch, saved_for, "nym_saved_for_another_address");
+        let before = std::fs::read(scratch.config()).unwrap();
+        let done = run(login_to(&url, None), here(&scratch, saved_for, None)).await;
+        assert!(
+            matches!(&done.0, LinkOutcome::AskToken { place, refused: None } if place.api_url == url),
+            "{saved_for}: {:?}",
+            done.0
+        );
+        assert!(done.1.is_none());
+        assert!(
+            stranger.requests().is_empty(),
+            "{saved_for}: {:?}",
+            stranger.requests()
+        );
+        assert_eq!(std::fs::read(scratch.config()).unwrap(), before);
+    }
+    // The one the user then gives is all it ever gets, and only an accepted
+    // one moves the saved login.
+    stranger.respond("GET", "/me", Reply::json(401, r#"{"detail": "no"}"#));
+    let before = std::fs::read(scratch.config()).unwrap();
+    let done = run(login_to(&url, Some(TOKEN)), here(&scratch, &below, None)).await;
+    assert!(matches!(done.0, LinkOutcome::Failed(_)), "{:?}", done.0);
+    assert_eq!(bearers(&stranger), [format!("GET /me Bearer {TOKEN}")]);
+    assert_eq!(std::fs::read(scratch.config()).unwrap(), before);
+    stranger.respond("GET", "/me", Reply::json(200, ME));
+    let done = run(login_to(&url, Some(TOKEN)), here(&scratch, &below, None)).await;
+    assert_eq!(linked(&done).place.api_url, url);
+    assert!(
+        bearers(&stranger)
+            .iter()
+            .all(|line| line.ends_with(&format!("Bearer {TOKEN}"))),
+        "{:?}",
+        bearers(&stranger)
+    );
+    let saved = CliConfig::load(&scratch.config());
+    assert_eq!(
+        saved.active().map(|profile| profile.api_url.clone()),
+        Some(url)
+    );
+}
+
+#[tokio::test]
+async fn a_reconnect_sends_each_token_only_to_its_own_address() {
+    // The session's own to the session's address, the saved login's to the
+    // address it was saved for: here two backends.
+    let (session, saved) = (backend(), backend());
+    session.respond("GET", "/me", Reply::json(401, r#"{"detail": "expired"}"#));
+    let scratch = Scratch::new("reconnect-apart");
+    save(&scratch, &saved.base_url(), "nym_saved");
+    let done = run(
+        Link::Reconnect { first: false },
+        here(&scratch, &session.base_url(), Some(TOKEN)),
+    )
+    .await;
+    assert_eq!(linked(&done).place.api_url, saved.base_url());
+    assert_eq!(bearers(&session), [format!("GET /me Bearer {TOKEN}")]);
+    assert!(
+        bearers(&saved)
+            .iter()
+            .all(|line| line.ends_with("Bearer nym_saved")),
+        "{:?}",
+        bearers(&saved)
+    );
+}
+
+#[tokio::test]
+async fn a_token_that_may_not_act_as_the_user_named_is_no_reason_to_ask_for_another() {
+    // D101: the token is good; the user is what was refused.
+    let backend = backend();
+    backend.respond(
+        "GET",
+        "/me",
+        Reply::json(403, r#"{"detail": "Act-As requires admin"}"#),
+    );
+    let url = backend.base_url();
+    let scratch = Scratch::new("may-not-act-as");
+    save(&scratch, &url, "nym_good_token");
+    let as_kim = |token: Option<&str>| {
+        let mut link = login_to(&url, token);
+        if let Link::Login { place, .. } = &mut link {
+            place.user_id = "kim".to_owned();
+        }
+        link
+    };
+    let said = format!(
+        "{url} does not let this token act as kim: HTTP 403: Act-As requires admin. Acting as \
+         somebody else takes an admin's token. To use the token's own account, run /login {url} \
+         --user-id default."
+    );
+    // The saved one, and one typed.
+    for token in [None, Some(TOKEN)] {
+        let done = run(as_kim(token), here(&scratch, &url, None)).await;
+        assert_eq!(failure(&done), said);
+    }
+    // Acting as nobody, a 403 is not about whom: another token can help.
+    let done = run(login_to(&url, None), here(&scratch, &url, None)).await;
+    assert!(
+        matches!(
+            &done.0,
+            LinkOutcome::AskToken {
+                refused: Some((403, _)),
+                ..
+            }
+        ),
+        "{:?}",
+        done.0
+    );
 }
 
 #[tokio::test]
@@ -189,8 +330,8 @@ async fn a_saved_token_for_a_user_the_backend_does_not_know_asks_for_another() {
         Reply::json(404, r#"{"detail": "user not found"}"#),
     );
     let scratch = Scratch::new("not-found");
-    save(&scratch, "http://elsewhere.example", "nym_saved");
     let url = backend.base_url();
+    save(&scratch, &url, "nym_saved");
     let done = run(login_to(&url, None), here(&scratch, &url, None)).await;
     assert!(
         matches!(&done.0, LinkOutcome::AskToken { refused: Some((404, detail)), .. } if detail == "user not found"),
@@ -586,6 +727,17 @@ fn logout_says_what_it_removed_and_refuses_a_file_it_cannot_read() {
             .unwrap()
             .contains("No saved login was active.")
     );
+    // An address written into the file by hand may hold a secret.
+    save(
+        &scratch,
+        "http://me:pass@localhost:8010/?key=k1",
+        "nym_saved",
+    );
+    let said = logout(Some(&scratch.config())).expect("removed");
+    assert!(
+        said.contains("for http://localhost:8010 as default"),
+        "{said}"
+    );
     std::fs::write(scratch.config(), "not json").unwrap();
     assert!(
         logout(Some(&scratch.config()))
@@ -671,9 +823,10 @@ async fn a_reconnect_that_reaches_nobody_names_one_too_and_never_the_sessions_ow
     assert!(failure(&done).ends_with(&nearby::hint(&other.base_url())));
     assert_only_a_bare_health_read(&other);
 
-    // None of its own, and the saved login's address has gone.
+    // None of its own, and the saved login's address has gone: that is the
+    // one that failed, wherever the session was.
     let other = elsewhere();
-    let here = here_knowing(&scratch, &other.base_url(), dead, None);
+    let here = here_knowing(&scratch, &other.base_url(), "https://nymeria.example", None);
     save(&scratch, dead, "nym_saved");
     let done = run(Link::Reconnect { first: false }, here).await;
     assert!(failure(&done).ends_with(&nearby::hint(&other.base_url())));

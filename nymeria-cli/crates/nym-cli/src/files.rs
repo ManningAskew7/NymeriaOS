@@ -135,6 +135,9 @@ pub fn shown(path: &Path) -> String {
 pub enum SaveError {
     /// Something is there, and `--force` was not given.
     Exists(PathBuf),
+    /// What is there is no file: a pipe, a device, a directory. Never
+    /// replaced, so `--force` is no advice.
+    NotAFile(PathBuf),
     /// More than the limit arrived.
     TooLarge(u64),
     Io(PathBuf, io::Error),
@@ -148,20 +151,33 @@ impl std::fmt::Display for SaveError {
                 "{} already exists; add --force to replace it",
                 shown(path)
             ),
+            Self::NotAFile(path) => write!(
+                f,
+                "{} is there and is not a file, so it is not written over",
+                shown(path)
+            ),
             Self::TooLarge(limit) => write!(f, "the file is larger than {}", bound(*limit)),
             Self::Io(path, error) => write!(f, "could not write {}: {error}", shown(path)),
         }
     }
 }
 
-/// Refuses a destination that is already there (as anything, a link that
-/// points nowhere included) unless `force`: checked before any work, and
-/// again when the file is put in place.
+/// Refuses a destination that is already there: one that is not a file, or
+/// a link to such, always; a file or a link (one that points nowhere
+/// included) unless `force`. Checked before any work, and again when the
+/// file is put in place.
 pub fn check_free(dest: &Path, force: bool) -> Result<(), SaveError> {
-    if !force && dest.symlink_metadata().is_ok() {
-        return Err(SaveError::Exists(dest.to_path_buf()));
+    if dest.symlink_metadata().is_err() {
+        return Ok(());
     }
-    Ok(())
+    if dest.metadata().is_ok_and(|there| !there.is_file()) {
+        return Err(SaveError::NotAFile(dest.to_path_buf()));
+    }
+    if force {
+        Ok(())
+    } else {
+        Err(SaveError::Exists(dest.to_path_buf()))
+    }
 }
 
 /// A file being written: a private temporary file beside its destination,
@@ -246,6 +262,7 @@ impl Pending {
             file.sync_all().map_err(fail)?;
         }
         if force {
+            check_free(&self.dest, true)?;
             std::fs::rename(&self.temp, &self.dest).map_err(fail)?;
         } else {
             match std::fs::hard_link(&self.temp, &self.dest) {

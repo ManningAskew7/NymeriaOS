@@ -108,6 +108,11 @@ impl History {
         }
     }
 
+    /// Whether `shown` is the entry `walk` is at, as it was recorded.
+    pub(crate) fn is_entry(&self, walk: &Walk, shown: &Buffer) -> bool {
+        self.entries[walk.pos] == shown.full()
+    }
+
     /// Puts entry `target` in the buffer. The caret goes to the end of the
     /// text when walking older and to the end of the first line when walking
     /// newer (prompt_toolkit's choice), so continuing in the same direction
@@ -176,6 +181,11 @@ pub(crate) struct Walk {
 }
 
 impl Walk {
+    /// The draft it set aside.
+    pub(crate) const fn draft(&self) -> &Buffer {
+        &self.draft
+    }
+
     /// Ends the walk, giving back the draft it set aside.
     pub(crate) fn into_draft(self) -> Buffer {
         self.draft
@@ -213,6 +223,11 @@ impl Search {
             failing: false,
             saved: buffer.clone(),
         }
+    }
+
+    /// The buffer the search started from.
+    pub(crate) const fn saved(&self) -> &Buffer {
+        &self.saved
     }
 
     pub(crate) fn status(&self) -> SearchStatus<'_> {

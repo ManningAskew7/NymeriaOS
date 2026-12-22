@@ -601,7 +601,7 @@ mod tests {
         };
         let screen = Screen::new(Engine::new(info, size), look);
         let mut chat = Chat::new(
-            "http://backend.test".to_owned(),
+            "http://backend.test",
             History::default(),
             crate::look::Appearance::default(),
             animation,
@@ -720,6 +720,17 @@ mod tests {
         assert!(
             all.contains("Set one color") && !all.contains("| ---"),
             "{all}"
+        );
+        // At the answer's own level: a warning opens with its sign.
+        for character in "/doctor api".chars() {
+            chat.key(Key::char(character), Duration::ZERO);
+        }
+        chat.key(Key::plain(KeyCode::Enter), Duration::ZERO);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        assert!(
+            emu.all_text().iter().any(|row| row == "! Backend"),
+            "{}",
+            emu.all_text().join("\n")
         );
     }
 

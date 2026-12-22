@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use nym_core::text::sanitize;
-use nym_protocol::{Client, is_loopback_url};
+use nym_protocol::{Client, is_loopback_url, shown_address};
 
 use super::loader;
 use super::model::{Connected, Link, LinkOutcome, Linked, Opened};
@@ -63,8 +63,10 @@ pub async fn run(link: Link, here: Here) -> Done {
     }
 }
 
-/// `/login`: the token typed, or (on this machine) the saved one, proven at
-/// `place`; a short-lived one swapped; then, and only then, saved.
+/// `/login`: the token typed, or (on this machine) the one saved for this
+/// very place, proven at `place`; a short-lived one swapped; then, and only
+/// then, saved. A token saved for another address is never tried here: with
+/// none for this one, the answer is to ask for it, and nothing has been sent.
 async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) -> Done {
     let typed = token.is_some();
     let token = match token {
@@ -75,7 +77,8 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
                 .as_deref()
                 .map(CliConfig::load)
                 .and_then(|config| config.active().cloned())
-                .filter(|profile| !profile.api_key.is_empty());
+                .filter(|profile| !profile.api_key.is_empty())
+                .filter(|profile| nearby::same_place(&profile.api_url, &place.api_url));
             match saved {
                 Some(profile) => Sourced::new(Secret::new(profile.api_key), Source::Saved),
                 None => {
@@ -92,6 +95,19 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
     };
     let live = match login::prove(&place, &token).await {
         Ok(live) => live,
+        // The token is good and may not act as this user: another would be
+        // refused the same.
+        Err(Refusal::Token {
+            status: 403,
+            message,
+            ..
+        }) if place.user_id != "default" => {
+            let text = format!(
+                "{message} To use the token's own account, run /login {} --user-id default.",
+                sanitize(&place.api_url)
+            );
+            return (LinkOutcome::Failed(text), None);
+        }
         Err(Refusal::Token { status, detail, .. }) if !typed => {
             let refused = Some((status, detail));
             return (LinkOutcome::AskToken { place, refused }, None);
@@ -347,7 +363,7 @@ pub fn logout(cli_config: Option<&Path>) -> Result<String, String> {
     match config::sign_out(path) {
         Ok(Some(profile)) => Ok(format!(
             "Logged out: the saved login for {} as {} was removed. {AFTER}",
-            sanitize(&profile.api_url),
+            sanitize(&shown_address(&profile.api_url)),
             sanitize(&profile.user_id)
         )),
         Ok(None) => Ok(format!("Logged out. No saved login was active. {AFTER}")),

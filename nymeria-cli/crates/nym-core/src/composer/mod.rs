@@ -24,7 +24,8 @@
 //! Four ways to put text in, for four jobs: [`Composer::load`] swaps in a
 //! new draft (a form step's value) and leaves nothing to undo, so a secret
 //! cannot be recovered from a later step; [`Composer::take_back`] does the
-//! same with the [`Draft`] a form put aside, caret included;
+//! same with the [`Draft`] a form put aside ([`Composer::draft`]: what the
+//! user typed, never a history entry shown over it), caret included;
 //! [`Composer::set_text`] is the external editor's result, undoable;
 //! [`Composer::restore`] appends messages handed back by a stop or a recall
 //! to the draft.
@@ -53,6 +54,7 @@ mod proptests;
 #[cfg(test)]
 mod tests;
 
+use std::mem;
 use std::ops::Range;
 
 pub use burst::{KEY_GAP, MIN_KEYS, PasteBursts, QUIET, Released, paste_text};
@@ -301,20 +303,52 @@ impl Composer {
 
     /// Replaces the text as one undoable edit, caret at the end: for the
     /// external editor's result. The text is cleaned as a paste is. A history
-    /// walk, search or completion menu ends, and the new text is the draft.
+    /// walk, search or completion menu ends, and the new text is the draft;
+    /// undo leads back to the draft a walk or a search had set aside.
     pub fn set_text(&mut self, text: &str) {
+        if let Some(search) = self.search.take() {
+            search.cancel(&mut self.buffer);
+        }
+        if let Some(walk) = self.walk.take() {
+            let shown = mem::replace(&mut self.buffer, walk.into_draft());
+            self.buffer.replace_all(shown.full(), shown.full_caret());
+        }
         self.end_modes();
         let text = clean(text);
         self.buffer.replace_all(&text, text.len());
     }
 
-    /// The draft shown, to put aside while something else has the composer.
+    /// The draft, to put aside while something else has the composer: what
+    /// the user typed, also while a history walk or a search shows an entry
+    /// over it.
     #[must_use]
     pub fn draft(&self) -> Draft {
+        let typed = self.typed();
         Draft {
-            text: self.text().to_owned(),
-            caret: self.caret(),
+            caret: typed.full_caret(),
+            text: typed.full().to_owned(),
         }
+    }
+
+    /// What the user typed, under a search and a history walk. An entry the
+    /// walk shows is not the user's draft, but one the user changed is
+    /// theirs too: it is the draft when there is no other, and goes below it
+    /// when there is.
+    fn typed(&self) -> Buffer {
+        let shown = self.search.as_ref().map_or(&self.buffer, Search::saved);
+        let Some(walk) = &self.walk else {
+            return shown.clone();
+        };
+        let mut draft = walk.draft().clone();
+        if self.history.is_entry(walk, shown) || shown.full().trim().is_empty() {
+            return draft;
+        }
+        if draft.full().trim().is_empty() {
+            return shown.clone();
+        }
+        let end = draft.text().len();
+        draft.replace_range(end..end, &format!("\n---\n{}", shown.full()));
+        draft
     }
 
     /// Installs a draft put aside, its caret where it was, as
@@ -334,35 +368,23 @@ impl Composer {
 
     fn install(&mut self, buffer: Buffer) {
         self.buffer = buffer;
-        self.walk = None;
-        self.search = None;
-        self.menu = None;
-        self.goal = None;
-        self.last = Last::Other;
+        self.end_modes();
     }
 
     /// Appends messages handed back by a stop or a queue recall to the draft,
     /// as one undoable edit, caret at the end. Each is trimmed and blank ones
     /// are skipped; they are joined to each other and to a non-blank draft by
-    /// a `---` line, as the Python client does. During a history walk the
-    /// texts join the draft the walk set aside, and the walk ends (the
-    /// shown entry is not the user's draft). The texts come back in full,
-    /// and the draft's own large pastes stay as they are. Returns how many
-    /// were restored.
+    /// a `---` line, as the Python client does. During a history walk or a
+    /// search the texts join the draft under it ([`Self::draft`]), and the
+    /// walk or search ends. The texts come back in full, and the draft's own
+    /// large pastes stay as they are. Returns how many were restored.
     pub fn restore(&mut self, texts: &[String]) -> usize {
         let texts = restorable(texts);
         if texts.is_empty() {
             return 0;
         }
-        if let Some(search) = self.search.take() {
-            search.cancel(&mut self.buffer);
-        }
-        if let Some(walk) = self.walk.take() {
-            self.buffer = walk.into_draft();
-        }
-        self.menu = None;
-        self.goal = None;
-        self.last = Last::Other;
+        self.buffer = self.typed();
+        self.end_modes();
         let draft = self.buffer.text();
         let end = draft.len();
         if draft.trim().is_empty() {
@@ -377,13 +399,10 @@ impl Composer {
         texts.len()
     }
 
-    /// Ends a history walk, search or completion menu, keeping the buffer
-    /// shown as the draft.
+    /// Ends a history walk, search or completion menu, the buffer as it is.
     fn end_modes(&mut self) {
-        if let Some(search) = self.search.take() {
-            search.cancel(&mut self.buffer);
-        }
         self.walk = None;
+        self.search = None;
         self.menu = None;
         self.goal = None;
         self.last = Last::Other;
@@ -488,7 +507,7 @@ impl Composer {
         if !matches!(action, Action::Up | Action::Down) {
             self.goal = None;
         }
-        let last = std::mem::replace(&mut self.last, Last::Other);
+        let last = mem::replace(&mut self.last, Last::Other);
         let at_end = self.buffer.caret() == self.buffer.text().len();
         match action {
             Action::None => {}

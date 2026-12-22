@@ -29,8 +29,8 @@ const LOGIN_USAGE: &str = "Usage: /login [api-url] [--user-id <id>]";
 /// connected, so the thread the launch asked for (`-r`, `-c`) opens with it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Link {
-    /// `/login`. `token`: as typed; `None`: try the token saved for this
-    /// machine's backend first.
+    /// `/login`. `token`: as typed; `None`: the one saved for this very
+    /// address, if there is one.
     Login {
         place: Place,
         token: Option<Secret>,
@@ -145,9 +145,9 @@ impl Chat {
         }
     }
 
-    /// Logs in at `place`: on this machine the saved token is tried first
-    /// (a token is never resent to an address the user just typed
-    /// elsewhere), else the token step opens.
+    /// Logs in at `place`: on this machine a token saved for this very
+    /// address is tried first, else the token step opens. A token is never
+    /// sent to an address it was not saved for.
     fn login_at(&mut self, place: Place, echo: String) -> Vec<Effect> {
         if is_loopback_url(&place.api_url) {
             let first = self.identity.is_none();

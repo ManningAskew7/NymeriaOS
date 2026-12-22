@@ -14,7 +14,7 @@ mod wire;
 pub use client::{
     Client, ClientConfig, DEFAULT_CHAT_RESPONSE_WAIT, DEFAULT_CONNECT_TIMEOUT,
     DEFAULT_REQUEST_DEADLINE, DEFAULT_REQUEST_IDLE, DEFAULT_STREAM_IDLE, Download, Resolution,
-    Withdrawal, check_base_url, client_id, is_loopback_url,
+    Withdrawal, check_base_url, client_id, is_loopback_url, shown_address,
 };
 pub use error::{Delivery, Error, Rejection};
 pub use stream::{EventStream, Payload, StreamItem};

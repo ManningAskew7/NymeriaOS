@@ -59,6 +59,14 @@ pub struct ExportArgs {
     pub force: bool,
 }
 
+impl ExportArgs {
+    /// `-o -`: standard output, as `-m -` is standard input. A file of that
+    /// name is `./-`.
+    pub fn to_stdout(&self) -> bool {
+        self.output.as_deref() == Some("-")
+    }
+}
+
 /// Reads `/export`'s words as the Python client does (a format word, the
 /// options in any order; words after the format are ignored), plus
 /// `--force`. Without a format word, an output named `.md`, `.json` or

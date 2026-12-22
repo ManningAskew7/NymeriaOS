@@ -28,9 +28,9 @@
 //!
 //! The server takes an exchange back by itself when the provider refused
 //! the message (`turn_rewound`): the state drops the exchange, and the
-//! message comes back to be edited ([`Chat::message_refused`]).
+//! message comes back to be edited ([`Chat::messages_refused`]).
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use nym_core::anchor;
@@ -121,7 +121,7 @@ impl Chat {
             } else {
                 Message {
                     text: user.text.clone(),
-                    typed: typed_with_files(&user.text, &files),
+                    typed: user.typed.clone(),
                     attachments: true,
                 }
             };
@@ -238,37 +238,62 @@ impl Chat {
         self.read_history(echo, None, false, Some(message_id))
     }
 
-    /// The provider refused the message in flight, and the server took its
-    /// exchange out of the thread. The message goes back into a blank draft,
-    /// once, as it was typed (its files' tokens included), and only the
-    /// user sends it again. A draft typed since stays, and a notice says
-    /// where the message is. `prompt` is the server's copy, taken when it
-    /// holds more: a message refused together with ones before it.
-    pub(super) fn message_refused(&mut self, prompt: &str, now: Duration) -> Vec<Effect> {
-        let Some(busy) = &mut self.busy else {
-            return Vec::new();
-        };
-        // Taken, so nothing hands it back a second time.
-        let typed = std::mem::take(&mut busy.message);
-        if typed.is_empty() {
+    /// The provider refused what the turn on screen ends on, and the server
+    /// took it out of the thread: the messages the state says it was
+    /// ([`nym_core::state::Session::take_refused`]) come back, once, as they
+    /// were typed, and only the user sends them again. Of a turn started
+    /// elsewhere, only those sent from here do. They go into a blank draft;
+    /// a draft typed since stays, and a notice says where they are. One the
+    /// history may not keep joins that draft below instead, or it would be
+    /// nowhere.
+    ///
+    /// `prompt` is the server's copy of what it took out. A message it does
+    /// not name was not refused: an input this client draws as a notice was,
+    /// after a message that had its reply.
+    pub(super) fn messages_refused(&mut self, prompt: &str, now: Duration) -> Vec<Effect> {
+        let named = text::sanitize(prompt.trim());
+        let own = self.busy.is_some();
+        let texts: Vec<String> = self
+            .session
+            .take_refused()
+            .iter()
+            .filter(|user| named.is_empty() || named.contains(user.text.trim()))
+            .filter(|user| own || self.steering.sent_from_here(&user.prompt_id, &user.text))
+            .map(|user| user.to_edit().to_owned())
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        if texts.is_empty() {
             return Vec::new();
         }
-        let prompt = text::sanitize(prompt.trim());
-        let message = if prompt.contains(&typed) {
-            prompt.into_owned()
-        } else {
-            typed
-        };
+        let one = texts.len() == 1;
+        let joined = [texts.join("\n\n")];
         if self.draft_is_blank() {
-            self.set_draft(&message);
+            if !self.waits_for_the_editor(&joined) {
+                self.set_draft(&joined[0]);
+            }
             return Vec::new();
         }
-        self.say("The refused message was not put back; Up finds it.", now);
-        if self.composer.remember(&message) {
-            vec![Effect::Remember(message)]
-        } else {
-            Vec::new()
+        if !texts.iter().all(|text| self.may_keep(text)) {
+            self.hand_back(&joined);
+            self.say(
+                if one {
+                    "The refused message is back, below your draft."
+                } else {
+                    "The refused messages are back, below your draft."
+                },
+                now,
+            );
+            return Vec::new();
         }
+        self.say(
+            if one {
+                "The refused message was not put back; Up finds it."
+            } else {
+                "The refused messages were not put back; Up finds them."
+            },
+            now,
+        );
+        self.keep_for_up(&texts)
     }
 
     /// The last exchange's message.
@@ -530,29 +555,6 @@ pub fn rewind_failed(error: &Error) -> String {
         }
         Error::Rejected(rejection) => format!("Rewind failed (HTTP {}).", rejection.status),
         other => other.to_string(),
-    }
-}
-
-/// The line a message with files is typed as, so one handed back sends
-/// them again: its text, then a token per file (quoted when the path holds
-/// white space). A message that was its one file alone is that token.
-fn typed_with_files(text: &str, files: &[PathBuf]) -> String {
-    let tokens: Vec<String> = files.iter().map(|path| token(path)).collect();
-    if text == "[attachment]" && files.len() == 1 {
-        return tokens.join(" ");
-    }
-    std::iter::once(text.to_owned())
-        .chain(tokens)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn token(path: &Path) -> String {
-    let path = path.display().to_string();
-    if path.chars().any(char::is_whitespace) {
-        format!("@\"{path}\"")
-    } else {
-        format!("@{path}")
     }
 }
 

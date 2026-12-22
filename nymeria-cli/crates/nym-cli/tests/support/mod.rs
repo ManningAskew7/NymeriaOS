@@ -153,6 +153,25 @@ pub fn start_connected(
     )
 }
 
+/// Waits until no turn runs. A reply's last words are on screen before its
+/// turn has ended, and a key pressed then is pressed during the turn: Ctrl+D
+/// asks before it leaves, a message joins the turn. Text in a reply is
+/// therefore never the sign for the next key.
+pub fn wait_at_rest(session: &PtySession) {
+    session.wait_for("a session at rest", WAIT, |emu| {
+        emu.screen_text().iter().any(|row| row.contains(IDLE_BAR))
+    });
+}
+
+/// Leaves a session at rest with Ctrl+D and looks at what it left.
+pub fn leave(mut session: PtySession) -> PtySession {
+    wait_at_rest(&session);
+    session.send(b"\x04");
+    session.wait_for_text("exit=0", WAIT);
+    assert_restored(&session);
+    session
+}
+
 /// The terminal is back as the shell needs it, the window title the
 /// shell's again, and nothing of the footer is left anywhere.
 pub fn assert_restored(session: &PtySession) {

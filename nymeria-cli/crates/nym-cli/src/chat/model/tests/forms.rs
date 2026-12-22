@@ -61,6 +61,33 @@ fn a_draft_comes_back_from_every_form_with_its_caret_where_it_was() {
 }
 
 #[test]
+fn a_draft_under_a_history_walk_or_a_search_comes_back_from_every_form() {
+    let over: [(&str, Vec<Key>); 2] = [
+        ("a walk", vec![Key::plain(KeyCode::PageUp)]),
+        ("a search", vec![Key::ctrl('r'), Key::char('l')]),
+    ];
+    for (over, keys) in over {
+        for (what, mut chat, opens) in takeovers() {
+            chat.composer.remember("an older line");
+            typed(&mut chat, "typed by hand", at(30));
+            for key in &keys {
+                chat.key(key.clone(), at(31));
+            }
+            assert_eq!(chat.composer.text(), "an older line", "{over}");
+            opens(&mut chat, at(40));
+            // A prompt waits for a search to end.
+            if chat.composer.search_status().is_some() {
+                escape(&mut chat, at(1000));
+                chat.tick(at(1100));
+            }
+            assert!(chat.form().is_some(), "{what} is open over {over}");
+            escape(&mut chat, at(3000));
+            assert_eq!(chat.composer.text(), "typed by hand", "{what} over {over}");
+        }
+    }
+}
+
+#[test]
 fn keys_held_as_a_form_opened_join_the_draft_where_they_were_typed() {
     let mut chat = admin();
     run(&mut chat, "/model", at(1));

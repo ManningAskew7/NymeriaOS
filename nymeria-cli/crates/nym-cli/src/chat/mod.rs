@@ -52,7 +52,7 @@ use tokio::time::{Instant, sleep_until};
 
 use self::clipboard_io::{COPY_WAIT, Copied, Native};
 use self::feed::Feed;
-pub use self::file_io::export;
+pub use self::file_io::{export, export_text};
 use self::handoff::{Ran, TempFile};
 use self::history_file::HistoryFile;
 use self::link_io::Here;
@@ -241,7 +241,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
         .map(config::load_appearance)
         .unwrap_or_default();
     let mut chat = Chat::new(
-        sanitize(&settings.connection.api_url.value).into_owned(),
+        &settings.connection.api_url.value,
         history,
         appearance,
         look.animation,
@@ -349,14 +349,15 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
             // on every way out of this loop, also when a signal ends the
             // session with the program still open.
             let prepared = match &next {
-                Handoff::Editor(draft) => {
-                    editor::choose(|name| std::env::var(name).ok(), pager::executable).and_then(
-                        |command| {
-                            TempFile::create(editor::DRAFT_FILE, draft)
-                                .map(|file| (file, Program::Editor(command)))
-                        },
-                    )
-                }
+                Handoff::Editor(draft) => editor::choose(
+                    |name| std::env::var(name).ok(),
+                    std::env::var_os("PATH"),
+                    pager::executable,
+                )
+                .and_then(|command| {
+                    TempFile::create(editor::DRAFT_FILE, draft)
+                        .map(|file| (file, Program::Editor(command)))
+                }),
                 Handoff::Pager => {
                     pager::choose(|name| std::env::var(name).ok()).and_then(|chosen| {
                         TempFile::create(pager::FILE, &screen.transcript_text(&chat))
@@ -1199,7 +1200,7 @@ mod tests {
         // Launched with the default layout. Since then another client of the
         // account pinned the top bar.
         let mut chat = Chat::new(
-            String::new(),
+            "",
             History::default(),
             crate::look::Appearance::default(),
             false,

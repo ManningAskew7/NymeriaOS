@@ -60,7 +60,7 @@ impl Chat {
     fn origin_rows(&self) -> Vec<(&'static str, String)> {
         let from = |source: &Source| sanitize(&source.to_string()).into_owned();
         vec![
-            ("Address", address(&self.api_url)),
+            ("Address", self.api_url.clone()),
             ("Address from", from(&self.origin.address)),
             (
                 "Token from",
@@ -142,22 +142,6 @@ fn clipboard_route(terminal: &Terminal) -> String {
         format!("{osc}; no clipboard program: {why}")
     } else {
         osc
-    }
-}
-
-/// The address without user information, should it hold any.
-fn address(url: &str) -> String {
-    let url = sanitize(url);
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-            let (authority, path) = rest.split_at(authority_end);
-            let host = authority
-                .rsplit_once('@')
-                .map_or(authority, |(_, host)| host);
-            format!("{scheme}://{host}{path}")
-        }
-        None => url.into_owned(),
     }
 }
 

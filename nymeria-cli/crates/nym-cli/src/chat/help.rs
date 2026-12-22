@@ -27,10 +27,7 @@ const CATEGORY_TITLE: &str = "## Nymeria Slash Commands: ";
 /// category's listing gets that category's only.
 pub fn merge(markdown: &str) -> String {
     let mut lines: Vec<String> = markdown.lines().map(str::to_owned).collect();
-    let mut listed: Vec<&OwnedCommand> = OWNED
-        .iter()
-        .filter(|owned| owned.command != Owned::Help)
-        .collect();
+    let mut listed: Vec<&OwnedCommand> = listed_own().collect();
     let category = lines
         .iter()
         .find_map(|line| line.strip_prefix(CATEGORY_TITLE))
@@ -59,6 +56,11 @@ pub fn merge(markdown: &str) -> String {
     lines.join("\n")
 }
 
+/// This client's own commands, for the listings: `/help` is the server's.
+fn listed_own() -> impl Iterator<Item = &'static OwnedCommand> {
+    OWNED.iter().filter(|owned| owned.command != Owned::Help)
+}
+
 /// What `/help <args>` shows from the catalog kept from the last connection:
 /// the index, the full table (`all`), one category's table (`all <category>`)
 /// or one command's card, with this client's own commands in the listings.
@@ -70,24 +72,25 @@ pub fn from_catalog(catalog: &Catalog, args: &str) -> String {
         None => merge(&index(commands)),
         Some(all) if all.eq_ignore_ascii_case("all") => {
             let category = words.collect::<Vec<_>>().join(" ");
-            let mut names = names(commands);
-            if !category.is_empty() {
-                names.retain(|name| name.eq_ignore_ascii_case(&category));
-            }
-            match names.as_slice() {
-                [] => format!("No category named {category}: /help all lists them."),
-                [name] if !category.is_empty() => {
-                    let mut lines = vec![format!("{CATEGORY_TITLE}{name}"), String::new()];
+            if category.is_empty() {
+                let mut lines = vec![LISTING_TITLE.to_owned()];
+                for name in names(commands) {
+                    lines.extend([String::new(), format!("### {name}"), String::new()]);
                     lines.extend(category_table(commands, name));
-                    merge(&lines.join("\n"))
                 }
-                names => {
-                    let mut lines = vec![LISTING_TITLE.to_owned()];
-                    for name in names {
-                        lines.extend([String::new(), format!("### {name}"), String::new()]);
+                merge(&lines.join("\n"))
+            } else {
+                // One the catalog has, or one only this client's own
+                // commands are in: `/help all` lists both.
+                let own = listed_own().map(|owned| owned.category);
+                let mut known = names(commands).into_iter().chain(own);
+                match known.find(|name| name.eq_ignore_ascii_case(&category)) {
+                    None => format!("No category named {category}: /help all lists them."),
+                    Some(name) => {
+                        let mut lines = vec![format!("{CATEGORY_TITLE}{name}"), String::new()];
                         lines.extend(category_table(commands, name));
+                        merge(&lines.join("\n"))
                     }
-                    merge(&lines.join("\n"))
                 }
             }
         }
@@ -571,6 +574,13 @@ mod tests {
         let lines: Vec<&str> = index.lines().collect();
         assert_eq!(lines[0], "## Nymeria Slash Commands");
         assert!(lines.contains(&"**LLM:** `/think`"), "{index}");
+        // The categories in the server's order, whatever the catalog's:
+        // each once.
+        let order: Vec<&str> = lines
+            .iter()
+            .filter_map(|line| Some(index_line(line)?.0))
+            .collect();
+        assert_eq!(order, ["LLM", "Personal", "System", "Thread"]);
         // A family is one root, with this client's own beside it.
         let thread = lines.iter().find(|line| line.starts_with("**Thread:**"));
         let thread = thread.expect("the thread line");
@@ -606,6 +616,17 @@ mod tests {
         );
         assert!(one.ends_with(KEPT), "{one}");
         assert!(from_catalog(&kept(), "all pets").starts_with("No category named pets: /help all"));
+        // One that only this client's own commands are in: `/help all`
+        // lists it, so it can be asked for.
+        let system = from_catalog(&kept(), "all system");
+        assert!(
+            system.starts_with("## Nymeria Slash Commands: System\n\n| Command |"),
+            "{system}"
+        );
+        assert!(
+            system.contains("| `/cls` |") && !system.contains("| `/undo` |"),
+            "{system}"
+        );
     }
 
     #[test]
@@ -623,6 +644,16 @@ mod tests {
         assert!(
             thread.contains("| create | `/thread create [title]` | Create a thread |"),
             "{thread}"
+        );
+        // A pipe in a row is not a column.
+        let entries = serde_json::json!([
+            {"path": ["bar", "set"], "usage": "/bar set <a|b>", "description": "This | that",
+             "category": "Thread"},
+        ]);
+        let bar = from_catalog(&Catalog::new(entries.as_array().expect("a list")), "bar");
+        assert!(
+            bar.contains("| set | `/bar set <a\\|b>` | This \\| that |"),
+            "{bar}"
         );
         let delete = from_catalog(&kept(), "thread delete");
         assert!(delete.contains("Usage: `/thread delete <id>`"), "{delete}");

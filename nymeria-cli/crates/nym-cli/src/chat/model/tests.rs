@@ -21,8 +21,12 @@ fn fresh_id() -> String {
 }
 
 fn chat() -> Chat {
+    chat_at("http://backend.test")
+}
+
+fn chat_at(api_url: &str) -> Chat {
     Chat::new(
-        "http://backend.test".to_owned(),
+        api_url,
         History::default(),
         crate::look::Appearance::default(),
         true,
@@ -1441,7 +1445,7 @@ fn a_session_at_rest_has_nothing_to_wake_for() {
     assert_eq!(chat.deadline(at(10_000)), Some(at(10_100)));
     assert!(chat.animates());
     let mut still = Chat::new(
-        String::new(),
+        "",
         History::default(),
         crate::look::Appearance::default(),
         false,

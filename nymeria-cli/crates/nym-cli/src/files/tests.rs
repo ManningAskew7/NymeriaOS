@@ -190,8 +190,29 @@ fn the_pre_check_counts_a_link_as_there_without_following_it() {
         check_free(&dangling, false),
         Err(SaveError::Exists(_))
     ));
-    assert!(check_free(&dangling, true).is_ok(), "forced, anything goes");
+    assert!(check_free(&dangling, true).is_ok(), "forced, it goes");
     assert!(check_free(&scratch.0.join("free"), false).is_ok());
+}
+
+#[test]
+fn what_is_there_and_is_no_file_is_never_replaced() {
+    let scratch = Scratch::new("not-a-file");
+    let dest = scratch.0.join("out.json");
+    std::fs::create_dir(&dest).unwrap();
+    for force in [false, true] {
+        let refused = check_free(&dest, force).unwrap_err();
+        assert!(matches!(refused, SaveError::NotAFile(_)), "{refused:?}");
+        assert!(!refused.to_string().contains("--force"), "{refused}");
+    }
+    // One that arrived after the check.
+    std::fs::remove_dir(&dest).unwrap();
+    let mut pending = Pending::create(&dest, 100).unwrap();
+    pending.write(b"mine").unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    let refused = pending.place(true).unwrap_err();
+    assert!(matches!(refused, SaveError::NotAFile(_)), "{refused:?}");
+    assert!(dest.is_dir());
+    assert_eq!(scratch.names(), ["out.json"], "the temporary file went");
 }
 
 #[test]

@@ -575,8 +575,12 @@ proptest! {
                     prop_assert!(composer.completion_menu().is_none());
                 }
                 Step::PutAside(typed) => {
-                    let (before, caret) = (composer.text().to_owned(), composer.caret());
                     let mut draft = composer.draft();
+                    if !walking && !searching {
+                        prop_assert_eq!(&draft.text, composer.text());
+                        prop_assert_eq!(draft.caret, composer.caret());
+                    }
+                    let (before, caret) = (draft.text.clone(), draft.caret);
                     composer.load("step");
                     draft.insert(&typed);
                     composer.take_back(&draft);

@@ -1202,3 +1202,24 @@ fn a_watched_turn_under_an_own_turn_changes_nothing_and_its_end_leaves_the_own_t
     assert!(machine.busy(), "the own turn is still on screen");
     steer(&mut machine, "still steering the own turn");
 }
+
+#[test]
+fn a_message_is_known_as_sent_from_here_by_its_id_and_before_its_receipt_by_its_text() {
+    let mut machine = running();
+    let id = steer(&mut machine, "mine");
+    assert!(machine.sent_from_here("p1", "mine"), "no receipt yet");
+    assert!(!machine.sent_from_here("p1", "theirs"));
+    machine.queued_event(id, &receipt("p1"));
+    machine.turn_event(&injected(&["p1"]).event);
+    machine.queued_end(id);
+    assert!(machine.sent_from_here("p1", "mine"), "while its turn runs");
+    assert!(
+        !machine.sent_from_here("p2", "mine"),
+        "another client's, in the same words"
+    );
+    // One that became a turn of its own has no id, and is no message that
+    // came without one.
+    let id = steer(&mut machine, "late");
+    machine.queued_event(id, &ev(TOOK));
+    assert!(!machine.sent_from_here("", "theirs"));
+}

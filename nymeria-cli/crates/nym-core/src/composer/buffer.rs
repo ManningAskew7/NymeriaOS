@@ -601,7 +601,11 @@ fn capitalized(text: &str) -> String {
         if inside {
             out.push_str(grapheme);
         } else {
-            out.push_str(&grapheme.to_uppercase());
+            // Only its first letter: `ß` is two in upper case (`Ss`).
+            let upper = grapheme.to_uppercase();
+            let first = upper.chars().next().map_or(0, char::len_utf8);
+            out.push_str(&upper[..first]);
+            out.push_str(&upper[first..].to_lowercase());
         }
         inside = grapheme.chars().next().is_some_and(char::is_alphanumeric);
     }

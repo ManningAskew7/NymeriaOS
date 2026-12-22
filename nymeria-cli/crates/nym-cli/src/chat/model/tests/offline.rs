@@ -117,6 +117,19 @@ fn a_health_check_answered_with_a_failure_reads_api_error_until_something_answer
     chat.turn(TurnUpdate::Sent, at(3));
     assert!(ok(&chat), "a message was taken");
 
+    let mut chat = failed();
+    run(&mut chat, "/reconnect", at(2));
+    let linked = Linked {
+        place: Place {
+            api_url: "http://backend.test".to_owned(),
+            user_id: "default".to_owned(),
+        },
+        connected: connection(None),
+        said: Vec::new(),
+    };
+    chat.linked(LinkOutcome::Linked(Box::new(linked)), at(3));
+    assert!(ok(&chat), "a connection was proven");
+
     // Nothing answered: the feed says whether the session is connected.
     let mut chat = ready();
     chat.feed(FeedItem::Down(None), at(2));
@@ -185,6 +198,14 @@ fn a_reason_repeated_at_every_retry_is_said_once_whatever_was_said_since() {
     // Another reason is news.
     assert!(chat.waiting("It is not ready yet.", true));
     assert_eq!(texts(&chat).len(), 4);
+    // Cleared from the screen, the reason is said again, once.
+    run(&mut chat, "/cls", at(2));
+    chat.forget_notes();
+    assert_eq!(
+        [(); 3].map(|()| chat.waiting("It is not ready yet.", true)),
+        [true, false, false]
+    );
+    assert_eq!(texts(&chat), ["It is not ready yet. Waiting for it."]);
 }
 
 // ----- /doctor api (CN19) -------------------------------------------------------
@@ -270,6 +291,46 @@ fn doctor_api_names_where_the_address_and_the_token_came_from() {
 }
 
 #[test]
+fn an_address_is_shown_without_what_may_be_a_secret_in_it() {
+    // This client refuses such an address, so nothing is sent; it is still
+    // named on the screen, and `/doctor` is what gets pasted into a report.
+    for (set, shown_as) in [
+        (
+            "http://sam:pw_secret@backend.test/x",
+            "http://backend.test/x",
+        ),
+        (
+            "https://pw_secret@backend.test:8000/",
+            "https://backend.test:8000",
+        ),
+        (
+            "http://backend.test/x/?token=pw_secret",
+            "http://backend.test/x",
+        ),
+        ("http://backend.test/#pw_secret", "http://backend.test"),
+        // No URL at all: the port is not a number.
+        ("http://sam:pw_secret/1@backend.test", "backend.test"),
+        ("backend.test:x/?token=pw_secret", "backend.test:x"),
+    ] {
+        let mut chat = chat_at(set);
+        let clean = |what: &str, text: &str| {
+            assert!(
+                text.contains(shown_as) && !text.contains("pw_secret"),
+                "{what}: {text}"
+            );
+        };
+        let bar = chat.notice(at(0)).map(|notice| notice.text);
+        clean("the bar", &bar.unwrap_or_default());
+        chat.stuck("Cannot use the backend address.", false, at(0));
+        run(&mut chat, "/doctor api", at(1));
+        clean("/doctor api", &shown(&chat));
+        run(&mut chat, "/login", at(2));
+        let form = chat.form().and_then(nym_core::form::Form::input);
+        clean("the address step", &format!("{form:?}"));
+    }
+}
+
+#[test]
 fn doctor_api_follows_a_login_and_a_logout() {
     let mut chat = ready();
     chat.origin = Origin {
@@ -314,8 +375,11 @@ fn doctor_api_follows_a_login_and_a_logout() {
 
 // ----- /help (OC03) -------------------------------------------------------------
 
-/// Sessions with no connection: waiting, stuck, and signed out.
-fn unconnected() -> [Chat; 3] {
+/// Sessions with no connection: the first attempt still out, waiting,
+/// stuck, and signed out.
+fn unconnected() -> [Chat; 4] {
+    let connecting = chat();
+    assert_eq!(connecting.phase, Phase::Connecting);
     let mut waiting = chat();
     waiting.waiting(REASON, false);
     let mut stuck = chat();
@@ -323,7 +387,7 @@ fn unconnected() -> [Chat; 3] {
     let mut signed_out = ready();
     run(&mut signed_out, "/logout", at(0));
     signed_out.signed_out(Ok("Logged out.".to_owned()), at(0));
-    [waiting, stuck, signed_out]
+    [connecting, waiting, stuck, signed_out]
 }
 
 #[test]
@@ -385,7 +449,7 @@ fn help_without_a_connection_or_a_catalog_shows_the_keys() {
 fn an_answer_before_the_connection_keeps_its_level() {
     // Printed above the welcome as a command's output, not as a line of
     // text: `screen.rs` draws it.
-    let [_, mut stuck, _] = unconnected();
+    let [_, _, mut stuck, _] = unconnected();
     run(&mut stuck, "/doctor api", at(1));
     assert!(matches!(
         stuck.notes().last(),

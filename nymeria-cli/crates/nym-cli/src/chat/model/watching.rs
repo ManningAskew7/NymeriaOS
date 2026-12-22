@@ -406,7 +406,14 @@ impl Chat {
         self.taken_in(&parsed.event);
         self.title_from(parsed);
         self.reduce(parsed, now);
-        self.steer(now, |machine| machine.turn_event(&parsed.event))
+        let mut effects = match &parsed.event {
+            // Also a scheduled turn's: a message sent into it from here is
+            // this client's own.
+            Event::TurnRewound { prompt, .. } => self.messages_refused(prompt, now),
+            _ => Vec::new(),
+        };
+        effects.extend(self.steer(now, |machine| machine.turn_event(&parsed.event)));
+        effects
     }
 
     /// An update of the stream the watcher keyed `ticket`: the turn on

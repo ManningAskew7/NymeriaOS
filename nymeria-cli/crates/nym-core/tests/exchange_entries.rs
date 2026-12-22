@@ -446,3 +446,111 @@ fn a_message_sent_from_here_says_whether_the_server_holds_it() {
     );
     assert_eq!(on_server(&session)[2], OnServer::Yes);
 }
+
+/// A message drawn from the history, with the server's note on its file.
+fn unanswered_with_a_note(session: &mut Session) {
+    let note = "The user attached 1 file in your sandbox under /w/t/attachments. Use file_read.\n\
+                - notes.md (1 KB) at /w/t/attachments/notes.md\n\nread it";
+    session
+        .transcript
+        .push(Entry::User(nym_core::state::UserMessage {
+            text: note.to_owned(),
+            ..Default::default()
+        }));
+}
+
+fn took_in(session: &mut Session, prompts: Value) {
+    feed(
+        session,
+        json!({"type": "prompt_injected", "prompts": prompts}),
+    );
+}
+
+fn refused(session: &mut Session, autonomous: bool) -> Vec<String> {
+    feed(
+        session,
+        json!({"type": "turn_rewound", "content": "Refused.", "autonomous": autonomous}),
+    );
+    session
+        .take_refused()
+        .iter()
+        .map(|user| user.to_edit().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_refusal_reports_the_last_run_of_messages_once_each_as_it_was_typed() {
+    // One stored with the server's note on its file, one sent from here
+    // with a file: each without what it was not typed with.
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    unanswered_with_a_note(&mut session);
+    session.start_turn("see", Vec::new(), Duration::ZERO);
+    session.typed("see @plan.pdf");
+    assert_eq!(refused(&mut session, false), ["read it", "see @plan.pdf"]);
+    assert_eq!(kinds(&session), ["notice"], "both went");
+    assert!(session.take_refused().is_empty(), "taken once");
+    assert_eq!(refused(&mut session, false), [""; 0], "told again");
+
+    // Those a running turn took in, not the one it started with, whose
+    // tool ran.
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("first", Vec::new(), Duration::ZERO);
+    feed(
+        &mut session,
+        json!({"type": "tool_call", "id": "t1", "name": "bash", "args": {}}),
+    );
+    let two = json!([{"source": "user", "text": "one", "prompt_id": "p1"},
+        {"source": "user", "text": "two", "prompt_id": "p2"}]);
+    took_in(&mut session, two);
+    assert_eq!(refused(&mut session, false), ["one", "two"]);
+    assert_eq!(kinds(&session), ["user", "reply", "notice"]);
+}
+
+#[test]
+fn a_scheduled_turns_refusal_reports_what_it_took_in_and_cuts_nothing() {
+    let mut session = finished_turn();
+    feed(
+        &mut session,
+        json!({"type": "task_started", "task_id": "t", "prompt": "Water the plants"}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "response", "content": "Working"}),
+    );
+    let before = kinds(&session).len();
+    took_in(
+        &mut session,
+        json!([{"source": "user", "text": "mine", "prompt_id": "p1"}]),
+    );
+    assert_eq!(refused(&mut session, true), ["mine"]);
+    assert!(kinds(&session).len() > before, "all stays, a notice more");
+
+    // With nothing taken in, the message of the turn before is not its.
+    let mut session = finished_turn();
+    session.start_turn("refused", Vec::new(), Duration::ZERO);
+    // Reported, and nobody asked for it.
+    feed(
+        &mut session,
+        json!({"type": "turn_rewound", "content": "Refused.", "autonomous": false}),
+    );
+    feed(
+        &mut session,
+        json!({"type": "task_started", "task_id": "t", "prompt": "Water the plants"}),
+    );
+    assert_eq!(refused(&mut session, true), [""; 0]);
+}
+
+#[test]
+fn a_refused_input_that_is_no_message_reports_none_whose_tool_ran() {
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("ingest", Vec::new(), Duration::ZERO);
+    feed(
+        &mut session,
+        json!({"type": "tool_call", "id": "t1", "name": "bash", "args": {}}),
+    );
+    took_in(
+        &mut session,
+        json!([{"source": "background_task", "text": "ingest finished"}]),
+    );
+    assert_eq!(refused(&mut session, false), [""; 0]);
+}

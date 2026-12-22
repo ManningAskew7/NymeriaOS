@@ -185,8 +185,7 @@ pub async fn connect(settings: &Settings) -> Result<Live, String> {
     let live = match connect::connect(connection, settings.local.as_ref()).await {
         Ok(live) => live,
         Err(problem) => {
-            let address = &connection.api_url.value;
-            return Err(nearby::last_words(&settings.nearby, address, problem).await);
+            return Err(nearby::last_words(&settings.nearby, connection, problem).await);
         }
     };
     for warning in &live.warnings {

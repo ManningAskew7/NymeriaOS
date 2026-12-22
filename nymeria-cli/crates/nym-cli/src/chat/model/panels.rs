@@ -60,9 +60,9 @@ pub(super) enum Local {
 
 impl OpenForm {
     /// `texts` join the chat draft put aside, as the composer joins what it
-    /// is handed back; returns how many.
-    pub(super) fn hand_back(&mut self, texts: &[String]) -> usize {
-        let count = self.stash.restore(texts);
+    /// is handed back.
+    pub(super) fn hand_back(&mut self, texts: &[String]) {
+        self.stash.restore(texts);
         if let Some(Local::Leave { returned }) = &mut self.local {
             returned.extend(
                 texts
@@ -72,7 +72,6 @@ impl OpenForm {
                     .map(str::to_owned),
             );
         }
-        count
     }
 }
 
@@ -360,13 +359,21 @@ impl Chat {
         });
     }
 
-    /// Whether the chat draft has nothing to lose: the composer's (or the
-    /// history entry it shows), or, while a form has the composer, the one
-    /// it put aside.
+    /// Whether the chat draft can take a text in its place: the composer's,
+    /// or, while a form has the composer, the one it put aside. Not while
+    /// keys typed into it are held to see whether they are a paste, nor
+    /// while a history walk or a search is over it: both would go on in
+    /// the text.
     pub(super) fn draft_is_blank(&self) -> bool {
+        let holding = self.bursts.deadline().is_some();
         match &self.form {
-            Some(open) => open.stash.is_blank(),
-            None => self.composer.text().trim().is_empty(),
+            Some(open) => open.stash.is_blank() && !(holding && self.held_in.is_none()),
+            None => {
+                !holding
+                    && !self.composer.browsing_history()
+                    && self.composer.search_status().is_none()
+                    && self.composer.text().trim().is_empty()
+            }
         }
     }
 

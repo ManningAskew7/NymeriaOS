@@ -54,8 +54,10 @@ pub async fn load(
     args: Args,
     updates: mpsc::UnboundedSender<Update>,
 ) {
-    let look = async |problem_with: Backend| {
+    let mut looked = false;
+    let mut look = async |problem_with: Backend| {
         if problem_with != Backend::Fine
+            && !std::mem::replace(&mut looked, true)
             && let Some(address) = nearby
                 .look(&connection.api_url.value, None, nearby::BESIDE)
                 .await
@@ -63,7 +65,6 @@ pub async fn load(
             let _ = updates.send(Update::Nearby(address));
         }
     };
-    let mut looked = false;
     let live = loop {
         match connect(&connection, local.as_ref()).await {
             Ok(live) => break live,
@@ -73,12 +74,7 @@ pub async fn load(
                     if updates.send(Update::Waiting(problem)).is_err() {
                         return;
                     }
-                    let pause = tokio::time::sleep(RETRY_EVERY);
-                    if std::mem::replace(&mut looked, true) {
-                        pause.await;
-                    } else {
-                        tokio::join!(pause, look(backend));
-                    }
+                    tokio::join!(tokio::time::sleep(RETRY_EVERY), look(backend));
                 }
                 ProblemKind::Stuck => {
                     let backend = problem.backend;
@@ -87,8 +83,7 @@ pub async fn load(
                     return;
                 }
                 ProblemKind::Fatal => {
-                    let address = &connection.api_url.value;
-                    let reason = nearby::last_words(&nearby, address, problem).await;
+                    let reason = nearby::last_words(&nearby, &connection, problem).await;
                     let _ = updates.send(Update::Fatal(reason));
                     return;
                 }
@@ -174,28 +169,46 @@ mod tests {
     use super::*;
     use crate::config::{Ambient, EnvFiles, Source};
 
+    /// Another backend may be at `url`, and nowhere else.
+    fn knowing(url: &str) -> Nearby {
+        settings(&[("NYMERIA_API_URL", url), ("NYM_NEARBY_PORT", "1")])
+    }
+
+    fn settings(variables: &[(&str, &str)]) -> Nearby {
+        let mut ambient = Ambient::default();
+        for (name, value) in variables {
+            ambient.env.insert((*name).to_owned(), (*value).to_owned());
+        }
+        Nearby::from_settings(&ambient, &EnvFiles::default(), None)
+    }
+
+    /// The saved login's connection, for the backend at `url`.
+    fn saved_at(url: &str) -> Connection {
+        Connection {
+            api_url: Sourced::new(url.to_owned(), Source::Saved),
+            token: Some(Sourced::new("nym_saved_secret".to_owned(), Source::Saved)),
+            user_id: Sourced::new("sam".to_owned(), Source::Saved),
+        }
+    }
+
+    fn no_arguments() -> Args {
+        Args::try_parse_from(["nym"]).expect("no arguments")
+    }
+
     /// CN20 at startup: a saved login that reaches nobody is waited for, and
     /// a backend elsewhere on this machine is named once, not at each retry.
     #[tokio::test]
     async fn a_launch_that_waits_looks_elsewhere_once() {
         let other = MockBackend::start();
         other.respond("GET", "/health", Reply::json(200, r#"{"status": "ok"}"#));
-        let connection = Connection {
-            api_url: Sourced::new("http://127.0.0.1:1".to_owned(), Source::Saved),
-            token: Some(Sourced::new("nym_saved_secret".to_owned(), Source::Saved)),
-            user_id: Sourced::new("sam".to_owned(), Source::Saved),
-        };
-        let mut settings = Ambient::default();
-        for (name, value) in [
-            ("NYMERIA_API_URL", other.base_url()),
-            ("NYM_NEARBY_PORT", "1".to_owned()),
-        ] {
-            settings.env.insert(name.to_owned(), value);
-        }
-        let nearby = Nearby::from_settings(&settings, &EnvFiles::default(), None);
         let (sender, mut updates) = mpsc::unbounded_channel();
-        let args = Args::try_parse_from(["nym"]).expect("no arguments");
-        let loader = tokio::spawn(load(connection, None, nearby, args, sender));
+        let loader = tokio::spawn(load(
+            saved_at("http://127.0.0.1:1"),
+            None,
+            knowing(&other.base_url()),
+            no_arguments(),
+            sender,
+        ));
         let mut seen = Vec::new();
         while seen.iter().filter(|name| **name == "waiting").count() < 3 {
             let update = tokio::time::timeout(Duration::from_secs(30), updates.recv());
@@ -233,27 +246,94 @@ mod tests {
         let refusing = MockBackend::start();
         refusing.respond("GET", "/health", Reply::json(200, r#"{"status": "ok"}"#));
         refusing.respond("GET", "/me", Reply::json(401, r#"{"detail": "no"}"#));
-        let mut settings = Ambient::default();
-        for (name, value) in [
-            ("NYMERIA_API_URL", other.base_url()),
-            ("NYM_NEARBY_PORT", "1".to_owned()),
-        ] {
-            settings.env.insert(name.to_owned(), value);
-        }
-        let nearby = Nearby::from_settings(&settings, &EnvFiles::default(), None);
         for (at, hinted) in [(&web, true), (&refusing, false)] {
-            let connection = Connection {
-                api_url: Sourced::new(at.base_url(), Source::Saved),
-                token: Some(Sourced::new("nym_saved_secret".to_owned(), Source::Saved)),
-                user_id: Sourced::new("default".to_owned(), Source::Saved),
-            };
             let (sender, mut updates) = mpsc::unbounded_channel();
-            let args = Args::try_parse_from(["nym"]).expect("no arguments");
-            load(connection, None, nearby.clone(), args, sender).await;
+            let nearby = knowing(&other.base_url());
+            load(
+                saved_at(&at.base_url()),
+                None,
+                nearby,
+                no_arguments(),
+                sender,
+            )
+            .await;
             assert!(matches!(updates.recv().await, Some(Update::Stuck(_))));
             let next = updates.recv().await;
             assert_eq!(matches!(next, Some(Update::Nearby(_))), hinted);
         }
         assert_eq!(other.requests().len(), 1);
+    }
+
+    /// A launch looks once, whatever it goes through: waiting for a backend
+    /// that then turns out to be something else is one launch.
+    #[tokio::test]
+    async fn a_launch_that_waits_and_is_then_stuck_looks_and_says_so_once() {
+        let other = MockBackend::start();
+        other.respond("GET", "/health", Reply::json(200, r#"{"status": "ok"}"#));
+        // Stopped at first, then something else has the port.
+        let own = MockBackend::start();
+        own.respond_in_order(
+            "GET",
+            "/health",
+            vec![
+                Reply::raw(502, "text/html", "<html>Bad Gateway"),
+                Reply::json(404, r#"{"detail": "Not Found"}"#),
+            ],
+        );
+        let (sender, mut updates) = mpsc::unbounded_channel();
+        load(
+            saved_at(&own.base_url()),
+            None,
+            knowing(&other.base_url()),
+            no_arguments(),
+            sender,
+        )
+        .await;
+        let mut seen = Vec::new();
+        while let Some(update) = updates.recv().await {
+            seen.push(match update {
+                Update::Waiting(_) => "waiting",
+                Update::Stuck(_) => "stuck",
+                Update::Nearby(_) => "nearby",
+                _ => "other",
+            });
+        }
+        assert_eq!(seen, ["waiting", "nearby", "stuck"]);
+        assert_eq!(other.requests().len(), 1);
+    }
+
+    /// The look is beside the pause before the next try, not before it: a
+    /// port that never answers does not put off the backend's own.
+    #[tokio::test]
+    async fn a_look_that_is_held_up_does_not_hold_up_the_next_try() {
+        let silent: Vec<_> = (0..3)
+            .map(|_| std::net::TcpListener::bind("127.0.0.1:0").expect("a port"))
+            .collect();
+        let ports: Vec<String> = silent
+            .iter()
+            .map(|listener| listener.local_addr().expect("bound").port().to_string())
+            .collect();
+        let url = format!("http://127.0.0.1:{}", ports[0]);
+        let nearby = settings(&[
+            ("NYMERIA_API_URL", &url),
+            ("API_PORT", &ports[1]),
+            ("NYM_NEARBY_PORT", &ports[2]),
+        ]);
+        let own = MockBackend::start();
+        own.respond("GET", "/health", Reply::raw(502, "text/html", "<html>"));
+        let (sender, mut updates) = mpsc::unbounded_channel();
+        let connection = saved_at(&own.base_url());
+        let loader = tokio::spawn(load(connection, None, nearby, no_arguments(), sender));
+        let mut waiting = async || {
+            let update = tokio::time::timeout(Duration::from_secs(30), updates.recv());
+            let update = update.await.expect("in time").expect("an update");
+            assert!(matches!(update, Update::Waiting(_)));
+            std::time::Instant::now()
+        };
+        let first = waiting().await;
+        let took = waiting().await - first;
+        loader.abort();
+        // Two seconds beside it; one after the other would be nearly four.
+        assert!(took < Duration::from_millis(3300), "{took:?}");
     }
 }

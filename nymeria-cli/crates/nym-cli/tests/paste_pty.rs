@@ -16,7 +16,7 @@ use nym_testkit::backend::{EventScript, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
 use nym_testkit::script::executable;
 use serde_json::{Value, json};
-use support::{IDLE_BAR, READY, REPLY, WAIT, assert_restored, fresh_home, serve};
+use support::{IDLE_BAR, READY, REPLY, WAIT, fresh_home, leave, serve};
 
 const CHAT: &str = "/chat";
 
@@ -90,12 +90,6 @@ fn open(test: &str, backend: &MockBackend, environment: &[(&str, &str)]) -> PtyS
     session.wait_for_text(READY, WAIT);
     session.wait_for_text(IDLE_BAR, WAIT);
     session
-}
-
-fn leave(mut session: PtySession) {
-    session.send(b"\x04");
-    session.wait_for_text("exit=0", WAIT);
-    assert_restored(&session);
 }
 
 fn wait_until(what: &str, ready: impl Fn() -> bool) {

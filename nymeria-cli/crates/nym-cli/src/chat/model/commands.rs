@@ -184,12 +184,29 @@ impl Chat {
     /// The submit is taken: the composer lets the text go, and keeps it for
     /// Up and the history file unless it may carry a secret.
     pub(super) fn accept(&mut self, text: &str) -> Vec<Effect> {
-        let remember = !may_carry_secret(text, &self.catalog);
+        let remember = self.may_keep(text);
         if self.composer.finish_submit(text, remember) {
             vec![Effect::Remember(text.to_owned())]
         } else {
             Vec::new()
         }
+    }
+
+    /// The history rule: a line that may carry a secret is never kept, in
+    /// memory or in the file, so Up does not find it.
+    pub(super) fn may_keep(&self, text: &str) -> bool {
+        !may_carry_secret(text, &self.catalog)
+    }
+
+    /// Keeps texts that came back and cannot go into the composer (or not
+    /// be sent from it any more) for Up and the history file, except those
+    /// [`Self::may_keep`] rules out and those there already.
+    pub(super) fn keep_for_up(&mut self, texts: &[String]) -> Vec<Effect> {
+        texts
+            .iter()
+            .filter(|text| !may_carry_secret(text, &self.catalog) && self.composer.remember(text))
+            .map(|text| Effect::Remember(text.clone()))
+            .collect()
     }
 
     fn accepted(&mut self, text: &str, effect: Effect) -> Vec<Effect> {
@@ -283,7 +300,7 @@ impl Chat {
             let card = help::card(command);
             return self.answer(text, card, CommandLevel::Info);
         }
-        if matches!(self.phase, Phase::Waiting | Phase::Stuck | Phase::SignedOut) {
+        if self.phase != Phase::Ready {
             // The server's cards cannot be had: what the catalog at hand
             // says, or the keys at least.
             if !self.catalog.is_empty() {
@@ -446,7 +463,8 @@ impl Chat {
             .drain(..)
             .map(|pending| pending.line.text)
             .collect();
-        self.hand_back(&lines)
+        self.hand_back(&lines);
+        lines.len()
     }
 
     /// The words of the command the server is running, if one is out.
