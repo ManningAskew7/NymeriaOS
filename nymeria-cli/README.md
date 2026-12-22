@@ -517,7 +517,7 @@ anywhere on your `PATH`. Use `aarch64-unknown-linux-musl` for 64-bit Arm.
 | Platform | State |
 | --- | --- |
 | Linux, x86_64 | Built and tested: the full test suite runs here, against the real binary in a pseudo-terminal too. The static build was run here as well. |
-| Linux, arm64 | The static build links, and its `nym --version` ran under an emulator (`qemu`). Never run on an arm64 machine. |
+| Linux, arm64 | The static build runs under an emulator (`qemu`) on the x86_64 machine: it lists threads and sends a message, and the tests that drive the real binary pass there, all but the one that times the first frame. Never run on an arm64 machine. |
 | macOS (Intel and Apple silicon) | Never built and never run. Linking needs Apple's SDK, so it cannot be built on Linux. |
 | Windows (x86_64 and arm64) | Never run. The code is type-checked, and an x86_64 build links (with the GNU target). Everything about the Windows console (color, Ctrl+C, closing the window, pastes, `clip.exe`) is written from its documentation and has not been seen working. |
 

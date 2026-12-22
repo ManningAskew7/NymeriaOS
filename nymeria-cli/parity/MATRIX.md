@@ -767,7 +767,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | Id | Behavior (Python client) | Status | Evidence |
 | --- | --- | --- | --- |
 | PL01 | Linux x86_64 | same | The pty suites run there, e.g. `nym-cli/tests/session_pty.rs::a_saved_login_whose_backend_is_down_waits_and_connects_when_it_appears`; nymeria-cli/README.md Platforms (tested) |
-| PL02 | Linux arm64 | gap | #736 (rest of milestone 6); nymeria-cli/README.md Platforms: musl builds link, never run |
+| PL02 | Linux arm64 | gap | #736; nymeria-cli/README.md Platforms: the static build runs under an emulator (qemu user mode on the x86_64 dev host, 2026-12-22, commit `bcfad284`): `--version`, `--help`, `nym list` and a one-shot message against a live backend were answered, and the binary's own pseudo-terminal and mode tests pass through the emulator except the one that times the first frame (215 of 216). Never run on an arm64 machine, which is what closes the row |
 | PL03 | macOS | gap | #736 (rest of milestone 6); nymeria-cli/README.md Platforms: never built or run |
 | PL04 | Windows Terminal is recognized by `WT_SESSION` and gets 24-bit color (capabilities.py:315, 660) | deviation | D140 (`nym-term/src/caps.rs::windows_consoles_get_24_bit_color_and_the_color_variables_still_rule`) |
 | PL05 | The Windows console gets VT processing and the same renderer | deviation | D140 |
