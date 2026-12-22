@@ -5,7 +5,7 @@
 //! Also [`Secret`], the type a token travels in: its `Debug` never shows it,
 //! and it has no `Display`, so no notice, error or log line can carry one.
 
-use nym_core::text::{sanitize, sentence};
+use nym_core::text::{one_line, sanitize, sentence};
 use nym_protocol::{Client, ClientConfig, Error, IssuedToken, Rejection, TokenInfo};
 use sha2::{Digest, Sha256};
 
@@ -83,7 +83,7 @@ pub type Said = (String, bool);
 /// accepts the token (acting as the place's user unless that is `default`).
 /// Nothing else is sent.
 pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refusal> {
-    let url = sanitize(&place.api_url).into_owned();
+    let url = one_line(&place.api_url);
     let unusable = |error| Refusal::Unreachable(format!("Cannot use {url}: {error}"));
     let mut config = ClientConfig::new(place.api_url.clone());
     config.token = Some(token.value.expose().to_owned());
@@ -138,6 +138,7 @@ pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refus
         warnings: version_warnings(&health),
         latency_ms,
         backend_version: health.version.unwrap_or_default(),
+        saved_at: None,
     })
 }
 
@@ -372,7 +373,7 @@ fn issued_prefix(issued: &IssuedToken) -> String {
 /// (Python's `token_rejected_message`); no connection names the address;
 /// anything else is the error's own words. Never the token.
 pub fn request_failed(api_url: &str, error: &Error) -> String {
-    let api_url = sanitize(api_url);
+    let api_url = one_line(api_url);
     match error {
         Error::Rejected(rejection) if rejection.status == 401 => format!(
             "{api_url} refused the token ({rejection}): it has probably expired or been revoked. \

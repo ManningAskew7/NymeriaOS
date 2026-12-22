@@ -253,3 +253,15 @@ fn a_named_file_is_read_within_its_bound() {
     std::fs::write(&path, [0xff, 0xfe]).unwrap();
     assert!(read_text(&path, 100).unwrap_err().contains("not UTF-8"));
 }
+
+#[test]
+fn a_path_is_named_on_one_line_and_without_control_characters() {
+    let scratch = Scratch::new("named");
+    let path = scratch.0.join("a\nb\u{1b}[31mred.json");
+    let named = format!("{}/a bred.json", scratch.0.display());
+    assert_eq!(shown(&path), named);
+    assert_eq!(
+        read_text(&path, 100),
+        Err(format!("There is no file at {named}."))
+    );
+}

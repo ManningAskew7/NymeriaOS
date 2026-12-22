@@ -10,8 +10,8 @@
 
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
-use tokio::time::{Instant, sleep_until, timeout_at};
+use tokio::sync::mpsc;
+use tokio::time::{Instant, sleep_until};
 
 /// The signals a terminal sends to everything in the foreground: while
 /// another program has the terminal they are that program's to act on.
@@ -20,7 +20,7 @@ const QUIT: u8 = 3;
 
 /// Whether `number` is one of the signals that go to whatever program has
 /// the terminal, by a key or by the terminal itself.
-pub const fn is_the_terminals(number: u8) -> bool {
+const fn is_the_terminals(number: u8) -> bool {
     matches!(number, INTERRUPT | QUIT)
 }
 
@@ -32,16 +32,13 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// A session's signals, and the word that the process ends after one: the
 /// session has [`PATIENCE`] to leave by its own way out. One that is stuck
 /// is ended from the thread that heard the signal, with the terminal put
-/// back as well as can be and the signal's exit status. The thread sleeps
-/// until a signal comes, so it costs a session at rest nothing.
+/// back as well as can be and the signal's exit status. A signal that is
+/// another program's, which has the terminal, is let go where it is heard:
+/// the session never learns of it, and it holds back no other. The thread
+/// sleeps until a signal comes, so it costs a session at rest nothing.
 pub struct Guarded {
-    heard: mpsc::UnboundedReceiver<Heard>,
-    /// Calls the end off for the last signal [`Self::next`] gave.
-    call_off: Option<oneshot::Sender<()>>,
+    heard: mpsc::UnboundedReceiver<u8>,
 }
-
-/// A signal's number, and what calls the process's end off.
-type Heard = (u8, oneshot::Sender<()>);
 
 impl Guarded {
     /// Installs the handlers and starts the thread. `clean_up` is what must
@@ -57,14 +54,17 @@ impl Guarded {
             Signals::install()?
         };
         let (forward, heard) = mpsc::unbounded_channel();
-        let end = move |number| {
-            if nym_term::io::handed_out() {
-                // The program that has the terminal puts it back; an
-                // interrupt is that program's.
-                if is_the_terminals(number) {
-                    return;
+        let next = async move || {
+            loop {
+                let number = signals.next().await;
+                if !(is_the_terminals(number) && nym_term::io::handed_out()) {
+                    return number;
                 }
-            } else {
+            }
+        };
+        let end = move |number| {
+            // The program that has the terminal puts it back.
+            if !nym_term::io::handed_out() {
                 nym_term::io::restore_or_give_up();
             }
             clean_up();
@@ -72,60 +72,36 @@ impl Guarded {
         };
         std::thread::Builder::new()
             .name("signals".to_owned())
-            .spawn(move || {
-                runtime.block_on(guard(
-                    async || signals.next().await,
-                    &forward,
-                    PATIENCE,
-                    end,
-                ));
-            })?;
-        Ok(Self {
-            heard,
-            call_off: None,
-        })
+            .spawn(move || runtime.block_on(guard(next, &forward, PATIENCE, end)))?;
+        Ok(Self { heard })
     }
 
     /// Resolves with the number of the signal that arrived. From now on the
-    /// process has [`PATIENCE`] to end, unless [`Self::ignored`] is called.
+    /// process has [`PATIENCE`] to end.
     pub async fn next(&mut self) -> u8 {
-        let Some((number, call_off)) = self.heard.recv().await else {
+        let Some(number) = self.heard.recv().await else {
             unreachable!("the signals' thread ends with the process");
         };
-        self.call_off = Some(call_off);
         number
-    }
-
-    /// The last signal was not for this process: it goes on.
-    pub fn ignored(&mut self) {
-        if let Some(call_off) = self.call_off.take() {
-            let _ = call_off.send(());
-        }
     }
 }
 
-/// Hands every signal on, and calls `end` when the process still runs
-/// `patience` after one that was not called off. Until then no other signal
-/// is handed on: the first decides how the process ends.
+/// Hands the first signal on, and calls `end` when the process still runs
+/// `patience` later. No other is handed on: the first decides how the
+/// process ends.
 async fn guard(
     mut next: impl AsyncFnMut() -> u8,
-    forward: &mpsc::UnboundedSender<Heard>,
+    forward: &mpsc::UnboundedSender<u8>,
     patience: Duration,
-    end: impl Fn(u8),
+    end: impl FnOnce(u8),
 ) {
-    loop {
-        let number = next().await;
-        let by = Instant::now() + patience;
-        let (call_off, called_off) = oneshot::channel();
-        // Not taken when the session is over and the process is not: it has
-        // the same time to end.
-        let _ = forward.send((number, call_off));
-        if let Ok(Ok(())) = timeout_at(by, called_off).await {
-            continue;
-        }
-        sleep_until(by).await;
-        end(number);
-    }
+    let number = next().await;
+    let by = Instant::now() + patience;
+    // Not taken when the session is over and the process is not: it has the
+    // same time to end.
+    let _ = forward.send(number);
+    sleep_until(by).await;
+    end(number);
 }
 
 /// The signals that ask the process to end.
@@ -240,7 +216,7 @@ mod tests {
     /// and the numbers the process would have ended with.
     fn guarded<Body: Future<Output = ()>>(
         numbers: &[u8],
-        body: impl FnOnce(mpsc::UnboundedReceiver<Heard>, mpsc::UnboundedReceiver<u8>) -> Body,
+        body: impl FnOnce(mpsc::UnboundedReceiver<u8>, mpsc::UnboundedReceiver<u8>) -> Body,
     ) {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -254,8 +230,15 @@ mod tests {
             None => std::future::pending().await,
         };
         runtime.block_on(async {
+            let beside = async {
+                guard(next, &forward, A_MOMENT, |number| {
+                    end.send(number).expect("heard");
+                })
+                .await;
+                std::future::pending::<()>().await;
+            };
             tokio::select! {
-                () = guard(next, &forward, A_MOMENT, |number| end.send(number).expect("heard")) => {}
+                () = beside => {}
                 done = tokio::time::timeout(PATIENCE, body(heard, ended)) => {
                     done.expect("what the body waits for comes");
                 }
@@ -265,36 +248,27 @@ mod tests {
 
     #[test]
     fn a_signal_the_session_does_not_act_on_ends_the_process_after_the_patience() {
-        // Taken and then nothing, taken and let go of, and never taken.
-        for how in ["held", "dropped", "not taken", "nobody there"] {
+        // Taken and then nothing, and never taken.
+        for how in ["taken", "not taken", "nobody there"] {
             guarded(&[15], async |mut heard, mut ended| {
                 let started = Instant::now();
-                let mut held = None;
                 match how {
-                    "held" => held = heard.recv().await,
-                    "dropped" => drop(heard.recv().await),
+                    "taken" => assert_eq!(heard.recv().await, Some(15)),
                     "nobody there" => drop(heard),
                     _ => {}
                 }
                 assert_eq!(ended.recv().await, Some(15), "{how}");
                 assert!(started.elapsed() >= A_MOMENT, "{how}: too early");
-                drop(held);
             });
         }
     }
 
     #[test]
-    fn a_signal_that_was_not_for_the_session_ends_nothing_and_the_next_one_counts() {
-        guarded(&[2, 15], async |heard, mut ended| {
-            let mut signals = Guarded {
-                heard,
-                call_off: None,
-            };
-            assert_eq!(signals.next().await, 2);
-            signals.ignored();
-            tokio::time::sleep(3 * A_MOMENT).await;
-            assert_eq!(signals.next().await, 15);
-            assert_eq!(ended.recv().await, Some(15), "the first ended nothing");
+    fn the_first_signal_decides_how_the_process_ends() {
+        guarded(&[15, 1], async |mut heard, mut ended| {
+            assert_eq!(heard.recv().await, Some(15));
+            assert_eq!(ended.recv().await, Some(15));
+            assert!(heard.try_recv().is_err(), "the second is not handed on");
         });
     }
 }

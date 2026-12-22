@@ -20,7 +20,7 @@ use nym_protocol::{check_base_url, is_loopback_url};
 use serde_json::json;
 
 use super::panels::Local;
-use super::{Chat, Connected, Effect, NOT_CONNECTED, Phase, Running, STILL_TRYING};
+use super::{Chat, Connected, Effect, NOT_CONNECTED, Phase, Running, STILL_TRYING, shown};
 use crate::login::{Place, Said, Secret, saved_token_cancel_note, saved_token_refused};
 use crate::nearby::same_place;
 
@@ -178,7 +178,7 @@ impl Chat {
     /// Opens the masked token step, saying first why the saved token did
     /// not do when it was refused.
     fn ask_token(&mut self, place: Place, refused: Option<(u16, String)>, echo: String) {
-        let url = sanitize(&place.api_url).into_owned();
+        let url = shown(&place.api_url);
         let user = sanitize(&place.user_id).into_owned();
         let cancel_note = match &refused {
             Some((status, detail)) => {
@@ -428,7 +428,9 @@ impl Chat {
         } = linked;
         let mut effects = Vec::new();
         let mut returned = 0;
-        let api_url = sanitize(place.api_url.trim_end_matches('/')).into_owned();
+        // As the session holds its own, or the launch's address may differ
+        // from itself.
+        let api_url = shown(&place.api_url);
         let first = self.identity.is_none();
         let moved = !first
             && (!same_place(&self.api_url, &api_url)

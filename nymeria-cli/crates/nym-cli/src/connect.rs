@@ -8,14 +8,12 @@
 //! disconnected and is retried. With no token and a backend on this machine,
 //! the launch signs itself in through the install's own command (D20).
 
-use std::borrow::Cow;
-
-use nym_core::text::{sanitize, sentence};
+use nym_core::text::{one_line, sanitize, sentence};
 use nym_protocol::{Client, ClientConfig, Error, Health, Identity, VersionWarning};
 
 use crate::config::{CliConfig, Connection, Profile, Source, Sourced, save_active_profile};
 use crate::local_signin::{LocalSignIn, SignIn};
-use crate::login::{Secret, may_not_act_as, no_answer};
+use crate::login::{Place, Secret, may_not_act_as, no_answer, prove};
 use crate::nearby::same_place;
 
 /// A backend that answered and accepted the token.
@@ -33,6 +31,21 @@ pub struct Live {
     /// The version the backend reported (`GET /health`), as sent; empty
     /// when it reported none. Part of the command catalog cache's key.
     pub backend_version: String,
+    /// The saved login's own address, when the connection was made with that
+    /// login in place of one asked for without a token ([`Self::address`]).
+    pub saved_at: Option<String>,
+}
+
+impl Live {
+    /// Where the connection is, and what named it: `asked`, or the address
+    /// of the saved login it was made with, which may spell the same place
+    /// another way.
+    pub fn address(&self, asked: &Sourced<String>) -> Sourced<String> {
+        self.saved_at.as_ref().map_or_else(
+            || asked.clone(),
+            |saved| Sourced::new(saved.clone(), Source::Saved),
+        )
+    }
 }
 
 /// Why the launch is not connected.
@@ -143,16 +156,7 @@ pub async fn connect(
     let (client, mut token) = match (&connection.token, local) {
         (Some(token), _) => (client, token.clone()),
         (None, Some(local)) => {
-            if let Some(live) = saved_meanwhile(
-                connection,
-                local,
-                None,
-                &warnings,
-                latency_ms,
-                &backend_version,
-            )
-            .await
-            {
+            if let Some(live) = saved_meanwhile(connection, local, None).await {
                 return Ok(live);
             }
             let issued = sign_in(connection, local, false, &mut warnings).await?;
@@ -171,16 +175,7 @@ pub async fn connect(
             let Some(local) = local.filter(|_| saved_login_refused(connection, &error)) else {
                 return Err(rejected_problem(connection, &token.source, &error));
             };
-            if let Some(live) = saved_meanwhile(
-                connection,
-                local,
-                configured,
-                &warnings,
-                latency_ms,
-                &backend_version,
-            )
-            .await
-            {
+            if let Some(live) = saved_meanwhile(connection, local, configured).await {
                 return Ok(live);
             }
             let issued = sign_in(connection, local, true, &mut warnings).await?;
@@ -199,6 +194,7 @@ pub async fn connect(
         warnings,
         latency_ms,
         backend_version,
+        saved_at: None,
     })
 }
 
@@ -221,13 +217,14 @@ pub fn version_warnings(health: &Health) -> Vec<String> {
 /// settings, when there is one for this backend and it works. Two clients
 /// waiting on one backend then share the token the first one saved, and the
 /// second mints none. `refused` is the token this launch already tried.
+///
+/// The token goes to the address it was saved for, once a backend answers
+/// there: the spelling asked for (`localhost` for `127.0.0.1`) may lead to
+/// another program (D101).
 async fn saved_meanwhile(
     connection: &Connection,
     local: &LocalSignIn,
     refused: Option<&str>,
-    warnings: &[String],
-    latency_ms: u64,
-    backend_version: &str,
 ) -> Option<Live> {
     let config = CliConfig::load(&local.cli_config);
     let saved = config.active()?;
@@ -235,24 +232,24 @@ async fn saved_meanwhile(
     if saved.api_key.is_empty() || !here || Some(saved.api_key.as_str()) == refused {
         return None;
     }
-    let client = client_for(connection, Some(&saved.api_key)).ok()?;
-    let identity = client.me().await.ok()?;
+    let place = Place {
+        api_url: saved.api_url.clone(),
+        user_id: acting_as(connection).unwrap_or("default").to_owned(),
+    };
+    let token = Sourced::new(Secret::new(saved.api_key.clone()), Source::Saved);
+    let live = prove(&place, &token).await.ok()?;
     Some(Live {
-        client,
-        token: Sourced::new(Secret::new(saved.api_key.clone()), Source::Saved),
-        identity,
-        warnings: warnings.to_vec(),
-        latency_ms,
-        backend_version: backend_version.to_owned(),
+        saved_at: Some(place.api_url),
+        ..live
     })
 }
 
 const SIGN_IN_ADVICE: &str = "Run /login in nym, pass --api-key, or set NYMERIA_CLI_API_KEY.";
 
 /// The address as a message shows it: it is the user's text, taken as it
-/// came, and may hold an escape sequence.
-fn shown(url: &Sourced<String>) -> Cow<'_, str> {
-    sanitize(&url.value)
+/// came, and may hold an escape sequence or a line break.
+fn shown(url: &Sourced<String>) -> String {
+    one_line(&url.value)
 }
 
 /// The address and what set it, for a message about it.
@@ -262,7 +259,7 @@ fn addressed(url: &Sourced<String>) -> String {
         Source::Default => "the default address".to_owned(),
         source => source.phrase(),
     };
-    format!("{} ({})", shown(url), sanitize(&source))
+    format!("{} ({})", shown(url), one_line(&source))
 }
 
 /// No token, and no way for this machine to get one.
@@ -293,7 +290,7 @@ fn client_for(connection: &Connection, token: Option<&str>) -> Result<Client, Pr
     Client::new(config).map_err(|error| Problem {
         message: format!(
             "Cannot use the backend address {}: {}",
-            sanitize(&url.source.phrase()),
+            one_line(&url.source.phrase()),
             sentence(&error.to_string())
         ),
         kind: fatal_if(connection.explicit()),
@@ -458,7 +455,7 @@ fn rejected_problem(connection: &Connection, token: &Source, error: &Error) -> P
             format!("in {var}"),
             format!(
                 "It is set in {}; fix it there or pass --api-key.",
-                sanitize(&path.display().to_string())
+                one_line(&path.display().to_string())
             ),
             ProblemKind::Fatal,
         ),
@@ -651,7 +648,9 @@ mod tests {
     /// What `connect` says at `<backend>/<ending>`, whichever way it goes
     /// wrong or right, with `ending` also in the paths the messages name.
     async fn everything_said_about(ending: &str) -> Vec<String> {
-        let under = format!("/{}", ending.replace('\u{1b}', "%1B"));
+        // As the URL library sends it: an escape is encoded, a line feed
+        // dropped.
+        let under = format!("/{}", ending.replace('\u{1b}', "%1B").replace('\n', ""));
         let answering = |health: (u16, &str), me: (u16, &str)| {
             let backend = MockBackend::start();
             backend.respond(
@@ -674,6 +673,9 @@ mod tests {
             let connection = connection(&dead, file("NYMERIA_API_URL"), token);
             said.push(problem(&connection).await.message);
         }
+        // One it cannot use at all: only what set it is named.
+        let unusable = connection("http://user:pw@localhost:1", file("NYMERIA_API_URL"), None);
+        said.push(problem(&unusable).await.message);
         for (health, me) in [
             ((200, r#"{"status": "booting"}"#), (200, ME)),
             ((200, r#"{"hello": "world"}"#), (200, ME)),
@@ -690,10 +692,26 @@ mod tests {
             connection.user_id = Sourced::new("kim".to_owned(), Source::Flag("--user-id"));
             said.push(problem(&connection).await.message);
         }
-        // This machine's own sign-in: refused, then done.
-        for (body, signs_in) in [("exit 5", false), (PRINT_TOKEN, true)] {
+        // This machine's own sign-in: not there, refused, done, and done but
+        // not saved (its directory is a file).
+        let (_backend, url) = answering((200, HEALTH), (200, ME));
+        let mut helper = Helper::new("escapes", PRINT_TOKEN);
+        helper.sign_in.command = format!("/nonexistent/{ending}").into();
+        let tokenless = connection(&url, Source::Flag("--api-url"), None);
+        let gone = connect(&tokenless, Some(&helper.sign_in)).await;
+        said.push(gone.expect_err("not connected").message);
+        for (body, signs_in, saves) in [
+            ("exit 5", false, true),
+            (PRINT_TOKEN, true, true),
+            (PRINT_TOKEN, false, false),
+        ] {
             let (_backend, url) = answering((200, HEALTH), (200, ME));
-            let helper = Helper::new("escapes", body);
+            let mut helper = Helper::new("escapes", body);
+            if !saves {
+                let blocked = helper.dir.join(ending.replace('/', "_"));
+                std::fs::write(&blocked, "").expect("written");
+                helper.sign_in.cli_config = blocked.join("cli.json");
+            }
             let connection = connection(&url, Source::Flag("--api-url"), None);
             match connect(&connection, Some(&helper.sign_in)).await {
                 Ok(live) => said.extend(live.warnings),
@@ -705,16 +723,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_escape_sequence_in_an_address_never_reaches_the_terminal() {
+    async fn an_escape_sequence_or_a_line_break_in_an_address_never_reaches_the_terminal() {
         // The second one has no end: only itself goes, not the rest of the
         // sentence.
-        for (ending, shown) in [("\u{1b}[31mred", "red"), ("\u{1b}]0;title", "")] {
+        for (ending, shown) in [
+            ("\u{1b}[31mred", "red"),
+            ("\u{1b}]0;title", ""),
+            ("a\nError:-a-line-of-its-own", "a Error:-a-line-of-its-own"),
+        ] {
             let said = everything_said_about(ending).await;
-            assert_eq!(said.len(), 9, "{said:#?}");
+            assert_eq!(said.len(), 12, "{said:#?}");
+            // Of a path too only itself goes.
+            assert!(
+                said[11].contains("(could not write ")
+                    && said[11].ends_with(", so the next launch signs in again."),
+                "{said:#?}"
+            );
             for message in said {
-                assert!(!message.contains('\u{1b}'), "{message:?}");
+                assert!(!message.contains(['\u{1b}', '\n']), "{message:?}");
                 let named = |end| message.contains(&format!("/{shown}{end}"));
-                assert!(named(' ') || named(':'), "{message:?}");
+                // An address it cannot use is not named, only its file.
+                let file = message.starts_with("Cannot use ")
+                    && message.contains(&format!(" in /srv/{shown}"));
+                assert!(named(' ') || named(':') || file, "{message:?}");
             }
         }
     }
@@ -1541,6 +1572,51 @@ mod tests {
             );
             assert!(live.warnings.is_empty(), "{:?}", live.warnings);
         }
+    }
+
+    #[tokio::test]
+    async fn a_login_saved_meanwhile_is_used_at_its_own_address_only() {
+        // `localhost`, which a launch goes to by default, may be another
+        // program than the `127.0.0.1` the login was saved for.
+        let Some((backend, stranger)) = MockBackend::start_pair() else {
+            return;
+        };
+        for program in [&backend, &stranger] {
+            program.respond("GET", "/health", Reply::json(200, HEALTH));
+            program.respond("GET", "/me", Reply::json(200, ME));
+        }
+        let saved_at = backend.base_url();
+        let launched_at = saved_at.replace("127.0.0.1", "localhost");
+        let helper = Helper::new("own-address", PRINT_TOKEN);
+        save_login(&helper, &saved_at, "nym_saved_by_the_other_terminal");
+        let asked = connection(&launched_at, Source::Default, None);
+        let live = connect(&asked, Some(&helper.sign_in))
+            .await
+            .expect("connected");
+        assert_eq!(live.client.base_url(), saved_at);
+        // What the session holds from now on, and what `/doctor api` says.
+        assert_eq!(
+            live.address(&asked.api_url),
+            Sourced::new(saved_at, Source::Saved)
+        );
+        assert_eq!(live.token.source, Source::Saved);
+        assert_eq!(helper.arguments(), None, "the command never ran");
+        // As every later request of the session goes.
+        let _ = live.client.threads().await;
+        assert!(
+            stranger
+                .requests()
+                .iter()
+                .all(|request| request.header("authorization").is_none()),
+            "{:?}",
+            stranger.requests()
+        );
+        let last = backend.requests().pop().expect("a request");
+        assert_eq!(last.path, "/threads");
+        assert_eq!(
+            last.header("authorization"),
+            Some("Bearer nym_saved_by_the_other_terminal")
+        );
     }
 
     #[tokio::test]

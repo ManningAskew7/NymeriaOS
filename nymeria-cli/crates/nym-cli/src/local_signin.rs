@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use nym_core::text::sanitize;
+use nym_core::text::{one_line, sanitize};
 
 use crate::config::{Ambient, Flags};
 use crate::files::io_reason;
@@ -122,12 +122,12 @@ impl LocalSignIn {
             Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::NotFound => {
                 SignIn::Cannot(format!(
                     "the `{}` command was not found, so nym cannot sign itself in",
-                    sanitize(&self.command.to_string_lossy())
+                    one_line(&self.command.to_string_lossy())
                 ))
             }
             Ok(Ok(Err(error))) => SignIn::Cannot(format!(
                 "could not run `{}` ({})",
-                sanitize(&self.command.to_string_lossy()),
+                one_line(&self.command.to_string_lossy()),
                 io_reason(&error)
             )),
             Ok(Ok(Ok(output))) => classify(output.status.code(), &output.stdout, &output.stderr),

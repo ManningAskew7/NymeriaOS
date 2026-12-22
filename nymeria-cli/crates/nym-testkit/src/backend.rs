@@ -61,7 +61,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -697,7 +697,32 @@ impl MockBackend {
     /// When the port cannot be bound.
     #[must_use]
     pub fn start_on(port: u16) -> Self {
-        let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind a loopback port");
+        Self::serving(TcpListener::bind(("127.0.0.1", port)).expect("bind a loopback port"))
+    }
+
+    /// Two programs on one port of this machine: one at `127.0.0.1`, and one
+    /// at `[::1]`, which `localhost` reaches first. `None` on a machine where
+    /// it does not: there nothing can take the other's place.
+    ///
+    /// # Panics
+    ///
+    /// When no port is free at both addresses.
+    #[must_use]
+    pub fn start_pair() -> Option<(Self, Self)> {
+        let first = ("localhost", 0).to_socket_addrs().ok()?.next()?;
+        if !first.is_ipv6() || TcpListener::bind(("::1", 0)).is_err() {
+            return None;
+        }
+        for _ in 0..50 {
+            let backend = Self::start();
+            if let Ok(listener) = TcpListener::bind(("::1", backend.address.port())) {
+                return Some((backend, Self::serving(listener)));
+            }
+        }
+        panic!("no port is free at both loopback addresses");
+    }
+
+    fn serving(listener: TcpListener) -> Self {
         let address = listener.local_addr().expect("read the bound address");
         let shared = Arc::new(Shared::default());
         let acceptor = {
@@ -714,7 +739,8 @@ impl MockBackend {
         }
     }
 
-    /// `http://127.0.0.1:<port>`.
+    /// `http://127.0.0.1:<port>` (`http://[::1]:<port>` for the second of
+    /// [`MockBackend::start_pair`]).
     #[must_use]
     pub fn base_url(&self) -> String {
         format!("http://{}", self.address)

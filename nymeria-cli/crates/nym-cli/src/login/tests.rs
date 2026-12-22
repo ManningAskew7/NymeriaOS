@@ -509,3 +509,18 @@ fn each_refusal_of_a_saved_token_has_its_sentence() {
         "The saved token is refused by http://localhost:8010 (HTTP 404)."
     );
 }
+
+#[test]
+fn a_rejected_tokens_answer_names_the_address_on_one_line() {
+    let rejection = nym_protocol::Rejection {
+        status: 401,
+        message: "no".to_owned(),
+        code: None,
+        retry_after: None,
+    };
+    let said = request_failed("http://localhost:8010/a\nb", &Error::Rejected(rejection));
+    assert!(
+        said.starts_with("http://localhost:8010/a b refused the token (HTTP 401: no): "),
+        "{said:?}"
+    );
+}

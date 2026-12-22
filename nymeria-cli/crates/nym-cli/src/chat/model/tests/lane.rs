@@ -360,6 +360,37 @@ fn another_spelling_of_the_same_address_keeps_the_thread_and_another_address_doe
 }
 
 #[test]
+fn a_reconnect_at_the_launchs_own_address_keeps_the_thread_however_it_was_spelled() {
+    // L8, D101: the session shows the address as the URL library writes it,
+    // and the loop hands it back as it was given.
+    for launched_at in [
+        "https://nym.example:443",
+        "http://nym.example:80",
+        "http://127.1:8000",
+        "https://m\u{fc}nchen.example",
+        "http://nym.example/my backend",
+    ] {
+        let mut chat = chat_at(launched_at);
+        let shown = chat.api_url.clone();
+        assert_ne!(
+            shown, launched_at,
+            "another spelling, or this shows nothing"
+        );
+        chat.connected(connection(Some(opened("A title"))), at(0));
+        chat.identity = Some(identity("sam"));
+        run(&mut chat, "/reconnect", at(1));
+        let effects = chat.linked(proven(launched_at, "default", "sam", None), at(2));
+        assert!(!effects.contains(&Effect::NewThread), "{launched_at}");
+        assert_eq!(
+            chat.thread.as_ref().map(|thread| thread.id.as_str()),
+            Some(THREAD),
+            "{launched_at}"
+        );
+        assert_eq!(chat.api_url, shown, "and is shown as before");
+    }
+}
+
+#[test]
 fn another_backend_or_identity_starts_a_new_thread_and_hands_back_what_waited() {
     // L8, W1, W3.
     let mut chat = signed_in();

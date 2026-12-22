@@ -17,6 +17,7 @@
 - Ctrl+C while the message is only queued behind another turn (its stream said `prompt_queued`, and it has not taken the thread) takes it back out of the queue rather than stopping that turn (D107): `Taken back out of the queue before it ran; the turn ahead of it keeps running.` as a `cancelled` error, exit status 130. One that could not be taken back ends the run at once with a warning that it may still run.
 - The warnings name what went wrong: the backend refused or could not be reached (its reason), did not confirm in time, or the stop request failed inside this client before any answer.
 - A closed output pipe ends the run quietly with status 141, as a shell tool does. `nym list` does the same (`nym list | head` ends quietly with 141; `tests/modes.rs` `a_reader_that_went_away_ends_list_quietly_with_the_shell_status_for_it`), where Python's `list` ends with an unhandled broken-pipe error too.
+- A reader that has stopped reading but is still there (`nym list | less`, never scrolled) does not hold up a signal to `nym list`: the command ends with 128 plus the signal (`tests/modes.rs` `a_signal_ends_list_while_its_reader_has_stopped_reading`). `-m` is still held up by one: a signal, the first Ctrl+C included, is acted on once that reader reads on or goes.
 - Exit status 1 when the turn failed, 0 otherwise.
 
 ## Why

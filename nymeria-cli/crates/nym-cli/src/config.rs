@@ -17,11 +17,13 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use nym_core::text::one_line;
 use nym_render::StatusBarLayout;
 use serde_json::{Map, Value};
 
 use crate::files::io_reason;
 use crate::look::{Appearance, AppearanceEdit, STATUS_BAR_KEY};
+use crate::nearby::same_place;
 use crate::utc::Civil;
 
 /// Token variables, in the order they are tried.
@@ -421,21 +423,22 @@ impl fmt::Display for SaveError {
             Self::UnknownFormat(path) => write!(
                 f,
                 "{} is not in a format nym knows, so it was left unchanged",
-                path.display()
+                shown(path)
             ),
             Self::Io(path, error) => {
-                write!(
-                    f,
-                    "could not write {}: {}",
-                    path.display(),
-                    io_reason(error)
-                )
+                write!(f, "could not write {}: {}", shown(path), io_reason(error))
             }
         }
     }
 }
 
 impl std::error::Error for SaveError {}
+
+/// The path as a message names it: it is the user's text (a variable, or a
+/// home directory).
+fn shown(path: &Path) -> String {
+    one_line(&path.display().to_string())
+}
 
 /// The file as a JSON object: `Ok(None)` when it does not exist, an error
 /// when it exists but is not a version 1 config.
@@ -844,6 +847,10 @@ pub(crate) fn is_port(text: &str) -> bool {
 ///
 /// A variable set in the shell wins over the same variable in an install
 /// env file (deviation D44: the Python client lets the file win).
+///
+/// The saved token goes with the saved login's own spelling of the address,
+/// when another was given for that place: `localhost` may lead to another
+/// program than the `127.0.0.1` it was saved for (D101).
 pub fn resolve(
     flags: &Flags,
     ambient: &Ambient,
@@ -873,6 +880,15 @@ pub fn resolve(
             let key = non_blank(&saved?.api_key)?;
             Some(Sourced::new(key.to_owned(), Source::Saved))
         });
+
+    if let Some(saved) = saved
+        && token
+            .as_ref()
+            .is_some_and(|token| token.source == Source::Saved)
+        && same_place(&saved.api_url, &api_url.value)
+    {
+        api_url.value.clone_from(&saved.api_url);
+    }
 
     let user_id = flag(&flags.user_id, "--user-id")
         .or_else(|| saved.map(|profile| Sourced::new(profile.user_id.clone(), Source::Saved)))
@@ -1096,6 +1112,34 @@ mod tests {
             got.user_id,
             Sourced::new("default".into(), Source::Flag("--user-id")),
             "an explicit default user is still the user's choice"
+        );
+    }
+
+    #[test]
+    fn the_saved_token_keeps_the_address_to_its_own_spelling() {
+        // D101: `localhost` and `127.0.0.1` are one address, and may be two
+        // programs.
+        let (saved_at, given) = ("http://127.0.0.1:8000", "http://localhost:8000");
+        let profile = Profile {
+            api_url: saved_at.into(),
+            ..saved()
+        };
+        let at = |url: &str, token: Option<&str>| {
+            let flags = Flags {
+                api_url: Some(url.into()),
+                api_key: token.map(str::to_owned),
+                ..Flags::default()
+            };
+            resolve(&flags, &ambient(&[]), &EnvFiles::default(), Some(&profile)).api_url
+        };
+        let flag = |url: &str| Sourced::new(url.to_owned(), Source::Flag("--api-url"));
+        assert_eq!(at(given, None), flag(saved_at), "still the flag's choice");
+        // Any other token goes where it was told to, and so does this one
+        // for another place (the parity matrix's CN04).
+        assert_eq!(at(given, Some("nym_flag")), flag(given));
+        assert_eq!(
+            at("http://localhost:8010", None),
+            flag("http://localhost:8010")
         );
     }
 

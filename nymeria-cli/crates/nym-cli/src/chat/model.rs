@@ -40,14 +40,14 @@ use std::time::Duration;
 
 use nym_core::command::{Catalog, SlashPanel};
 use nym_core::composer::{
-    Composer, Context, History, Key, Outcome as KeyOutcome, PasteBursts, paste_text,
+    Action, Composer, Context, History, Key, Outcome as KeyOutcome, PasteBursts, paste_text,
 };
 use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
 use nym_core::state::{
     CommandLevel, Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus,
 };
 use nym_core::steering::{Message, MessageId, Steering, Ticket};
-use nym_core::text::{sanitize, sentence};
+use nym_core::text::{one_line, sanitize, sentence};
 use nym_core::watch::{self, FeedEvent, Watch};
 use nym_protocol::{Delivery, Identity, ThreadOverview, shown_address};
 use nym_render::status::{
@@ -575,7 +575,7 @@ impl Chat {
         let new_thread = new_id();
         let mut chat = Self {
             phase: Phase::Connecting,
-            api_url: sanitize(&shown_address(api_url)).into_owned(),
+            api_url: shown(api_url),
             user_id: "default".to_owned(),
             origin: Origin::default(),
             identity: None,
@@ -912,7 +912,12 @@ impl Chat {
         if let Some(effects) = self.panel_key(&action, now) {
             return effects;
         }
+        let enter = action == Action::Enter;
         let outcome = self.composer.apply(action, &context);
+        if enter && self.composer.text().is_empty() {
+            // Nothing to send, and so nothing wrong with it.
+            self.submit_refused = false;
+        }
         self.outcome(outcome, now)
     }
 
@@ -1111,6 +1116,12 @@ impl Chat {
             ));
         }
         news || phase != Phase::Waiting
+    }
+
+    /// The first connection is at this address: the launch's, or a saved
+    /// login's own spelling of it.
+    pub fn set_address(&mut self, api_url: &str) {
+        self.api_url = shown(api_url);
     }
 
     /// A backend answers at another address on this machine.
@@ -1685,6 +1696,12 @@ fn info(text: &str) -> StatusNotice {
         text: text.to_owned(),
         level: NoticeLevel::Info,
     }
+}
+
+/// A backend's address as the session shows it ([`shown_address`]), on one
+/// line.
+fn shown(api_url: &str) -> String {
+    one_line(&shown_address(api_url))
 }
 
 /// A string field of a payload, cleaned, when it has text.

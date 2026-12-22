@@ -923,6 +923,44 @@ mod tests {
     }
 
     #[test]
+    fn enter_on_an_emptied_draft_ends_the_prompts_error_color() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.composer_width = screen.composer_width();
+        let theme = Theme::default();
+        let mut emu = Emu::new(80, 30);
+        let mut prompt = |chat: &mut Chat| {
+            emu.feed(&screen.frame(chat, ms(50)).bytes);
+            emu.cell_colors(prompt_row(&emu), 0).0
+        };
+        // As in the Python client: an Enter with nothing to send, blanks or
+        // no text at all, is a submit with nothing wrong in it.
+        for blanks in ["", "  "] {
+            for character in "read @gone.txt".chars() {
+                chat.key(Key::char(character), ms(10));
+            }
+            let effects = chat.key(Key::plain(KeyCode::Enter), ms(10));
+            let ticket = effects.iter().find_map(|effect| match effect {
+                Effect::Check { ticket, .. } => Some(*ticket),
+                _ => None,
+            });
+            chat.checked(
+                ticket.expect("the disk is asked"),
+                Err("Attachment not found: gone.txt".to_owned()),
+                ms(20),
+            );
+            chat.composer.load(blanks);
+            assert_eq!(
+                prompt(&mut chat),
+                rgb(theme.prompt_error),
+                "emptying it does not answer it"
+            );
+            chat.key(Key::plain(KeyCode::Enter), ms(30));
+            assert_eq!(prompt(&mut chat), rgb(theme.prompt), "{blanks:?}");
+        }
+    }
+
+    #[test]
     fn a_bar_set_under_the_composer_is_drawn_under_it() {
         let (mut screen, mut chat) = screen_and_chat();
         connect(&mut chat, &[]);

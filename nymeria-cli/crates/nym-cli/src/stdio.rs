@@ -17,6 +17,15 @@ pub fn out(text: &str) -> io::Result<()> {
     stdout.flush()
 }
 
+/// [`out`] on a thread of its own, for a mode that listens for signals
+/// meanwhile: a reader that has stopped reading must not hold one up. A
+/// write nobody waits for any more ends with the process.
+pub async fn out_beside(text: String) -> io::Result<()> {
+    tokio::task::spawn_blocking(move || out(&text))
+        .await
+        .unwrap_or_else(|_| Err(io::Error::other("the write stopped unexpectedly")))
+}
+
 /// Writes one line to standard error. A failure is ignored: there is
 /// nowhere left to report it.
 pub fn err_line(text: &str) {

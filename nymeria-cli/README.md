@@ -376,7 +376,8 @@ named (403), the token is good, but only an admin's can act as somebody else:
 **Where a saved token goes.** `/login` and `/reconnect` send a saved token
 only to the address it was saved for. A launch does send it to the address
 `--api-url` or `NYMERIA_API_URL` names, so pass that backend's own token with
-it.
+it. When that address is the saved one spelled another way (`localhost` for
+`127.0.0.1`), `nym` connects to it as it was saved.
 
 ## What differs from the Python client
 
@@ -415,7 +416,7 @@ ignore them, and after the word `list` they are an error.
 | 1 | An error, a backend that could not be reached included. |
 | 2 | Flags that do not go together, or a terminal the session cannot draw on. |
 | 130 | You stopped `nym -m` with Ctrl+C. The backend is asked to stop the turn. |
-| 128 plus a number | Another signal of that number. The turn of a `nym -m` runs on. (`nym list` and `nym -m` do not hear a signal while what reads their output has stopped reading.) |
+| 128 plus a number | Another signal of that number. The turn of a `nym -m` runs on. (`nym -m` does not hear a signal while what reads its output has stopped reading.) |
 | 141 | What read standard output has gone (`\| head`). An export to a file is written all the same. |
 
 ## Terminals

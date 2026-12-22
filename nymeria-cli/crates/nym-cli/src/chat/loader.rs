@@ -40,9 +40,9 @@ pub enum Update {
     Nearby(String),
     /// The launch cannot go on.
     Fatal(String),
-    /// Connected: the client, the token it carries, and what the model
-    /// takes.
-    Ready(Box<(Client, Sourced<Secret>, Connected)>),
+    /// Connected: the client, the token it carries, what the model takes,
+    /// and the address the connection is at.
+    Ready(Box<(Client, Sourced<Secret>, Connected, String)>),
 }
 
 /// Connects (waiting for a backend that is not there yet), resolves the
@@ -91,10 +91,16 @@ pub async fn load(
             },
         }
     };
-    let settled = settle(live, connection.api_url.source.clone(), Some(&args)).await;
+    let address = live.address(&connection.api_url);
+    let settled = settle(live, address.source, Some(&args)).await;
     let _ = updates.send(match settled.unopened {
         Some(reason) => Update::Fatal(reason),
-        None => Update::Ready(Box::new((settled.client, settled.token, settled.connected))),
+        None => Update::Ready(Box::new((
+            settled.client,
+            settled.token,
+            settled.connected,
+            address.value,
+        ))),
     });
 }
 

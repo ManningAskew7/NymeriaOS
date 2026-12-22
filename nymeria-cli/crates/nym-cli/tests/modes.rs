@@ -250,6 +250,54 @@ fn a_reader_that_went_away_ends_list_quietly_with_the_shell_status_for_it() {
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
 }
 
+/// `nym list | less`, not scrolled, with more output than the pipe holds.
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_list_while_its_reader_has_stopped_reading() {
+    let backend = backend();
+    let listing = json!({"success": true, "markdown": "a thread\n".repeat(200_000)});
+    backend.respond(
+        "POST",
+        "/commands/execute",
+        Reply::json(200, listing.to_string()),
+    );
+    for (signal, status) in [("TERM", 143), ("HUP", 129), ("INT", 130)] {
+        let mut child = Command::new(NYM)
+            .arg("list")
+            .env_clear()
+            .env("HOME", home("stuck-reader"))
+            .env("NYMERIA_API_URL", backend.base_url())
+            .env("NYMERIA_CLI_API_KEY", TOKEN)
+            .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
+            .env("NYM_NEARBY_PORT", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start nym");
+        let mut pipe = child.stdout.take().expect("stdout pipe");
+        let mut first = [0_u8; 1];
+        pipe.read_exact(&mut first).expect("it has begun to write");
+        let sent = Command::new("kill")
+            .args([format!("-{signal}"), child.id().to_string()])
+            .status()
+            .expect("run kill");
+        assert!(sent.success(), "kill -{signal}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let ended = loop {
+            if let Some(status) = child.try_wait().expect("poll nym") {
+                break status;
+            }
+            if Instant::now() > deadline {
+                let _ = child.kill();
+                panic!("{signal}: a reader that has stopped reading held it up");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(ended.code(), Some(status), "{signal}");
+        drop(pipe);
+    }
+}
+
 #[test]
 fn an_escape_sequence_in_the_address_is_not_written_to_the_terminal() {
     let backend = MockBackend::start();
@@ -265,6 +313,62 @@ fn an_escape_sequence_in_the_address_is_not_written_to_the_terminal() {
         "{:?}",
         run.stderr
     );
+}
+
+#[test]
+fn an_address_or_a_path_with_a_line_break_is_written_on_one_line() {
+    let url = "http://127.0.0.1:1/a\nError: a line of its own";
+    let token = [("NYMERIA_CLI_API_KEY", TOKEN)];
+    let arguments = ["--api-url", url, "list"];
+    let run = start_with("address-line-break", &token, &arguments, None).finish();
+    assert_eq!((run.status, run.stdout.as_str()), (1, ""));
+    assert!(
+        run.stderr.starts_with(
+            "Error: Nothing answers at http://127.0.0.1:1/a Error: a line of its own (set by --api-url): "
+        ),
+        "{:?}",
+        run.stderr
+    );
+    assert_eq!(run.stderr.lines().count(), 1, "{:?}", run.stderr);
+
+    // Signed in by this machine's own command, and nowhere to keep it: its
+    // directory is a file.
+    let backend = backend();
+    let home = home("path-line-break");
+    let helper = home.join("nymeria");
+    executable(
+        &helper,
+        "#!/bin/sh\necho nym_from_this_install_0123456789\n",
+    );
+    let blocked = home.join("a\n\u{1b}[31mfile");
+    std::fs::write(&blocked, "").expect("written");
+    backend.respond(
+        "POST",
+        "/commands/execute",
+        Reply::json(200, r#"{"success": true, "markdown": "none"}"#),
+    );
+    let config = blocked.join("cli.json");
+    let run = start_with(
+        "path-line-break",
+        &[
+            ("NYMERIA_API_URL", &backend.base_url()),
+            ("NYMERIA_CLI_HELPER", helper.to_str().expect("a UTF-8 path")),
+            ("NYMERIA_CLI_CONFIG", config.to_str().expect("a UTF-8 path")),
+        ],
+        &["list"],
+        None,
+    )
+    .finish();
+    assert_eq!((run.status, run.stdout.as_str()), (0, "none\n"));
+    assert!(
+        run.stderr
+            .contains("It could not be saved (could not write ")
+            && run.stderr.contains("/a file/cli.json: "),
+        "{:?}",
+        run.stderr
+    );
+    assert_eq!(run.stderr.lines().count(), 1, "{:?}", run.stderr);
+    assert!(!run.stderr.contains('\u{1b}'), "{:?}", run.stderr);
 }
 
 #[test]

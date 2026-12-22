@@ -458,3 +458,21 @@ fn an_answer_before_the_connection_keeps_its_level() {
         Some(Note::Answer { level: CommandLevel::Warning, output }) if output.starts_with("Backend")
     ));
 }
+
+#[test]
+fn doctor_api_gives_an_address_and_a_file_with_a_line_break_one_line_each() {
+    // Neither can be read as a URL, which would drop the break.
+    let mut chat = chat_at("backend.test:x/a\nStatus ok");
+    chat.origin.address = Source::EnvFile {
+        var: "NYMERIA_API_URL",
+        path: "/srv/a\nStatus ok/.env".into(),
+    };
+    chat.stuck("Cannot use the backend address.", false, at(0));
+    run(&mut chat, "/doctor api", at(1));
+    let shown = shown(&chat);
+    assert!(
+        shown.contains("backend.test:x/a Status ok\n")
+            && shown.contains("NYMERIA_API_URL in /srv/a Status ok/.env\n"),
+        "{shown}"
+    );
+}

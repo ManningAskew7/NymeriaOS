@@ -318,3 +318,15 @@ async fn a_launch_that_would_send_a_token_saved_for_another_address_is_told_to_b
     save(&found);
     assert_eq!(hinted(&launch(Some(Source::Saved))).await, plain);
 }
+
+#[test]
+fn a_hint_names_an_address_with_a_line_break_or_an_escape_sequence_on_one_line() {
+    let address = "http://127.0.0.1:8000/a\nError:\u{1b}[31m-own";
+    for hint in [hint(address), hint_for_a_launch(address, true)] {
+        assert!(!hint.contains(['\n', '\u{1b}']), "{hint:?}");
+        assert!(
+            hint.starts_with("A backend answers at http://127.0.0.1:8000/a Error:-own. "),
+            "{hint:?}"
+        );
+    }
+}

@@ -40,7 +40,7 @@ use std::time::Duration;
 
 use nym_core::composer::{History, PasteBursts};
 use nym_core::steering::{MessageId, Ticket};
-use nym_core::text::sanitize;
+use nym_core::text::{one_line, sanitize};
 use nym_protocol::{Client, CommandOutcome, Health, StopOutcome, ThreadOverview, Withdrawal};
 use nym_render::status::{cli_config_command, cli_config_save_failed};
 use nym_term::caps::Platform;
@@ -73,7 +73,7 @@ use crate::files::io_reason;
 use crate::login::{self, Place, Secret};
 use crate::look::{Appearance, AppearanceEdit, Look};
 use crate::pump::{Paint, Pump, resize_policy};
-use crate::signals::{Guarded, is_the_terminals};
+use crate::signals::Guarded;
 use crate::stdio;
 use crate::threads::{self, ThreadRef};
 use crate::turn_io::{self, TurnUpdate};
@@ -257,7 +257,7 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
     chat.config_path = settings
         .cli_config
         .as_deref()
-        .map(|path| sanitize(&path.display().to_string()).into_owned());
+        .map(|path| one_line(&path.display().to_string()));
     chat.user_id.clone_from(&settings.connection.user_id.value);
     chat.origin = settings.connection.origin();
     chat.leave_default = settings
@@ -402,10 +402,8 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
             let ran = loop {
                 tokio::select! {
                     done = &mut work => break done.unwrap_or_else(|_| lost()),
-                    // The terminal sent these to the program too.
-                    number = signals.next() => if is_the_terminals(number) {
-                        signals.ignored();
-                    } else {
+                    // Never one the program was sent (`signals.rs`).
+                    number = signals.next() => {
                         // A pager is asked to end and given a moment to put
                         // back its own screen, then ended; the editor is
                         // left as it was.
@@ -561,7 +559,9 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                         }
                         Some(Update::Fatal(reason)) => break Err(reason),
                         Some(Update::Ready(ready)) => {
-                            let (live, secret, connected) = *ready;
+                            let (live, secret, connected, api_url) = *ready;
+                            chat.set_address(&api_url);
+                            place.api_url = api_url;
                             feed = Some(Feed::start(live.clone()));
                             client = Some(live);
                             token = Some(secret);

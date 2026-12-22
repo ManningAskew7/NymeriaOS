@@ -58,8 +58,7 @@ pub async fn run(settings: &Settings, args: &Args, reference: &str) -> u8 {
 
 /// An export on standard output, ending in a line break. A pipe or a file
 /// gets it exactly; a terminal gets it cleaned, since what people and
-/// programs wrote into a thread would act on it. On a thread of its own: a
-/// reader that has stopped reading must not hold up a signal.
+/// programs wrote into a thread would act on it.
 async fn print(mut text: String) -> io::Result<()> {
     if !text.ends_with('\n') {
         text.push('\n');
@@ -67,9 +66,7 @@ async fn print(mut text: String) -> io::Result<()> {
     if io::stdout().is_terminal() {
         text = sanitize(&text).into_owned();
     }
-    tokio::task::spawn_blocking(move || stdio::out(&text))
-        .await
-        .unwrap_or_else(|_| Err(io::Error::other("the write stopped unexpectedly")))
+    stdio::out_beside(text).await
 }
 
 /// The flags as `/export` takes them: a format named wins over the file's

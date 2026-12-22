@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use nym_core::text::sanitize;
+use nym_core::text::one_line;
 use nym_protocol::{Client, ClientConfig, is_loopback_url};
 
 use crate::config::{
@@ -149,7 +149,7 @@ pub async fn last_words(nearby: &Nearby, connection: &Connection, problem: Probl
 /// with one saved for another address (`needs_token`) the hint asks for a
 /// token along with it.
 fn hint_for_a_launch(address: &str, needs_token: bool) -> String {
-    let address = sanitize(address);
+    let address = one_line(address);
     let token = if needs_token {
         " and a token for it with --api-key (the saved login is for another address)"
     } else {
@@ -163,7 +163,7 @@ fn hint_for_a_launch(address: &str, needs_token: bool) -> String {
 
 /// The hint for an address [`Nearby::look`] found.
 pub fn hint(address: &str) -> String {
-    let address = sanitize(address);
+    let address = one_line(address);
     format!(
         "A backend answers at {address}. If that is the one you meant, /login {address} connects \
          to it."

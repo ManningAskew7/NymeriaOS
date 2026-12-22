@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use nym_core::text::sanitize;
+use nym_core::text::{one_line, sanitize};
 use nym_protocol::{Client, is_loopback_url, shown_address};
 
 use super::loader;
@@ -62,12 +62,15 @@ pub async fn run(link: Link, here: Here) -> Done {
     }
 }
 
-/// `/login`: the token typed, or (on this machine) the one saved for this
-/// very place, proven at `place`; a short-lived one swapped; then, and only
-/// then, saved. A token saved for another address is never tried here: with
-/// none for this one, the answer is to ask for it, and nothing has been sent.
-async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) -> Done {
+/// `/login`: the token typed, proven at the address `asked` for, or (on this
+/// machine) the one saved for this very place, proven at the address it was
+/// saved for, however `asked` spells it; a short-lived one swapped; then,
+/// and only then, saved. A token saved for another address is never tried
+/// here: with none for this one, the answer is to ask for it, and nothing
+/// has been sent.
+async fn login(asked: Place, token: Option<Secret>, first: bool, here: &Here) -> Done {
     let typed = token.is_some();
+    let mut place = asked.clone();
     let token = match token {
         Some(token) => Sourced::new(token, Source::Login),
         None => {
@@ -79,11 +82,14 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
                 .filter(|profile| !profile.api_key.is_empty())
                 .filter(|profile| nearby::same_place(&profile.api_url, &place.api_url));
             match saved {
-                Some(profile) => Sourced::new(Secret::new(profile.api_key), Source::Saved),
+                Some(profile) => {
+                    place.api_url = profile.api_url;
+                    Sourced::new(Secret::new(profile.api_key), Source::Saved)
+                }
                 None => {
                     return (
                         LinkOutcome::AskToken {
-                            place,
+                            place: asked,
                             refused: None,
                         },
                         None,
@@ -103,12 +109,13 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
         }) if place.user_id != "default" => {
             let text = format!(
                 "{message} To use the token's own account, run /login {} --user-id default.",
-                sanitize(&place.api_url)
+                one_line(&place.api_url)
             );
             return (LinkOutcome::Failed(text), None);
         }
         Err(Refusal::Token { status, detail, .. }) if !typed => {
             let refused = Some((status, detail));
+            let place = asked;
             return (LinkOutcome::AskToken { place, refused }, None);
         }
         Err(Refusal::Unreachable(message)) => return here.failed(&place.api_url, message).await,
@@ -137,7 +144,7 @@ async fn login(place: Place, token: Option<Secret>, first: bool, here: &Here) ->
     let mut said = vec![(
         format!(
             "Connected to {} as {}.",
-            sanitize(&place.api_url),
+            one_line(&place.api_url),
             sanitize(&place.user_id)
         ),
         false,
@@ -229,11 +236,12 @@ async fn reconnect(first: bool, here: &Here) -> Done {
             }
         }
         Ok(mut live) => {
+            let address = live.address(&connection.api_url);
             let place = Place {
-                api_url: connection.api_url.value,
+                api_url: address.value,
                 user_id: connection.user_id.value,
             };
-            let from = connection.api_url.source;
+            let from = address.source;
             let mut said = vec![(reconnected(&place), false)];
             if refused.is_some() {
                 let text = format!("The session's token was refused, so {used} was used.");
@@ -249,7 +257,7 @@ async fn reconnect(first: bool, here: &Here) -> Done {
 fn reconnected(place: &Place) -> String {
     format!(
         "Reconnected to {} as {}.",
-        sanitize(&place.api_url),
+        one_line(&place.api_url),
         sanitize(&place.user_id)
     )
 }
@@ -325,7 +333,7 @@ pub fn logout(cli_config: Option<&Path>) -> Result<String, String> {
     match config::sign_out(path) {
         Ok(Some(profile)) => Ok(format!(
             "Logged out: the saved login for {} as {} was removed. {AFTER}",
-            sanitize(&shown_address(&profile.api_url)),
+            one_line(&shown_address(&profile.api_url)),
             sanitize(&profile.user_id)
         )),
         Ok(None) => Ok(format!("Logged out. No saved login was active. {AFTER}")),

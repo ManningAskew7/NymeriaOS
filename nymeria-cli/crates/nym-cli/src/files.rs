@@ -12,7 +12,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
-use nym_core::text::size;
+use nym_core::text::{one_line, size};
 use nym_protocol::without_os_code;
 
 /// The most a saved or read file may hold (Python's cap on a download).
@@ -127,10 +127,8 @@ pub fn expand(path: &str, home: Option<&Path>) -> PathBuf {
 
 /// The path as the answer shows it: absolute, when it can be made so.
 pub fn shown(path: &Path) -> String {
-    std::path::absolute(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .display()
-        .to_string()
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    one_line(&path.display().to_string())
 }
 
 /// The system's reason for a failed file or process step, without the
@@ -315,7 +313,7 @@ pub fn save(dest: &Path, text: &str, force: bool) -> Result<PathBuf, SaveError> 
 /// Reads the file at `path` (the one named, links followed as the user
 /// typed them) as text, at most `limit` bytes. `Err` is the answer.
 pub fn read_text(path: &Path, limit: u64) -> Result<String, String> {
-    let shown = path.display();
+    let shown = one_line(&path.display().to_string());
     if !path.is_file() {
         return Err(format!("There is no file at {shown}."));
     }

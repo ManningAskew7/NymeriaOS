@@ -152,6 +152,12 @@ pub fn size() -> Size {
 /// is what the user's shell needs most and it does not depend on the
 /// terminal reading anything.
 pub fn restore() {
+    undo_modes();
+    leave_raw_mode();
+}
+
+/// Erases the live region and undoes every mode but raw mode.
+fn undo_modes() {
     RESTORING.store(true, Ordering::SeqCst);
     if let Some(mut state) = shared_with_patience()
         && let Some(modes) = state.active.take()
@@ -173,6 +179,10 @@ pub fn restore() {
             console::restore(saved);
         }
     }
+}
+
+/// Puts the terminal's settings back. Waits for nothing.
+fn leave_raw_mode() {
     let _ = crossterm::terminal::disable_raw_mode();
     launch::put_back();
 }
@@ -194,7 +204,10 @@ pub fn restore_or_give_up() {
         restore();
         let _ = done.send(());
     });
-    let _ = restored.recv_timeout(2 * STUCK_WRITE_PATIENCE);
+    if restored.recv_timeout(2 * STUCK_WRITE_PATIENCE).is_err() {
+        // It hangs in the write before this, and this needs no write.
+        leave_raw_mode();
+    }
 }
 
 /// The terminal's settings when the session began. Raw mode is undone to
@@ -331,8 +344,11 @@ impl Terminal {
     pub fn suspend(&self, erase: Frame) {
         self.send(Message::Quiet(erase));
         self.drain();
-        restore();
+        undo_modes();
+        // Before raw mode is left: from then on Ctrl+C is a signal, and the
+        // program's.
         HANDED_OUT.store(true, Ordering::SeqCst);
+        leave_raw_mode();
         write_now(modes::SAVE_CURSOR);
     }
 
@@ -371,8 +387,8 @@ impl Terminal {
     }
 
     fn activate(&self) -> io::Result<()> {
-        HANDED_OUT.store(false, Ordering::SeqCst);
         crossterm::terminal::enable_raw_mode()?;
+        HANDED_OUT.store(false, Ordering::SeqCst);
         let mut state = shared();
         if state.out.is_none() {
             state.out = Some(open_output()?);

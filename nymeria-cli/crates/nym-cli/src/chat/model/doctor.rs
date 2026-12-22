@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use nym_core::command::Owned;
 use nym_core::state::CommandLevel;
-use nym_core::text::sanitize;
+use nym_core::text::{one_line, sanitize};
 use nym_protocol::Health;
 use nym_term::caps::{Clipboard, ColorDepth, Reflow};
 
@@ -58,7 +58,7 @@ impl Chat {
     /// The address, and where it and the token came from: the setting's or
     /// the file's name, never the token.
     fn origin_rows(&self) -> Vec<(&'static str, String)> {
-        let from = |source: &Source| sanitize(&source.to_string()).into_owned();
+        let from = |source: &Source| one_line(&source.to_string());
         vec![
             ("Address", self.api_url.clone()),
             ("Address from", from(&self.origin.address)),

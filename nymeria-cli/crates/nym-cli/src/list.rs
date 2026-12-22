@@ -37,10 +37,11 @@ pub async fn run(settings: &Settings) -> u8 {
         stdio::err_text(&text);
         return FAILED;
     }
-    match stdio::out(&text) {
-        Ok(()) => 0,
-        Err(error) if stdio::is_closed_pipe(&error) => CLOSED_PIPE,
-        Err(error) => app::fail(&format!("Could not print the list: {}.", io_reason(&error))),
+    match app::unless_signalled(&mut signals, stdio::out_beside(text)).await {
+        Err(number) => 128 + number,
+        Ok(Ok(())) => 0,
+        Ok(Err(error)) if stdio::is_closed_pipe(&error) => CLOSED_PIPE,
+        Ok(Err(error)) => app::fail(&format!("Could not print the list: {}.", io_reason(&error))),
     }
 }
 

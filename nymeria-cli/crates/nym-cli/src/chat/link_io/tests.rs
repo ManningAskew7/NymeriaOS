@@ -252,6 +252,57 @@ async fn a_token_saved_for_another_address_is_never_sent_and_one_is_asked_for() 
 }
 
 #[tokio::test]
+async fn the_saved_token_goes_to_its_own_address_however_the_one_typed_spells_it() {
+    // D101: `localhost` and `127.0.0.1` are one address, and may be two
+    // programs.
+    let Some((backend, stranger)) = MockBackend::start_pair() else {
+        return;
+    };
+    for program in [&backend, &stranger] {
+        program.respond("GET", "/health", Reply::json(200, HEALTH));
+        program.respond("GET", "/me", Reply::json(200, ME));
+        program.respond("GET", "/me/tokens", Reply::json(200, NO_TOKENS));
+    }
+    let scratch = Scratch::new("own-address");
+    let saved_at = backend.base_url();
+    let typed = saved_at.replace("127.0.0.1", "localhost");
+    save(&scratch, &saved_at, "nym_saved");
+    let done = run(login_to(&typed, None), here(&scratch, &typed, None)).await;
+    assert_eq!(linked(&done).place.api_url, saved_at, "held from now on");
+    assert_eq!(
+        linked(&done).said[0].0,
+        format!("Connected to {saved_at} as default.")
+    );
+    assert!(bearers(&backend).contains(&"GET /me Bearer nym_saved".to_owned()));
+    assert_eq!(bearers(&stranger), Vec::<String>::new());
+    let saved = CliConfig::load(&scratch.config());
+    assert_eq!(
+        saved.active().map(|profile| profile.api_url.as_str()),
+        Some(saved_at.as_str()),
+        "nor is the saved login moved"
+    );
+
+    // Refused there, another is asked for, for the address typed.
+    backend.respond("GET", "/me", Reply::json(401, r#"{"detail": "expired"}"#));
+    let done = run(login_to(&typed, None), here(&scratch, &typed, None)).await;
+    let LinkOutcome::AskToken { place, refused } = &done.0 else {
+        panic!("{:?}", done.0);
+    };
+    assert_eq!(place.api_url, typed);
+    assert_eq!(refused.as_ref().map(|(status, _)| *status), Some(401));
+
+    // With nothing there, the answer names where it looked.
+    backend.respond("GET", "/health", Reply::hang_up());
+    let done = run(login_to(&typed, None), here(&scratch, &typed, None)).await;
+    let said = failure(&done);
+    assert!(
+        said.starts_with(&format!("Could not connect to {saved_at}: ")),
+        "{said}"
+    );
+    assert_eq!(bearers(&stranger), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn a_reconnect_sends_each_token_only_to_its_own_address() {
     // The session's own to the session's address, the saved login's to the
     // address it was saved for: here two backends.
@@ -510,6 +561,66 @@ async fn reconnect_uses_the_saved_login_and_says_so_without_one() {
         .rfind(|request| request.path == "/me")
         .unwrap();
     assert_eq!(me.header("authorization"), Some("Bearer nym_saved"));
+}
+
+#[tokio::test]
+async fn the_answers_name_an_address_with_a_line_break_on_one_line() {
+    // The launch's address or the saved one, as it was given; the URL
+    // library drops the break.
+    let backend = backend();
+    let scratch = Scratch::new("line-break");
+    backend.respond("GET", "/ab/health", Reply::json(200, HEALTH));
+    backend.respond("GET", "/ab/me", Reply::json(200, ME));
+    let reconnect = async |url: &str| {
+        let at = here(&scratch, url, Some(TOKEN));
+        run(Link::Reconnect { first: false }, at).await
+    };
+    let url = backend.base_url();
+    let done = reconnect(&format!("{url}/a\nb")).await;
+    assert_eq!(
+        linked(&done).said[0].0,
+        format!("Reconnected to {url}/a b as default.")
+    );
+    let done = reconnect("http://127.0.0.1:1/a\nb").await;
+    let said = failure(&done);
+    assert!(
+        said.starts_with("Nothing answers at http://127.0.0.1:1/a b: ") && !said.contains('\n'),
+        "{said:?}"
+    );
+
+    let broken = format!("{url}/a\nb");
+    let login = async |user: &str| {
+        let Link::Login { mut place, .. } = login_to(&broken, None) else {
+            unreachable!("a login");
+        };
+        place.user_id = user.to_owned();
+        let (token, first) = (None, false);
+        let link = Link::Login {
+            place,
+            token,
+            first,
+        };
+        run(link, here(&scratch, &broken, None)).await
+    };
+    save(&scratch, &broken, "nym_saved");
+    assert_eq!(
+        linked(&login("default").await).said[0].0,
+        format!("Connected to {url}/a b as default.")
+    );
+    backend.respond("GET", "/ab/me", Reply::json(403, r#"{"detail": "no"}"#));
+    let done = login("kim").await;
+    let said = failure(&done);
+    assert!(
+        said.contains(&format!("run /login {url}/a b --user-id default.")) && !said.contains('\n'),
+        "{said:?}"
+    );
+    // One that is no URL keeps the break until it is shown.
+    save(&scratch, "backend.test:x/a\nb", "nym_saved");
+    let said = logout(Some(&scratch.config())).expect("logged out");
+    assert!(
+        said.starts_with("Logged out: the saved login for backend.test:x/a b as default "),
+        "{said:?}"
+    );
 }
 
 #[tokio::test]
