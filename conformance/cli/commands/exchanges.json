@@ -25,7 +25,7 @@
         "command": "thread show",
         "data": null,
         "level": "info",
-        "markdown": "### Thread Info\n\nThread ID       thread-1\n  Title           thread-1\n  Pinned          no\n  Platform        cli\n  Model           claude-sonnet-5-5\n  Context         0 / 1,000,000 (0.0%)\n  Callable        no\n  Enabled tools   None\n  Disabled tools  None",
+        "markdown": "### Thread Info\n\nThread ID       thread-1\nTitle           thread-1\nPinned          no\nPlatform        cli\nModel           claude-sonnet-5-5\nContext         0 / 1,000,000 (0.0%)\nCallable        no\nEnabled tools   None\nDisabled tools  None",
         "success": true
       },
       "status": 200
@@ -322,7 +322,7 @@
           }
         },
         "level": "info",
-        "markdown": "### Thinking: on\n\nGlobal     on, effort: high\n  Thread     none (using global)\n  Effective  on, effort: high\n  Supported  low, medium, high, xhigh, max (claude-sonnet-5-5)\nSet with: /think <off|on|low|medium|high|xhigh|max> [global|thread]",
+        "markdown": "### Thinking: on\n\n  Global     on, effort: high\n  Thread     none (using global)\n  Effective  on, effort: high\n  Supported  low, medium, high, xhigh, max (claude-sonnet-5-5)\nSet with: /think <off|on|low|medium|high|xhigh|max> [global|thread]",
         "success": true
       },
       "status": 200
@@ -396,7 +396,7 @@
         "command": "thread show",
         "data": null,
         "level": "info",
-        "markdown": "### Thread Info\n\nThread ID       thread-1\n  Title           corpus-alias\n  Pinned          no\n  Platform        cli\n  Model           claude-sonnet-5-5\n  Context         0 / 1,000,000 (0.0%)\n  Callable        no\n  Enabled tools   None\n  Disabled tools  None",
+        "markdown": "### Thread Info\n\nThread ID       thread-1\nTitle           corpus-alias\nPinned          no\nPlatform        cli\nModel           claude-sonnet-5-5\nContext         0 / 1,000,000 (0.0%)\nCallable        no\nEnabled tools   None\nDisabled tools  None",
         "success": true
       },
       "status": 200
@@ -731,7 +731,7 @@
         "command": "thread show",
         "data": null,
         "level": "info",
-        "markdown": "### Thread Info\n\nThread ID       thread-1\n  Title           corpus-hints\n  Pinned          no\n  Platform        cli\n  Model           claude-sonnet-5-5\n  Context         0 / 1,000,000 (0.0%)\n  Callable        no\n  Enabled tools   None\n  Disabled tools  None",
+        "markdown": "### Thread Info\n\nThread ID       thread-1\nTitle           corpus-hints\nPinned          no\nPlatform        cli\nModel           claude-sonnet-5-5\nContext         0 / 1,000,000 (0.0%)\nCallable        no\nEnabled tools   None\nDisabled tools  None",
         "success": true
       },
       "status": 200
@@ -855,7 +855,7 @@
         "command": "doctor auth",
         "data": null,
         "level": "info",
-        "markdown": "### Auth\n\nSelected user  default\n  Resolved ID    default\n  Display name   Owner\n  Role           admin",
+        "markdown": "### Auth\n\nSelected user  default\nResolved ID    default\nDisplay name   Owner\nRole           admin",
         "success": true
       },
       "status": 200

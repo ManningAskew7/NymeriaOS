@@ -35,8 +35,8 @@ fn names(catalog: &Catalog, line: &str) -> Option<String> {
 
 #[test]
 fn the_recorded_catalogs_are_read_whole() {
-    assert_eq!(catalog("admin").commands().len(), 162);
-    assert_eq!(catalog("user").commands().len(), 138);
+    assert_eq!(catalog("admin").commands().len(), 174);
+    assert_eq!(catalog("user").commands().len(), 149);
     assert!(!catalog("user").is_empty());
     assert!(Catalog::default().is_empty());
     assert!(Catalog::new(&[]).is_empty());
@@ -151,7 +151,9 @@ fn a_member_takes_a_secret_when_a_parameter_is_no_echo() {
             "/auth test",
             "/env set",
             "/provider set",
-            "/settings set"
+            "/settings set",
+            "/triggers create",
+            "/triggers edit"
         ]
     );
 }

@@ -109,6 +109,7 @@ fn after_a_space_the_rows_are_the_subcommands_under_what_was_typed() {
             "/thread compact",
             "/thread config",
             "/thread delete",
+            "/thread history",
             "/thread list",
             "/thread pin",
             "/thread rename",

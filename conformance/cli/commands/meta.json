@@ -1,6 +1,6 @@
 {
   "backend": {
-    "checkout_commit": "ab11c51a",
+    "checkout_commit": "691362d3",
     "version": "0.2.0-beta.8"
   },
   "catalogs": {
@@ -14,7 +14,7 @@
       "request": "GET /commands?actor=user&surface=cli&supports_forms=true"
     }
   },
-  "recorded": "2026-12-20",
+  "recorded": "2026-12-22",
   "scrubbed": {
     "thread": 22
   },
