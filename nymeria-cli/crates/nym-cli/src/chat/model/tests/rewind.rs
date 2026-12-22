@@ -71,7 +71,7 @@ fn run_turn(chat: &mut Chat, now: Duration) {
 }
 
 /// A session whose one exchange, `hello`, ran and is finished.
-fn answered() -> Chat {
+pub(super) fn answered() -> Chat {
     let mut chat = ready();
     submit(&mut chat, "hello", at(10));
     run_turn(&mut chat, at(11));
@@ -104,7 +104,7 @@ fn reply_entry(text: &str) -> Value {
 }
 
 /// The thread's history as the server keeps it after `hello` and its reply.
-fn hello_history() -> Value {
+pub(super) fn hello_history() -> Value {
     json!([
         user("earlier", "m-earlier"),
         reply_entry("yes"),

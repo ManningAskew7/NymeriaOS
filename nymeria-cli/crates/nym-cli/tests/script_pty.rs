@@ -4,7 +4,9 @@
 //! shows its command's first line, the command reads the session on its
 //! input, one that hangs is killed with what it started while the session
 //! goes on, and every way out (quit, Ctrl+D, a signal) kills the commands
-//! still running and restores the terminal. A panic is the runner's own
+//! still running and restores the terminal. The summary line of a turn shows
+//! what a command gave when the turn ended, also when it is drawn again
+//! (SB33). A panic is the runner's own
 //! test (`chat/script_io.rs`): this binary cannot be made to panic.
 
 #![cfg(unix)]
@@ -14,7 +16,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{MockBackend, Reply};
+use nym_testkit::backend::{EventScript, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
@@ -201,6 +203,72 @@ fn a_script_segment_an_agent_pushes_is_refused_and_never_runs() {
     session.send(b"/statusbar set under \"script:printf '%s-%s\\n' LOCAL RAN\"\r");
     session.wait_for_text("LOCAL-RAN", WAIT);
     assert!(!home.join("pushed").exists());
+    session.send(b"\x04");
+    session.wait_for_text("exit=0", WAIT);
+}
+
+/// The summary lines on screen, each without its turn's length.
+fn summary_lines(session: &PtySession) -> Vec<String> {
+    session
+        .emu()
+        .all_text()
+        .iter()
+        .filter(|row| row.trim_start().starts_with('❋'))
+        .filter_map(|row| row.rsplit_once(" · "))
+        .map(|(script, _)| script.trim().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_turns_summary_line_keeps_what_the_command_gave_when_the_turn_ended() {
+    let test = "script-summary";
+    let home = fresh_home(test);
+    let value = home.join("value");
+    std::fs::write(&value, "VALUE-ONE\n").expect("write");
+    let command = "script:cat \"$HOME/value\"";
+    std::fs::write(
+        home.join("cli.json"),
+        json!({"status_bar": {"under_prompt": [command], "turn": [command, "turn_time"]}})
+            .to_string(),
+    )
+    .expect("seed cli.json");
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let reply = [
+        json!({"type": "turn_started", "turn_id": "turn-1", "thread_id": "thread-1", "seq": 1}),
+        json!({"type": "response", "content": "Noted.", "thread_id": "thread-1", "seq": 2}),
+        json!({"type": "done", "thread_id": "thread-1", "model": "model-x", "seq": 3}),
+    ]
+    .iter()
+    .fold(EventScript::new(), |script, event| {
+        script.payload(Duration::ZERO, event.to_string())
+    });
+    backend.respond("POST", "/chat", Reply::events(reply));
+    let mut session = open(test, &backend);
+
+    // On hand once the bar under the composer shows it.
+    session.wait_for_text("VALUE-ONE", WAIT);
+    session.send(b"first\r");
+    until("the first summary line", || {
+        summary_lines(&session).len() == 1
+    });
+    assert_eq!(summary_lines(&session), ["❋ VALUE-ONE"]);
+
+    std::fs::write(&value, "VALUE-TWO\n").expect("write");
+    session.wait_for_text("VALUE-TWO", WAIT);
+    session.send(b"second\r");
+    until("the second summary line", || {
+        summary_lines(&session).len() == 2
+    });
+    assert_eq!(summary_lines(&session), ["❋ VALUE-ONE", "❋ VALUE-TWO"]);
+
+    // Drawn again: each turn with its own.
+    session.send(b"/redraw\r");
+    session.wait_for("the replay", WAIT, |emu| {
+        emu.count("before the client") == 0
+    });
+    session.wait_for_text(IDLE_BAR, WAIT);
+    assert_eq!(summary_lines(&session), ["❋ VALUE-ONE", "❋ VALUE-TWO"]);
     session.send(b"\x04");
     session.wait_for_text("exit=0", WAIT);
 }

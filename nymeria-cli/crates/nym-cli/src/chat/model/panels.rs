@@ -10,13 +10,14 @@
 //! closes it until the draft changes. With a form open the composer's text
 //! is the form's filter or value (a prompt's form takes none): the chat
 //! draft is put aside when the form opens and comes back when it closes,
-//! with whatever was handed back while it was open, a secret step is
-//! masked, and nothing typed in any step reaches the history.
+//! its caret where it was, with whatever was handed back while it was open;
+//! a secret step is masked, and nothing typed in any step reaches the
+//! history.
 
 use std::time::Duration;
 
 use nym_core::command::{Enter, OnEnter, usage_hint};
-use nym_core::composer::{Action, Context, Outcome as KeyOutcome, restored};
+use nym_core::composer::{Action, Context, Draft, Outcome as KeyOutcome};
 use nym_core::form::{Form, Input, Submit};
 use nym_core::prompt::Prompt;
 use nym_core::state::{CommandExchange, CommandLevel};
@@ -35,7 +36,7 @@ pub(in crate::chat) struct OpenForm {
     pub(super) id: u64,
     /// The chat draft put aside when the form (or the chain it belongs to)
     /// opened.
-    stash: String,
+    stash: Draft,
     /// A question of this client's own: what is typed never goes to the
     /// server as a command.
     pub(super) local: Option<Local>,
@@ -61,8 +62,7 @@ impl OpenForm {
     /// `texts` join the chat draft put aside, as the composer joins what it
     /// is handed back; returns how many.
     pub(super) fn hand_back(&mut self, texts: &[String]) -> usize {
-        let (draft, count) = restored(&self.stash, texts);
-        self.stash = draft;
+        let count = self.stash.restore(texts);
         if let Some(Local::Leave { returned }) = &mut self.local {
             returned.extend(
                 texts
@@ -89,10 +89,10 @@ impl Chat {
 
     /// Text typed into the chat draft that reached it only after the open
     /// form put it aside (keys the paste detector held): it joins the
-    /// draft, at its end.
+    /// draft where it was typed, at the caret.
     pub(super) fn join_put_aside(&mut self, text: &str) {
         if let Some(open) = &mut self.form {
-            open.stash.push_str(text);
+            open.stash.insert(text);
         }
     }
 
@@ -348,7 +348,7 @@ impl Chat {
                 }
                 open.stash
             }
-            None => self.composer.text().to_owned(),
+            None => self.composer.draft(),
         };
         self.composer.load("");
         self.forms_opened += 1;
@@ -360,21 +360,31 @@ impl Chat {
         });
     }
 
+    /// Whether the chat draft has nothing to lose: the composer's (or the
+    /// history entry it shows), or, while a form has the composer, the one
+    /// it put aside.
+    pub(super) fn draft_is_blank(&self) -> bool {
+        match &self.form {
+            Some(open) => open.stash.is_blank(),
+            None => self.composer.text().trim().is_empty(),
+        }
+    }
+
     /// Puts `text` in place of the chat draft: the composer's, or, while a
     /// form has the composer, the one it put aside. A form's own field is
     /// never touched.
     pub(super) fn set_draft(&mut self, text: &str) {
         match &mut self.form {
-            Some(open) => text.clone_into(&mut open.stash),
+            Some(open) => open.stash = Draft::new(text),
             None => self.composer.set_text(text),
         }
     }
 
     /// Closes the open form: the step's value goes and the chat draft comes
-    /// back, with nothing to undo.
+    /// back, its caret where it was, with nothing to undo.
     pub(super) fn close_form(&mut self) -> Option<OpenForm> {
         let open = self.form.take()?;
-        self.composer.load(&open.stash);
+        self.composer.take_back(&open.stash);
         Some(open)
     }
 

@@ -323,6 +323,7 @@ fn entry() -> impl Strategy<Value = Entry> {
                     outcome,
                     model,
                     context_stats: stats,
+                    scripts: Vec::new(),
                 })
             }),
         exchange().prop_map(Entry::Command),
@@ -884,6 +885,7 @@ proptest! {
             outcome: Outcome::Cancelled,
             model: texts[3].clone(),
             context_stats: stats,
+            scripts: input.scripts.clone(),
         };
         if let Some(line) = turn_summary(&summary, layout.as_deref(), &ctx) {
             check_rows(&[line], width, "turn summary");

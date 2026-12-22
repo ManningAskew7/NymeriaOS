@@ -140,6 +140,8 @@ pub struct Session {
     pub context_attached: Option<String>,
     /// Workspace artifacts announced in the session.
     pub artifacts: Vec<Artifact>,
+    /// [`Self::set_scripts`].
+    scripts: Vec<(String, String)>,
     /// Tool calls of the running turn, by id in arrival order.
     active_tools: Vec<ToolStep>,
     next_local_id: u64,
@@ -207,6 +209,16 @@ impl Session {
             thread_id,
             ..Self::default()
         }
+    }
+
+    /// What the status bar's `script:` commands show now, `(command,
+    /// line)`. A turn keeps what they show when it ends, for its summary
+    /// line, which is printed again on a replay.
+    pub fn set_scripts(&mut self, lines: &[(String, String)]) {
+        self.scripts = lines
+            .iter()
+            .map(|(command, line)| (command.clone(), clean(line)))
+            .collect();
     }
 
     /// The working set of the reducer: entries from the last compaction
@@ -1216,6 +1228,7 @@ impl Session {
             outcome: self.turn.outcome,
             model: self.model.clone(),
             context_stats: self.context_stats.clone(),
+            scripts: self.scripts.clone(),
         });
         let at = self.insert_under_reply(index, summary);
         if !at_done {

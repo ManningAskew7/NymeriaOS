@@ -131,6 +131,10 @@ fn any_action() -> impl Strategy<Value = Action> {
             Action::BufferEnd,
             Action::Up,
             Action::Down,
+            Action::HistoryOlder,
+            Action::HistoryNewer,
+            Action::HistoryOldest,
+            Action::HistoryDraft,
             Action::Backspace,
             Action::Delete,
             Action::DeleteOrExit,
@@ -141,6 +145,10 @@ fn any_action() -> impl Strategy<Value = Action> {
             Action::KillWordForward,
             Action::Yank,
             Action::YankPop,
+            Action::Transpose,
+            Action::CaseWord(WordCase::Upper),
+            Action::CaseWord(WordCase::Lower),
+            Action::CaseWord(WordCase::Capital),
             Action::Undo,
             Action::Redo,
             Action::Interrupt,
@@ -162,6 +170,9 @@ enum Step {
     Act(Action),
     SetText(String),
     Load(String),
+    /// A form opens and closes: the draft goes aside, takes what was still
+    /// typed for it, and comes back.
+    PutAside(String),
     Restore(Vec<String>),
     /// Candidates for the `@path` token under the caret, if any.
     Show(Vec<String>),
@@ -177,6 +188,7 @@ fn step() -> impl Strategy<Value = Step> {
         12 => any_action().prop_map(Step::Act),
         1 => raw_text(6).prop_map(Step::SetText),
         1 => raw_text(6).prop_map(Step::Load),
+        1 => raw_text(4).prop_map(Step::PutAside),
         1 => vec(raw_text(5), 0..3).prop_map(Step::Restore),
         1 => vec(raw_text(5), 0..4).prop_map(Step::Show),
         1 => any::<bool>().prop_map(Step::Finish),
@@ -223,6 +235,10 @@ fn edit() -> impl Strategy<Value = Edit> {
             Action::Delete,
             Action::BufferStart,
             Action::BufferEnd,
+            Action::Transpose,
+            Action::CaseWord(WordCase::Upper),
+            Action::CaseWord(WordCase::Lower),
+            Action::CaseWord(WordCase::Capital),
         ])
         .prop_map(Edit::Act),
     ]
@@ -260,7 +276,60 @@ impl Draft {
             }
             Edit::Act(Action::BufferStart) => self.caret = 0,
             Edit::Act(Action::BufferEnd) => self.caret = self.pieces.len(),
+            Edit::Act(Action::Transpose) => self.transpose(),
+            Edit::Act(Action::CaseWord(case)) => self.case_word(*case),
             Edit::Act(_) => {}
+        }
+    }
+
+    fn transpose(&mut self) {
+        let at_line_end = self
+            .pieces
+            .get(self.caret)
+            .is_none_or(|piece| piece == "\n");
+        let second = self.caret - usize::from(at_line_end && self.caret > 0);
+        if second > 0 {
+            self.pieces.swap(second - 1, second);
+            self.caret = second + 1;
+        }
+    }
+
+    /// Over the white space, then one run of letters, one of full stops, or
+    /// one large paste, which keeps its case.
+    fn case_word(&mut self, case: WordCase) {
+        let kind = |piece: &str| match piece {
+            " " | "\n" => 0,
+            "." => 1,
+            piece if piece.len() == 1 => 2,
+            _ => 3,
+        };
+        while self
+            .pieces
+            .get(self.caret)
+            .is_some_and(|piece| kind(piece) == 0)
+        {
+            self.caret += 1;
+        }
+        let Some(run) = self.pieces.get(self.caret).map(|piece| kind(piece)) else {
+            return;
+        };
+        let start = self.caret;
+        while let Some(piece) = self
+            .pieces
+            .get_mut(self.caret)
+            .filter(|piece| kind(piece) == run)
+        {
+            self.caret += 1;
+            if run == 3 {
+                break;
+            }
+            let upper =
+                case == WordCase::Upper || (case == WordCase::Capital && self.caret == start + 1);
+            *piece = if upper {
+                piece.to_uppercase()
+            } else {
+                piece.to_lowercase()
+            };
         }
     }
 
@@ -504,6 +573,20 @@ proptest! {
                     prop_assert!(!composer.clone().buffer.undo(), "a load left something to undo");
                     prop_assert!(!composer.browsing_history() && composer.search_status().is_none());
                     prop_assert!(composer.completion_menu().is_none());
+                }
+                Step::PutAside(typed) => {
+                    let (before, caret) = (composer.text().to_owned(), composer.caret());
+                    let mut draft = composer.draft();
+                    composer.load("step");
+                    draft.insert(&typed);
+                    composer.take_back(&draft);
+                    let (head, tail) = before.split_at(caret);
+                    let typed = clean(&typed);
+                    prop_assert_eq!(composer.text(), format!("{head}{typed}{tail}"));
+                    // After what was typed, or after the cluster that text
+                    // is part of now.
+                    prop_assert!(composer.caret() >= caret + typed.len());
+                    prop_assert!(!composer.clone().buffer.undo(), "taking back left something to undo");
                 }
                 Step::Restore(texts) => {
                     let before = composer.text().to_owned();

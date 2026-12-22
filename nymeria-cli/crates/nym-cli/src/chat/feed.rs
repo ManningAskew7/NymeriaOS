@@ -1,8 +1,10 @@
-//! The account's event feed, listened to for signals only: a thread's new
-//! title, an agent's request to change this client's status bar, a prompt
-//! waiting for the user's approval. Turns this client did not start also
-//! pass by here; drawing them is a later milestone, and the model ignores
-//! them.
+//! The account's event feed: a thread's new title, an agent's request to
+//! change this client's status bar, a prompt waiting for the user's
+//! approval (which opens a form), and turns this client did not start. One
+//! of those on the open thread is the watcher's (`model/watching.rs`): it
+//! attaches to the turn's own stream, and draws a task from the events here
+//! only when there is no such stream. What other threads do changes nothing
+//! on screen but a prompt's notice.
 //!
 //! The listener is one task. It connects, forwards each event, and when the
 //! stream ends for any reason connects again, waiting longer each time the

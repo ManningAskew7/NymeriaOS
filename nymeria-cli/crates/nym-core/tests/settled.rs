@@ -486,9 +486,35 @@ fn a_finished_turn_records_its_summary_once() {
                 .as_object()
                 .cloned()
                 .unwrap_or_default(),
+            scripts: Vec::new(),
         }
     );
     assert!(matches!(session.transcript[2], Entry::TurnSummary(_)));
+}
+
+#[test]
+fn a_turn_keeps_what_the_script_segments_showed_when_it_ended() {
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    let shows = |session: &mut Session, line: &str| {
+        session.set_scripts(&[("branch.sh".to_owned(), line.to_owned())]);
+    };
+    shows(&mut session, "before");
+    session.start_turn("one", Vec::new(), secs(1));
+    feed(&mut session, json!({"type": "response", "content": "a"}));
+    shows(&mut session, "at the \u{1b}[31mend\u{1b}[0m\u{7}");
+    feed(&mut session, json!({"type": "done", "model": "m"}));
+    // The next run of the command is the next turn's.
+    shows(&mut session, "later");
+    session.start_turn("two", Vec::new(), secs(5));
+    feed(&mut session, json!({"type": "response", "content": "b"}));
+    feed(&mut session, json!({"type": "done", "model": "m"}));
+
+    let kept: Vec<_> = summaries(&session)
+        .iter()
+        .map(|summary| summary.scripts.clone())
+        .collect();
+    let line = |text: &str| vec![("branch.sh".to_owned(), text.to_owned())];
+    assert_eq!(kept, [line("at the end"), line("later")]);
 }
 
 #[test]

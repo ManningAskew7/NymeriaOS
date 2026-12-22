@@ -21,6 +21,7 @@ use std::ops::Range;
 
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 
+use super::keymap::WordCase;
 use super::paste::{self, MARK, Paste, Views};
 
 /// Text with a caret and an undo history.
@@ -264,6 +265,60 @@ impl Buffer {
     /// step, caret after the new text, and returns what the range held.
     pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> Cut {
         self.replace(range, text, Vec::new(), None)
+    }
+
+    /// Swaps the graphemes on either side of the caret, at the end of a line
+    /// the last two, and puts the caret after both. A large paste moves
+    /// whole. Nothing happens at the start of the text.
+    pub fn transpose(&mut self) {
+        let at_line_end = line_end(&self.text, self.caret) == self.caret;
+        let middle = if at_line_end {
+            prev_boundary(&self.text, self.caret)
+        } else {
+            self.caret
+        };
+        if middle == 0 {
+            return;
+        }
+        let start = prev_boundary(&self.text, middle);
+        let end = next_boundary(&self.text, middle);
+        let mut swapped = self.held(middle..end);
+        let before = self.held(start..middle);
+        swapped.text.push_str(&before.text);
+        swapped.pastes.extend(before.pastes);
+        self.rewrite(start..end, swapped);
+    }
+
+    /// Changes the case of the text from the caret to the end of the word
+    /// and puts the caret after it.
+    pub fn case_word(&mut self, case: WordCase) {
+        let range = self.caret..word_end_after(&self.text, self.caret);
+        let mut word = self.held(range.clone());
+        word.text = match case {
+            WordCase::Upper => word.text.to_uppercase(),
+            WordCase::Lower => word.text.to_lowercase(),
+            WordCase::Capital => capitalized(&word.text),
+        };
+        self.rewrite(range, word);
+    }
+
+    /// Replaces a range with `into` as one undo step, caret after it. When
+    /// the range holds that already only the caret moves, so no undo step
+    /// changes nothing.
+    fn rewrite(&mut self, range: Range<usize>, into: Cut) {
+        if self.held(range.clone()) == into {
+            self.set_caret(range.end);
+        } else {
+            self.replace(range, &into.text, into.pastes, None);
+        }
+    }
+
+    /// What a range holds: its own text and the pastes behind its marks.
+    fn held(&self, range: Range<usize>) -> Cut {
+        let first = paste::marks(&self.text[..range.start]);
+        let text = self.text[range].to_owned();
+        let pastes = self.pastes[first..first + paste::marks(&text)].to_vec();
+        Cut { text, pastes }
     }
 
     /// Replaces the whole text with plain text as one undo step and puts the
@@ -534,6 +589,23 @@ pub(crate) fn word_end_after(text: &str, pos: usize) -> usize {
         }
     }
     end
+}
+
+/// `text` in lower case, but for each letter after anything that is neither a
+/// letter nor a digit (readline's rule: `3rd` stays, `foo_bar` becomes
+/// `Foo_Bar`).
+fn capitalized(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut inside = false;
+    for grapheme in text.to_lowercase().graphemes(true) {
+        if inside {
+            out.push_str(grapheme);
+        } else {
+            out.push_str(&grapheme.to_uppercase());
+        }
+        inside = grapheme.chars().next().is_some_and(char::is_alphanumeric);
+    }
+    out
 }
 
 #[cfg(test)]

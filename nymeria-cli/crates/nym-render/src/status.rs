@@ -616,7 +616,7 @@ pub enum Activity {
     Busy,
     Working {
         phase: ActivityPhase,
-        /// Time in this phase.
+        /// Time since the turn started, in every phase (D186).
         elapsed: Duration,
         /// Extra words after the time (`thread lock: holder` while queued).
         detail: String,
@@ -929,6 +929,7 @@ pub fn turn_summary(
             duration,
             outcome: summary.outcome,
         }),
+        scripts: summary.scripts.clone(),
         ..StatusInput::default()
     };
     let (glyph, separator) = if ctx.caps.unicode {

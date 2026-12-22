@@ -1313,7 +1313,7 @@ fn a_turn_waiting_for_a_lock_nobody_is_named_for_says_only_that_it_waits() {
         Activity::Working {
             phase: ActivityPhase::Waiting,
             elapsed: at(1000),
-            detail: String::new(),
+            detail: "thread lock".to_owned(),
         }
     );
 }
@@ -1472,12 +1472,15 @@ fn a_stop_answered_stopping_ends_the_wait_for_the_turn_to_show_itself() {
 }
 
 mod attach;
+mod bar;
 mod commands;
 mod crossings;
+mod forms;
 mod lane;
 mod own;
 mod pastes;
 mod prompts;
+mod refused;
 mod rewind;
 mod steering;
 mod watching;

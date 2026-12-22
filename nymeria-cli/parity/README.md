@@ -173,6 +173,10 @@ is judged.
 | [D182](deviations/D182-a-dumb-terminal-is-refused.md) | Modes | A dumb or unset `TERM` is refused before anything is drawn, exit 2, naming `-m` and `list` |
 | [D183](deviations/D183-sync-output-switches-the-frame-brackets.md) | Terminal | `NYMERIA_CLI_SYNC_OUTPUT` takes Python's spellings and switches the frame brackets; no probe |
 | [D184](deviations/D184-the-window-title-on-windows-and-its-cleaning.md) | Terminal | The window title is left alone on Windows; a title's escape sequences are removed whole |
+| [D185](deviations/D185-emacs-keys-not-carried-over.md) | Input | prompt_toolkit's rarer emacs keys (macros, counts, the mark, last arguments, quoted insert and more) do nothing; Alt+C leaves `3rd` as it is |
+| [D186](deviations/D186-the-activity-time-is-the-turns.md) | Status bar | The time beside the activity is the turn's in every phase |
+| [D187](deviations/D187-a-refused-message-never-joins-a-draft.md) | Background turns | A message the provider refused comes back as typed into a blank draft only; else a notice says Up finds it |
+| [D188](deviations/D188-which-editor-opens-when-none-is-set.md) | Input | With no editor set, the usual ones are looked up on the `PATH` (Notepad on Windows); a configured one that fails is reported, and so is having none |
 
 ## Open gaps
 

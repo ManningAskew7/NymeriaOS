@@ -46,8 +46,10 @@ pub struct FormView {
     pub active_tab: usize,
     /// What the active tab holds.
     pub body: FormBody,
-    /// The server's own footer, drawn instead of the default keys (but
-    /// never while `busy`). Empty: the default for the body.
+    /// The session's words for the footer (the server's own, or the step's
+    /// default), drawn instead of the panel's keys but never while `busy`.
+    /// They may use the Unicode key glyphs: an ASCII terminal gets them
+    /// spelled out here. Empty: the panel's keys for the body.
     pub footer_hint: String,
     /// Submitted and waiting for the server: the panel is a frozen
     /// snapshot and its footer says so.
@@ -501,7 +503,11 @@ impl Draw<'_> {
         let text = if view.busy {
             format!("Working{}{dot}Esc dismiss", g.ellipsis)
         } else if !hint.is_empty() {
-            hint
+            if dot.is_ascii() {
+                ascii_keys(&hint)
+            } else {
+                hint
+            }
         } else {
             match &view.body {
                 FormBody::Action { .. } if single => format!("Enter run{dot}Esc close"),
@@ -524,4 +530,20 @@ impl Draw<'_> {
         };
         self.quiet(&text)
     }
+}
+
+/// A footer's words for an ASCII terminal: the glyphs this panel draws keys
+/// with spelled as its own ASCII footers spell them, `?` for any other
+/// character outside ASCII.
+fn ascii_keys(hint: &str) -> String {
+    let mut out = hint.to_owned();
+    for (glyph, word) in [
+        (UNICODE.up_down, ASCII.up_down),
+        (UNICODE.left_right, ASCII.left_right),
+        (UNICODE.dot, ASCII.dot),
+        (UNICODE.ellipsis, ASCII.ellipsis),
+    ] {
+        out = out.replace(glyph, word);
+    }
+    out.replace(|c: char| !c.is_ascii(), "?")
 }

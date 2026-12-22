@@ -422,6 +422,30 @@ fn ascii_terminals_get_ascii_marks_arrows_and_keys() {
 }
 
 #[test]
+fn a_footer_handed_over_in_unicode_is_spelled_out_on_an_ascii_terminal() {
+    let footer = |hint: &str, caps| {
+        let mut view = model_form();
+        view.footer_hint = hint.to_owned();
+        texts(&draw_with(&view, 80, 20, caps)).pop().unwrap()
+    };
+    let tabbed = "←→ tab · Enter apply · Esc cancel";
+    assert_eq!(
+        footer(tabbed, ASCII),
+        "Left/Right tab - Enter apply - Esc cancel"
+    );
+    assert_eq!(footer(tabbed, UNICODE), tabbed);
+    assert_eq!(
+        footer("↑↓ move · wait… · Esc close", ASCII),
+        "Up/Down move - wait... - Esc close"
+    );
+    // A character this panel has no word for.
+    assert_eq!(
+        footer("⏎ garder · Esc fermé", ASCII),
+        "? garder - Esc ferm?"
+    );
+}
+
+#[test]
 fn server_text_in_the_form_is_cleaned_before_it_is_drawn() {
     let dirty = |word: &str| format!("{word}\u{1b}[2J\u{202e}\u{1b}]8;;https://evil.example\u{7}");
     let view = FormView {

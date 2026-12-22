@@ -55,8 +55,8 @@ impl BitOr for Modifiers {
 }
 
 /// The key itself, without modifiers. Covers every key `nym-term`'s input
-/// stream reports; the composer leaves Page Up, Page Down and the function
-/// keys unbound, so the app may give them meaning before or after it.
+/// stream reports; the composer leaves the function keys unbound, so the
+/// app may give them meaning before or after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KeyCode {
     /// A character key. Control chords arrive as the letter with
@@ -158,6 +158,14 @@ pub enum Action {
     /// Next row; from the last row, the next newer history entry, and from
     /// the draft, a request to recall queued messages.
     Down,
+    /// Page Up: the next older history entry, wherever the caret is.
+    HistoryOlder,
+    /// Page Down: the next newer history entry, the draft after the newest.
+    HistoryNewer,
+    /// Alt+<: the oldest history entry.
+    HistoryOldest,
+    /// Alt+>: the draft a walk through history set aside.
+    HistoryDraft,
     /// Delete the grapheme before the caret.
     Backspace,
     /// Delete the grapheme after the caret.
@@ -176,6 +184,12 @@ pub enum Action {
     KillWordForward,
     Yank,
     YankPop,
+    /// Ctrl+T: swap the graphemes on either side of the caret, at the end of
+    /// a line the last two.
+    Transpose,
+    /// Alt+U, Alt+L and Alt+C: rewrite the letters from the caret to the end
+    /// of the word (the one Alt+F moves over) and move past it.
+    CaseWord(WordCase),
     Undo,
     Redo,
     /// Ctrl+C: clear the buffer when idle, otherwise ask the app to interrupt.
@@ -193,6 +207,16 @@ pub enum Action {
     SearchForward,
     Redraw,
     OpenEditor,
+}
+
+/// How [`Action::CaseWord`] rewrites a word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WordCase {
+    Upper,
+    Lower,
+    /// The first letter after anything that is neither a letter nor a digit
+    /// upper-case, the others lower-case.
+    Capital,
 }
 
 /// Whether a character key with `mods` types its character: with no
@@ -258,6 +282,9 @@ impl Keymap {
             KeyCode::End if mods.ctrl => Action::BufferEnd,
             KeyCode::End => Action::LineEnd,
             KeyCode::Escape => Action::Escape,
+            // With a modifier they are often the terminal's own.
+            KeyCode::PageUp if mods == Modifiers::NONE => Action::HistoryOlder,
+            KeyCode::PageDown if mods == Modifiers::NONE => Action::HistoryNewer,
             KeyCode::PageUp | KeyCode::PageDown | KeyCode::Function(_) => Action::None,
         }
     }
@@ -277,6 +304,15 @@ impl Keymap {
             'y' => Action::YankPop,
             // Redo where Ctrl+Shift+Z arrives as the same byte as Ctrl+Z.
             'z' => Action::Redo,
+            'u' => Action::CaseWord(WordCase::Upper),
+            'l' => Action::CaseWord(WordCase::Lower),
+            'c' => Action::CaseWord(WordCase::Capital),
+            '<' => Action::HistoryOldest,
+            '>' => Action::HistoryDraft,
+            // The kitty protocol names the key without its Shift: these are
+            // `<` and `>` as a US keyboard types them.
+            ',' if mods.shift => Action::HistoryOldest,
+            '.' if mods.shift => Action::HistoryDraft,
             _ => Action::None,
         }
     }
@@ -304,6 +340,7 @@ impl Keymap {
             'p' => Action::Up,
             'r' => Action::SearchBackward,
             's' => Action::SearchForward,
+            't' => Action::Transpose,
             'u' => Action::KillLineStart,
             'w' => Action::KillBigWordBack,
             'x' => {
@@ -434,6 +471,37 @@ mod tests {
             Action::Backspace,
             "byte 0x08 is backspace"
         );
+    }
+
+    #[test]
+    fn the_page_keys_walk_history_only_without_a_modifier() {
+        assert_eq!(map(Key::plain(KeyCode::PageUp)), Action::HistoryOlder);
+        assert_eq!(map(Key::plain(KeyCode::PageDown)), Action::HistoryNewer);
+        for mods in [Modifiers::SHIFT, Modifiers::CTRL, Modifiers::ALT] {
+            assert_eq!(map(Key::new(KeyCode::PageUp, mods)), Action::None);
+            assert_eq!(map(Key::new(KeyCode::PageDown, mods)), Action::None);
+        }
+    }
+
+    #[test]
+    fn the_ends_of_history_have_a_spelling_for_every_terminal() {
+        let shifted = Modifiers::ALT | Modifiers::SHIFT;
+        for key in [
+            Key::alt('<'),
+            Key::new(KeyCode::Char('<'), shifted),
+            Key::new(KeyCode::Char(','), shifted),
+        ] {
+            assert_eq!(map(key.clone()), Action::HistoryOldest, "{key:?}");
+        }
+        for key in [
+            Key::alt('>'),
+            Key::new(KeyCode::Char('>'), shifted),
+            Key::new(KeyCode::Char('.'), shifted),
+        ] {
+            assert_eq!(map(key.clone()), Action::HistoryDraft, "{key:?}");
+        }
+        assert_eq!(map(Key::alt(',')), Action::None);
+        assert_eq!(map(Key::alt('.')), Action::None);
     }
 
     #[test]

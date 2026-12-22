@@ -205,13 +205,93 @@ fn up_walks_history_from_the_first_row_and_down_brings_the_draft_back() {
 }
 
 #[test]
+fn page_up_and_page_down_walk_history_from_any_row_and_keep_the_draft() {
+    let mut c = with_history(&["older", "newer\nof two rows"]);
+    c.set_text("one\ntwo");
+    press(&mut c, key(KeyCode::Left));
+    // Up would first cross the draft's own rows.
+    assert_eq!(press(&mut c, key(KeyCode::PageUp)), Outcome::None);
+    assert_eq!(c.text(), "newer\nof two rows");
+    assert!(c.browsing_history());
+    press(&mut c, key(KeyCode::PageUp));
+    assert_eq!(c.text(), "older");
+    press(&mut c, key(KeyCode::PageUp));
+    assert_eq!(c.text(), "older", "nothing older");
+    press(&mut c, key(KeyCode::PageDown));
+    assert_eq!(c.text(), "newer\nof two rows");
+    // From its first row: Down would go to the second.
+    assert_eq!(press(&mut c, key(KeyCode::PageDown)), Outcome::None);
+    assert_eq!(state(&c), ("one\ntwo", 6), "the draft and its caret");
+    assert!(!c.browsing_history());
+    assert_eq!(
+        press(&mut c, key(KeyCode::PageDown)),
+        Outcome::None,
+        "only Down takes back what is queued"
+    );
+    assert_eq!(state(&c), ("one\ntwo", 6));
+}
+
+#[test]
+fn alt_less_shows_the_oldest_entry_and_alt_greater_the_draft() {
+    let mut c = with_history(&["oldest", "middle", "newest"]);
+    type_str(&mut c, "dra");
+    press(&mut c, key(KeyCode::Left));
+    assert_eq!(press(&mut c, Key::alt('>')), Outcome::None);
+    assert_eq!(state(&c), ("dra", 2), "the draft is shown already");
+    assert_eq!(press(&mut c, Key::alt('<')), Outcome::None);
+    assert_eq!(c.text(), "oldest");
+    press(&mut c, key(KeyCode::PageDown));
+    assert_eq!(c.text(), "middle", "the walk goes on from there");
+    press(&mut c, Key::char('!'));
+    press(&mut c, Key::alt('<'));
+    assert_eq!(c.text(), "oldest");
+    press(&mut c, Key::alt('<'));
+    assert_eq!(c.text(), "oldest");
+    press(&mut c, Key::alt('>'));
+    assert_eq!(state(&c), ("dra", 2), "the draft and its caret");
+    assert!(!c.browsing_history());
+
+    let mut empty = at("draft", 1);
+    press(&mut empty, Key::alt('<'));
+    assert_eq!(state(&empty), ("draft", 1), "no history to show");
+}
+
+#[test]
+fn the_history_keys_leave_a_form_step_and_a_secret_alone() {
+    let form = Context {
+        history: false,
+        ..Context::default()
+    };
+    for ctx in [form, secret()] {
+        let mut c = with_history(&["old prompt"]);
+        c.set_text("value");
+        for key in [
+            key(KeyCode::PageUp),
+            Key::alt('<'),
+            key(KeyCode::PageDown),
+            Key::alt('>'),
+        ] {
+            assert_eq!(c.handle(key.clone(), &ctx), Outcome::None);
+            assert_eq!(state(&c), ("value", 5), "after {key:?}");
+        }
+    }
+}
+
+#[test]
 fn the_draft_keeps_its_undo_history_across_a_walk() {
-    let mut c = with_history(&["entry"]);
-    type_str(&mut c, "one two");
-    press(&mut c, key(KeyCode::Up));
-    press(&mut c, key(KeyCode::Down));
-    press(&mut c, Key::ctrl('z'));
-    assert_eq!(c.text(), "one ");
+    for (there, back) in [
+        (key(KeyCode::Up), key(KeyCode::Down)),
+        (key(KeyCode::PageUp), key(KeyCode::PageDown)),
+        (Key::alt('<'), Key::alt('>')),
+    ] {
+        let mut c = with_history(&["entry"]);
+        type_str(&mut c, "one two");
+        press(&mut c, there);
+        assert_eq!(c.text(), "entry");
+        press(&mut c, back);
+        press(&mut c, Key::ctrl('z'));
+        assert_eq!(c.text(), "one ");
+    }
 }
 
 #[test]
@@ -734,6 +814,71 @@ fn ctrl_y_yanks_and_alt_y_cycles_older_kills_in_one_undo_step() {
     assert_eq!(c.text(), " ", "yank-pop needs a yank right before it");
 }
 
+/// Presses `key` with the caret at the `|` of `before` and expects `after`,
+/// its `|` the caret; then that one undo takes the change back.
+fn edits(key: &Key, before: &str, after: &str) {
+    let marked = |text: &str| (text.replacen('|', "", 1), text.find('|').unwrap());
+    let (from, caret) = marked(before);
+    let (to, end) = marked(after);
+    let mut c = at(&from, caret);
+    assert_eq!(press(&mut c, key.clone()), Outcome::None);
+    assert_eq!(state(&c), (to.as_str(), end), "{key:?} on {before:?}");
+    // Where the caret is with every step undone: a change that changed
+    // nothing left no step to undo.
+    let undone = if to == from { end } else { caret };
+    for _ in 0..2 {
+        press(&mut c, Key::ctrl('z'));
+        assert_eq!(state(&c), (from.as_str(), undone), "undo of {before:?}");
+    }
+}
+
+#[test]
+fn ctrl_t_swaps_the_graphemes_around_the_caret() {
+    let key = Key::ctrl('t');
+    edits(&key, "te|h", "the|");
+    edits(&key, "a|bc", "ba|c");
+    // At the end of a line, the last two of it.
+    edits(&key, "teh|", "the|");
+    edits(&key, "teh|\nnext", "the|\nnext");
+    // Nothing to swap at the start, or in one character.
+    edits(&key, "|abc", "|abc");
+    edits(&key, "|", "|");
+    edits(&key, "a|", "a|");
+    // Whole clusters: e with its accent, a family of three.
+    edits(
+        &key,
+        "e\u{301}|👨\u{200D}👩\u{200D}👧!",
+        "👨\u{200D}👩\u{200D}👧e\u{301}|!",
+    );
+    // Two alike: only the caret moves.
+    edits(&key, "o|o", "oo|");
+}
+
+#[test]
+fn alt_u_l_and_c_change_the_case_to_the_end_of_the_word() {
+    let (upper, lower, capital) = (Key::alt('u'), Key::alt('l'), Key::alt('c'));
+    edits(&upper, "run |make all", "run MAKE| all");
+    edits(&lower, "|HELLO World", "hello| World");
+    edits(&capital, "|hELLO world", "Hello| world");
+    // From the caret on, not from the start of the word.
+    edits(&upper, "ma|ke all", "maKE| all");
+    edits(&capital, "ma|ke all", "maKe| all");
+    // The spaces before the word are passed over, line feeds too.
+    edits(&upper, "a|  \n b c", "a  \n B| c");
+    // Punctuation is a word of its own, as for Alt+F.
+    edits(&upper, "foo|.bar", "foo.|bar");
+    edits(&capital, "|3RD FOO", "3rd| FOO");
+    edits(&capital, "|foo_BAR", "Foo_Bar|");
+    // Letters whose other case is longer, and ones that have none.
+    edits(
+        &upper,
+        "|straße e\u{301}te\u{301}",
+        "STRASSE| e\u{301}te\u{301}",
+    );
+    edits(&upper, "|日本 x", "日本| x");
+    edits(&lower, "same|", "same|");
+}
+
 #[test]
 fn the_kill_ring_survives_a_submit() {
     let mut c = at("keep this", 9);
@@ -770,12 +915,13 @@ fn control_and_bidi_characters_typed_as_keys_are_dropped() {
 }
 
 #[test]
-fn page_and_function_keys_leave_the_composer_alone() {
-    let mut c = at("abc", 1);
-    for code in [KeyCode::PageUp, KeyCode::PageDown, KeyCode::Function(5)] {
-        assert_eq!(press(&mut c, key(code)), Outcome::None);
+fn the_function_keys_leave_the_composer_alone() {
+    let mut c = with_history(&["entry"]);
+    c.load("abc");
+    for n in 1..=12 {
+        assert_eq!(press(&mut c, key(KeyCode::Function(n))), Outcome::None);
     }
-    assert_eq!(state(&c), ("abc", 1));
+    assert_eq!(state(&c), ("abc", 3));
 }
 
 // Expected behavior 25: bracketed paste.
@@ -966,6 +1112,45 @@ fn load_swaps_the_draft_with_nothing_to_undo_and_ends_every_mode() {
     c.load("");
     assert_eq!(c.search_status(), None);
     assert_eq!(state(&c), ("", 0));
+}
+
+#[test]
+fn a_draft_put_aside_comes_back_with_its_caret_and_nothing_to_undo() {
+    let mut c = with_history(&["entry"]);
+    type_str(&mut c, "chat draft");
+    for _ in 0..3 {
+        press(&mut c, key(KeyCode::Left));
+    }
+    let draft = c.draft();
+    c.load("step value");
+    press(&mut c, key(KeyCode::Up));
+    assert!(c.browsing_history());
+    c.take_back(&draft);
+    assert_eq!(state(&c), ("chat draft", 7));
+    assert!(!c.browsing_history());
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(state(&c), ("chat draft", 7), "nothing to undo");
+}
+
+#[test]
+fn a_draft_put_aside_takes_typed_text_at_its_caret_and_messages_below() {
+    let mut draft = at("ab", 1).draft();
+    draft.insert("x\u{7}\r\n");
+    let mut c = Composer::default();
+    c.take_back(&draft);
+    assert_eq!(state(&c), ("ax\nb", 3), "cleaned, the caret after it");
+
+    assert_eq!(draft.restore(&["  ".to_owned()]), 0);
+    assert_eq!(draft, c.draft(), "nothing to hand back changes nothing");
+    assert_eq!(draft.restore(&[" one ".to_owned(), "two".to_owned()]), 2);
+    c.take_back(&draft);
+    assert_eq!(state(&c), ("ax\nb\n---\none\n---\ntwo", 20));
+
+    let mut blank = Draft::new(" \n");
+    assert!(blank.is_blank());
+    blank.restore(&["one".to_owned()]);
+    assert_eq!(blank, Draft::new("one"), "it replaces a blank draft");
+    assert!(!blank.is_blank());
 }
 
 #[test]
@@ -1397,6 +1582,37 @@ fn word_motions_and_kills_take_a_paste_as_a_word_of_its_own() {
     assert_eq!(c.caret(), pasted.len());
     press(&mut c, Key::ctrl('w'));
     assert_eq!(state(&c), (pasted.as_str(), 0), "the first one went");
+}
+
+#[test]
+fn swapping_moves_a_paste_whole_and_changing_case_leaves_it_as_it_is() {
+    let pasted = long_text('w');
+    let second = long_text('v');
+    let mut c = at("a", 1);
+    paste(&mut c, &pasted);
+    press(&mut c, Key::ctrl('t'));
+    assert_eq!(c.text(), format!("{pasted}a"));
+    assert_eq!(shown(&c), format!("{}a", label(&pasted, 1)));
+    press(&mut c, Key::ctrl('z'));
+    assert_eq!(c.text(), format!("a{pasted}"));
+    assert_eq!(shown(&c), format!("a{}", label(&pasted, 1)));
+
+    // Two side by side change places, each with its own label.
+    press(&mut c, key(KeyCode::End));
+    paste(&mut c, &second);
+    press(&mut c, Key::ctrl('t'));
+    assert_eq!(c.text(), format!("a{second}{pasted}"));
+    assert_eq!(
+        shown(&c),
+        format!("a{}{}", label(&second, 2), label(&pasted, 1))
+    );
+
+    press(&mut c, Key::ctrl('a'));
+    for case in ['u', 'u', 'c'] {
+        press(&mut c, Key::alt(case));
+    }
+    let full = format!("A{second}{pasted}");
+    assert_eq!(state(&c), (full.as_str(), full.len()));
 }
 
 #[test]

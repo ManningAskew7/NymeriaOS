@@ -443,6 +443,7 @@ fn exchanges_sit_one_blank_row_apart_and_apart_from_a_summary_line() {
             .as_object()
             .cloned()
             .unwrap_or_default(),
+        scripts: Vec::new(),
     });
     let user = Entry::User(UserMessage {
         text: "hello".to_owned(),

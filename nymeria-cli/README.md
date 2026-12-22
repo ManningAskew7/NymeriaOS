@@ -165,7 +165,7 @@ bare word) for a one-paragraph summary inside the client.
 | --- | --- |
 | Enter | Sends the message. With a single unescaped `\` before the caret, inserts a line break instead. |
 | Ctrl+J, Alt+Enter, Shift+Enter, Ctrl+Enter | Inserts a line break. Shift+Enter and Ctrl+Enter only where the terminal reports them (terminals with the kitty keyboard protocol). |
-| Ctrl+X Ctrl+E | Opens the draft in your editor (`$VISUAL`, else `$EDITOR`, else `vi`; Notepad on Windows). |
+| Ctrl+X Ctrl+E | Opens the draft in your editor (`$VISUAL`, else `$EDITOR`, else the first there is of `/usr/bin/editor`, `nano`, `pico`, `vi` and `emacs`; Notepad on Windows). |
 
 **Moving and editing**
 
@@ -176,6 +176,8 @@ bare word) for a one-paragraph summary inside the client.
 | Home, End, Ctrl+A, Ctrl+E | Start and end of the line. |
 | Ctrl+Home, Ctrl+End | Start and end of the draft. |
 | Up, Down, Ctrl+P, Ctrl+N | One row as wrapped on screen; from the first or last row, older or newer history. |
+| Page Up, Page Down | Older or newer history, from any row. |
+| Alt+<, Alt+> | The oldest history entry; back to your draft. |
 | Backspace, Delete | Delete one character (a whole emoji or accented letter). |
 | Ctrl+D | On an empty draft, leaves; otherwise deletes forward. |
 | Ctrl+K, Ctrl+U | Delete to the end or the start of the line. |
@@ -183,19 +185,24 @@ bare word) for a one-paragraph summary inside the client.
 | Alt+Backspace, Ctrl+Backspace | Delete the word before the caret. Ctrl+Backspace only where the terminal tells it apart (many send it as a plain Backspace). |
 | Alt+D, Ctrl+Delete | Delete the word after the caret. |
 | Ctrl+Y, Alt+Y | Paste what was deleted last; then cycle through older deletions. |
+| Ctrl+T | Swap the characters on either side of the caret (at the end of a line, the last two). |
+| Alt+U, Alt+L, Alt+C | Upper case, lower case or capitalize from the caret to the end of the word. |
 | Ctrl+Z, Ctrl+_, Ctrl+X Ctrl+U | Undo. |
 | Alt+Z, Ctrl+Shift+Z | Redo. Ctrl+Shift+Z only where the terminal tells it apart from Ctrl+Z. |
 | Ctrl+L | Clears the screen and prints the transcript again. |
 
-**History.** Up and Down walk earlier messages (a draft you started is kept
-while you walk). Ctrl+R searches history backwards; type to narrow it,
-Ctrl+R and Ctrl+S step to older and newer matches, Enter keeps the match
-without sending it, Escape puts your draft back. When the caret is at the
-end of a draft that starts an earlier message, the rest of that message is
-shown after the caret; Right, End, Ctrl+F or Ctrl+E takes it. History is
-kept in `nym_history` beside `cli.json` (the last 1,000 messages; on Unix
-the file is readable only by you); lines that may carry a secret and
-anything typed into a form are never written.
+**History.** Up and Down, or Page Up and Page Down, walk earlier messages
+(a draft you started is kept while you walk). Ctrl+R searches history
+backwards; type to narrow it, Ctrl+R and Ctrl+S step to older and newer
+matches, Enter keeps the match without sending it, Escape puts your draft
+back. When the caret is at the end of a draft that starts an earlier
+message, the rest of that message is shown after the caret; Right, End,
+Ctrl+F or Ctrl+E takes it. History is kept in `nym_history` beside
+`cli.json` (the last 1,000 messages; on Unix the file is readable only by
+you); lines that may carry a secret and anything typed into a form are
+never written. A message the model's provider refuses comes back to an
+empty composer for you to change; with a draft there already, a notice says
+so and Up finds the message.
 
 **Stopping and clearing**
 
@@ -230,8 +237,7 @@ Escape closes the list. Tab on an `@path` completes the file name; several
 matches open a menu (Tab and Down next, Shift+Tab and Up previous, Enter
 takes it).
 
-Page Up, Page Down and the function keys do nothing: scroll with your
-terminal.
+The function keys do nothing. To scroll, use your terminal.
 
 ## Commands
 
@@ -367,11 +373,12 @@ back as it was; a signal exits with 128 plus its number.
 ## The status bar
 
 A bar above the composer shows, most important first: what the client is
-doing (`Ready`, or the phase and time of the running turn), a notice, how
-full the context is, queued messages, the thread, the model, the reasoning
-level, token counts, speed, the connection and the working directory. What
-does not fit is dropped from the end. After each turn a summary line shows
-its time and speed.
+doing (`Ready`, or the phase and time of the running turn), a notice (for a
+few seconds; an error of the running turn is one too), how full the context
+is, queued messages, the thread, the model, the reasoning level, token
+counts, speed, the connection and the working directory. What does not fit
+is dropped from the end. After each turn a summary line shows its time and
+speed.
 
 `/statusbar` changes which segments each bar shows:
 
@@ -398,8 +405,10 @@ reads a JSON snapshot of the session on standard input (model, working
 directory, thread, connection, whether a turn is running, context figures,
 token totals) and the first line it prints is the segment, cleaned of
 control characters and cut to 200 characters. A command that fails or
-prints nothing keeps its last line. Script segments are only set from this
-machine: an agent changing the layout remotely cannot add one.
+prints nothing keeps its last line. In the end-of-turn line (`turn`) the
+segment is what the command showed when the turn ended. Script segments
+are only set from this machine: an agent changing the layout remotely
+cannot add one.
 
 ## What differs from the Python client
 
@@ -464,8 +473,6 @@ first:
   named (`WAYLAND_DISPLAY` or `DISPLAY`); over SSH only the terminal's
   route (OSC 52) is used.
 - **The window title** is never set on Windows.
-- **A `script:` segment in the end-of-turn line** shows nothing (its
-  command still runs).
 - **The kitty keyboard flags** survive if the client is killed with
   SIGKILL; run `reset` in the shell afterwards.
 - **Local sign-in needs the Python install's `nymeria` command.** With only

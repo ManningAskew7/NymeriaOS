@@ -336,6 +336,9 @@ pub struct TurnSummary {
     pub model: String,
     /// The context statistics as they stood when the turn ended.
     pub context_stats: JsonMap,
+    /// What the status bar's `script:` commands showed then: `(command,
+    /// line)`.
+    pub scripts: Vec<(String, String)>,
 }
 
 impl AssistantMessage {

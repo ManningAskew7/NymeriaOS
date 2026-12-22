@@ -6,12 +6,15 @@
 
 mod transcript_support;
 
+use std::time::Duration;
+
 use nym_core::event::JsonMap;
+use nym_core::state::{Outcome, TurnSummary};
 use nym_render::status::{
     ContextFigures, DEFAULT_TOP, EXTRA_SEGMENTS, LayoutChange, SegmentGroup, SegmentKey,
     SegmentRef, StatusBarLayout, Trigger, UsageFigures, cli_config_command, cli_config_save_failed,
 };
-use nym_render::{BarCtx, StatusInput, status_bar};
+use nym_render::{BarCtx, StatusInput, status_bar, turn_summary};
 use serde_json::{Value, json};
 use transcript_support::{UNICODE, theme};
 
@@ -318,6 +321,39 @@ fn a_script_segment_shows_its_commands_last_line_cleaned_and_nothing_before_one(
     assert_eq!(
         drawn(&["script:never.sh", "script: a.sh", "text:end"]),
         "end"
+    );
+}
+
+#[test]
+fn the_summary_line_shows_the_script_lines_kept_with_its_turn() {
+    let theme = theme();
+    let ctx = BarCtx {
+        width: 80,
+        theme: &theme,
+        caps: UNICODE,
+        spinner: None,
+    };
+    let summary = |scripts: &[(&str, &str)]| TurnSummary {
+        duration: Some(Duration::from_secs(12)),
+        outcome: Outcome::Complete,
+        model: String::new(),
+        context_stats: JsonMap::new(),
+        scripts: scripts
+            .iter()
+            .map(|(command, line)| ((*command).to_owned(), (*line).to_owned()))
+            .collect(),
+    };
+    let layout = refs(&["script:branch.sh", "turn_time"]);
+    let drawn =
+        |summary: &TurnSummary| turn_summary(summary, Some(&layout), &ctx).map(|row| row.text());
+    assert_eq!(
+        drawn(&summary(&[("other.sh", "no"), ("branch.sh", "main *")])).as_deref(),
+        Some("❋ main * · 12s")
+    );
+    assert_eq!(
+        drawn(&summary(&[])).as_deref(),
+        Some("❋ 12s"),
+        "a command that gave nothing yet"
     );
 }
 

@@ -8,9 +8,10 @@
 //! every way out, also when the session ends while the editor still runs.
 //! [`run`] blocks, so it goes on the blocking pool.
 //!
-//! Which editor: `$VISUAL`, then `$EDITOR`, then `vi` (Notepad on Windows).
-//! The setting is a command line, not a path (`code -w`, `emacs -nw`), so a
-//! shell runs it with the file as one argument that the shell never parses.
+//! Which editor ([`choose`]): `$VISUAL`, then `$EDITOR`, then the first of
+//! the usual ones there is (Notepad on Windows). The setting is a command
+//! line, not a path (`code -w`, `emacs -nw`), so a shell runs it with the
+//! file as one argument that the shell never parses.
 
 use std::path::Path;
 use std::process::Command;
@@ -22,19 +23,49 @@ pub const DRAFT_FILE: &str = "message.md";
 /// The most text read back: a draft is a message, not a document.
 const MAX_BYTES: u64 = 1024 * 1024;
 
-/// The editor command line from the environment, if one is set.
-pub fn configured(var: impl Fn(&str) -> Option<String>) -> Option<String> {
-    ["VISUAL", "EDITOR"]
+/// The editors opened when the environment names none, the first that
+/// exists: prompt_toolkit's, in its order. A bare name is looked up in
+/// `$PATH`.
+const USUAL: [&str; 5] = ["/usr/bin/editor", "nano", "pico", "vi", "emacs"];
+
+/// The editor's command line: `$VISUAL`, else `$EDITOR`, else the first of
+/// [`USUAL`] for which `exists` says there is a program. `Err` is what to
+/// tell the user; nothing opens then.
+pub fn choose(
+    var: impl Fn(&str) -> Option<String>,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<String, String> {
+    let set = ["VISUAL", "EDITOR"]
         .into_iter()
-        .filter_map(var)
+        .filter_map(&var)
         .map(|value| value.trim().to_owned())
-        .find(|value| !value.is_empty())
+        .find(|value| !value.is_empty());
+    if let Some(command) = set {
+        return Ok(command);
+    }
+    if cfg!(not(unix)) {
+        return Ok("notepad".to_owned());
+    }
+    let path = var("PATH");
+    let there = |editor: &str| {
+        if editor.starts_with('/') {
+            exists(Path::new(editor))
+        } else {
+            path.iter()
+                .flat_map(std::env::split_paths)
+                .any(|directory| exists(&directory.join(editor)))
+        }
+    };
+    USUAL
+        .into_iter()
+        .find(|editor| there(editor))
+        .map(str::to_owned)
+        .ok_or_else(|| "none found; set EDITOR to the one to use".to_owned())
 }
 
 /// Runs the editor on the file and waits for it. An `Err` result is a
 /// sentence for the user; the draft then stays as it was.
-pub fn run(file: &Path, editor: Option<&str>) -> Ran {
-    let editor = editor.unwrap_or(DEFAULT_EDITOR);
+pub fn run(file: &Path, editor: &str) -> Ran {
     match command(editor, file).status() {
         Ok(status) => Ran::ended(status, |status| {
             format!("`{editor}` ended with {status}; the draft is unchanged")
@@ -45,7 +76,7 @@ pub fn run(file: &Path, editor: Option<&str>) -> Ran {
 
 /// The whole round in one call.
 #[cfg(test)]
-fn edit(draft: &str, editor: Option<&str>) -> Result<String, String> {
+fn edit(draft: &str, editor: &str) -> Result<String, String> {
     let file = TempFile::create(DRAFT_FILE, draft)?;
     run(file.path(), editor).result?;
     read(&file)
@@ -66,11 +97,6 @@ pub fn read(file: &TempFile) -> Result<String, String> {
         std::fs::read(path).map_err(|error| format!("could not read the edited text ({error})"))?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
-
-#[cfg(unix)]
-const DEFAULT_EDITOR: &str = "vi";
-#[cfg(not(unix))]
-const DEFAULT_EDITOR: &str = "notepad";
 
 /// The editor's command line run by the shell, with the file passed beside
 /// it as an argument, never spliced into it.
@@ -117,25 +143,68 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn visual_wins_over_editor_and_blank_settings_do_not_count() {
-        let env = |pairs: &'static [(&'static str, &'static str)]| {
-            move |name: &str| {
-                pairs
+    /// [`choose`] with these variables set and these programs installed.
+    fn chosen(variables: &[(&str, &str)], installed: &[&str]) -> Result<String, String> {
+        choose(
+            |name| {
+                variables
                     .iter()
                     .find(|(key, _)| *key == name)
                     .map(|(_, value)| (*value).to_owned())
-            }
-        };
+            },
+            |path| installed.iter().any(|program| Path::new(program) == path),
+        )
+    }
+
+    #[test]
+    fn visual_wins_over_editor_and_blank_settings_do_not_count() {
+        let there = ["/usr/bin/editor", "/usr/bin/nano"];
+        let editor = |variables: &[(&str, &str)]| chosen(variables, &there);
         assert_eq!(
-            configured(env(&[("VISUAL", "code -w"), ("EDITOR", "vi")])).as_deref(),
-            Some("code -w")
+            editor(&[("VISUAL", "code -w"), ("EDITOR", "vi")]).as_deref(),
+            Ok("code -w")
         );
         assert_eq!(
-            configured(env(&[("VISUAL", "  "), ("EDITOR", " nano ")])).as_deref(),
-            Some("nano")
+            editor(&[("VISUAL", "  "), ("EDITOR", " emacs -nw ")]).as_deref(),
+            Ok("emacs -nw")
         );
-        assert_eq!(configured(env(&[])), None);
+        assert_eq!(
+            editor(&[("VISUAL", ""), ("EDITOR", " ")]).as_deref(),
+            Ok("/usr/bin/editor")
+        );
+    }
+
+    #[test]
+    fn with_neither_set_the_first_usual_editor_there_is_opens() {
+        let path = [("PATH", "/usr/local/bin:/usr/bin")];
+        // One fewer each time, from the first choice to the last.
+        let installed = [
+            "/usr/bin/editor",
+            "/usr/bin/nano",
+            "/usr/local/bin/pico",
+            "/usr/bin/vi",
+            "/usr/local/bin/emacs",
+        ];
+        let opens = ["/usr/bin/editor", "nano", "pico", "vi", "emacs"];
+        for (index, editor) in opens.into_iter().enumerate() {
+            assert_eq!(
+                chosen(&path, &installed[index..]).as_deref(),
+                Ok(editor),
+                "{:?}",
+                &installed[index..]
+            );
+        }
+        // One the shell would not find is not there.
+        assert_eq!(
+            chosen(&path, &["/opt/bin/nano", "/usr/bin/vi"]).as_deref(),
+            Ok("vi")
+        );
+        for variables in [&path[..], &[]] {
+            assert_eq!(
+                chosen(variables, &["/opt/bin/nano"]),
+                Err("none found; set EDITOR to the one to use".to_owned())
+            );
+        }
     }
 
     #[test]
@@ -143,7 +212,7 @@ mod tests {
         // An "editor" that checks what it was given and appends a line.
         let edited = edit(
             "the draft",
-            Some("sh -c 'grep -q \"the draft\" \"$0\" && printf \" plus more\\n\" >> \"$0\"'"),
+            "sh -c 'grep -q \"the draft\" \"$0\" && printf \" plus more\\n\" >> \"$0\"'",
         );
         assert_eq!(edited.as_deref(), Ok("the draft plus more\n"));
     }
@@ -152,16 +221,16 @@ mod tests {
     fn the_file_name_is_one_argument_whatever_the_draft_holds() {
         // The draft's text is data in a file: nothing in it reaches a shell.
         let draft = "$(touch /tmp/nym-edit-injected); `id`; \"quotes\" 'too'";
-        let edited = edit(draft, Some("true"));
+        let edited = edit(draft, "true");
         assert_eq!(edited.as_deref(), Ok(draft));
     }
 
     #[test]
     fn an_edited_text_too_large_for_a_message_is_refused() {
-        let at_limit = edit("draft", Some("sh -c 'yes x | head -c 1048576 > \"$0\"'"));
+        let at_limit = edit("draft", "sh -c 'yes x | head -c 1048576 > \"$0\"'");
         assert_eq!(at_limit.map(|text| text.len()), Ok(1_048_576));
         let over =
-            edit("draft", Some("sh -c 'yes x | head -c 1048577 > \"$0\"'")).expect_err("too large");
+            edit("draft", "sh -c 'yes x | head -c 1048577 > \"$0\"'").expect_err("too large");
         assert!(over.contains("too large"), "{over}");
     }
 
@@ -171,19 +240,16 @@ mod tests {
         let directory = crate::test_dir::TestDir::new("edit test with spaces");
         let path = directory.join("the draft.md");
         fs::write(&path, "before").expect("write");
-        let ran = run(
-            &path,
-            Some("sh -c 'test -f \"$0\" && printf after > \"$0\"'"),
-        );
+        let ran = run(&path, "sh -c 'test -f \"$0\" && printf after > \"$0\"'");
         assert_eq!(ran.result, Ok(()));
         assert_eq!(fs::read_to_string(&path).expect("the file"), "after");
     }
 
     #[test]
     fn a_failing_or_missing_editor_is_reported_and_leaves_nothing_behind() {
-        let failed = edit("draft", Some("false")).expect_err("the editor failed");
+        let failed = edit("draft", "false").expect_err("the editor failed");
         assert!(failed.contains("`false` ended with"), "{failed}");
-        let missing = edit("draft", Some("/nonexistent/editor")).expect_err("no such editor");
+        let missing = edit("draft", "/nonexistent/editor").expect_err("no such editor");
         assert!(missing.contains("/nonexistent/editor"), "{missing}");
     }
 
@@ -191,14 +257,14 @@ mod tests {
     fn an_editor_ended_by_a_signal_is_known_to_have_left_the_terminal_as_it_was() {
         // The session then switches off what the editor may have left on.
         let file = TempFile::create(DRAFT_FILE, "draft").expect("created");
-        let killed = run(file.path(), Some("sh -c 'kill -KILL $$'"));
+        let killed = run(file.path(), "sh -c 'kill -KILL $$'");
         assert!(killed.abandoned && killed.result.is_err(), "{killed:?}");
-        let failed = run(file.path(), Some("sh -c 'exit 3'"));
+        let failed = run(file.path(), "sh -c 'exit 3'");
         assert!(!failed.abandoned && failed.result.is_err(), "{failed:?}");
-        let missing = run(file.path(), Some("/nonexistent/editor"));
+        let missing = run(file.path(), "/nonexistent/editor");
         assert!(!missing.abandoned, "{missing:?}");
         assert_eq!(
-            run(file.path(), Some("true")),
+            run(file.path(), "true"),
             Ran {
                 result: Ok(()),
                 abandoned: false
@@ -211,7 +277,7 @@ mod tests {
         // The "editor" reports the modes it found as the new text.
         let edited = edit(
             "x",
-            Some("sh -c 'stat -c \"%a %n\" \"$0\" \"$(dirname \"$0\")\" > \"$0.out\"; mv \"$0.out\" \"$0\"'"),
+            "sh -c 'stat -c \"%a %n\" \"$0\" \"$(dirname \"$0\")\" > \"$0.out\"; mv \"$0.out\" \"$0\"'",
         )
         .expect("ran");
         let mut lines = edited.lines();
@@ -233,7 +299,7 @@ mod tests {
         // does to the whole foreground group, and only then does its work.
         let edited = edit(
             "draft",
-            Some("sh -c 'kill -INT $PPID; sleep 0.3; printf edited > \"$0\"'"),
+            "sh -c 'kill -INT $PPID; sleep 0.3; printf edited > \"$0\"'",
         );
         assert_eq!(edited.as_deref(), Ok("edited"));
     }
@@ -244,7 +310,7 @@ mod tests {
         // the file.
         let file = TempFile::create(DRAFT_FILE, "private draft").expect("a file");
         let directory = file.path().parent().expect("a directory").to_owned();
-        run(file.path(), Some("sh -c 'cp \"$0\" \"$0~\"'"))
+        run(file.path(), "sh -c 'cp \"$0\" \"$0~\"'")
             .result
             .expect("ran");
         assert!(directory.join("message.md~").exists());

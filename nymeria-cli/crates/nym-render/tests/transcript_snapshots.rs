@@ -303,6 +303,7 @@ fn summary(duration_ms: Option<u64>, outcome: Outcome, stats: Value) -> Entry {
         outcome,
         model: "claude-opus-5".to_owned(),
         context_stats: map(stats),
+        scripts: Vec::new(),
     })
 }
 

@@ -25,6 +25,10 @@
 //! this client's own, unless given `--yes`; once answered, the history is
 //! read again, so a message that is no longer the thread's last is not
 //! taken back.
+//!
+//! The server takes an exchange back by itself when the provider refused
+//! the message (`turn_rewound`): the state drops the exchange, and the
+//! message comes back to be edited ([`Chat::message_refused`]).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -232,6 +236,39 @@ impl Chat {
             return Vec::new();
         };
         self.read_history(echo, None, false, Some(message_id))
+    }
+
+    /// The provider refused the message in flight, and the server took its
+    /// exchange out of the thread. The message goes back into a blank draft,
+    /// once, as it was typed (its files' tokens included), and only the
+    /// user sends it again. A draft typed since stays, and a notice says
+    /// where the message is. `prompt` is the server's copy, taken when it
+    /// holds more: a message refused together with ones before it.
+    pub(super) fn message_refused(&mut self, prompt: &str, now: Duration) -> Vec<Effect> {
+        let Some(busy) = &mut self.busy else {
+            return Vec::new();
+        };
+        // Taken, so nothing hands it back a second time.
+        let typed = std::mem::take(&mut busy.message);
+        if typed.is_empty() {
+            return Vec::new();
+        }
+        let prompt = text::sanitize(prompt.trim());
+        let message = if prompt.contains(&typed) {
+            prompt.into_owned()
+        } else {
+            typed
+        };
+        if self.draft_is_blank() {
+            self.set_draft(&message);
+            return Vec::new();
+        }
+        self.say("The refused message was not put back; Up finds it.", now);
+        if self.composer.remember(&message) {
+            vec![Effect::Remember(message)]
+        } else {
+            Vec::new()
+        }
     }
 
     /// The last exchange's message.

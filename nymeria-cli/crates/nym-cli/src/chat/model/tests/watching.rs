@@ -112,7 +112,7 @@ pub(super) fn task_started(task: &str) -> Value {
 }
 
 /// A session with a scheduled task's turn on screen, read from `stream`.
-fn watching() -> (Chat, Ticket) {
+pub(super) fn watching() -> (Chat, Ticket) {
     let mut chat = ready();
     let effects = feed(&mut chat, feed_event(task_started("todo-1"))).expect("a lookup");
     let effects = answer_look(
@@ -555,8 +555,12 @@ fn w9_a_watched_stream_lost_is_rejoined_and_ends_as_an_own_turns_would() {
     assert!(!chat.running());
     assert_eq!(
         notice_text(&chat, at(10)),
+        "The turn's stream was lost and the backend no longer has it."
+    );
+    assert_eq!(
+        notice_text(&chat, at(8) + NOTICE_TTL),
         "",
-        "the sticky notice goes with it"
+        "the sticky notice went with it"
     );
     let watched = last_reply(&chat);
 

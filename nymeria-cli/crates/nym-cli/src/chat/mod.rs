@@ -90,6 +90,13 @@ enum Handoff {
     Pager,
 }
 
+/// The program found for a [`Handoff`], before the terminal is let go.
+enum Program {
+    /// The editor's command line.
+    Editor(String),
+    Pager(pager::Pager),
+}
+
 /// Runs the session until the user leaves.
 pub fn run(args: &Args, settings: Settings) -> ExitCode {
     // Before anything is drawn: a terminal that takes no escape sequences
@@ -346,6 +353,7 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
     let outcome = 'session: loop {
         // What the last pass changed: the commands, and what they read.
         scripts.follow(&chat.layout, &mut screen.scripts);
+        chat.session.set_scripts(&screen.scripts);
         scripts.snapshot(|| screen.script_snapshot(&chat));
         let title = screen::window_title(&chat);
         if title != shown_title {
@@ -358,16 +366,21 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
             // session with the program still open.
             let prepared = match &next {
                 Handoff::Editor(draft) => {
-                    TempFile::create(editor::DRAFT_FILE, draft).map(|file| (file, None))
+                    editor::choose(|name| std::env::var(name).ok(), pager::executable).and_then(
+                        |command| {
+                            TempFile::create(editor::DRAFT_FILE, draft)
+                                .map(|file| (file, Program::Editor(command)))
+                        },
+                    )
                 }
                 Handoff::Pager => {
                     pager::choose(|name| std::env::var(name).ok()).and_then(|chosen| {
                         TempFile::create(pager::FILE, &screen.transcript_text(&chat))
-                            .map(|file| (file, Some(chosen)))
+                            .map(|file| (file, Program::Pager(chosen)))
                     })
                 }
             };
-            let (file, chosen) = match prepared {
+            let (file, program) = match prepared {
                 Ok(prepared) => prepared,
                 Err(reason) => {
                     // No handoff: say why, in a frame of its own (no frame
@@ -388,15 +401,10 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
             let path = file.path().to_owned();
             // What the session asks of the pager while it runs.
             let (asks, asked) = std::sync::mpsc::channel();
-            let mut work = match chosen {
-                None => {
-                    let command = editor::configured(|name| std::env::var(name).ok());
-                    tokio::task::spawn_blocking(move || editor::run(&path, command.as_deref()))
-                }
-                Some(chosen) => {
-                    tokio::task::spawn_blocking(move || pager::run(&chosen, &path, &asked))
-                }
-            };
+            let mut work = tokio::task::spawn_blocking(move || match program {
+                Program::Editor(command) => editor::run(&path, &command),
+                Program::Pager(chosen) => pager::run(&chosen, &path, &asked),
+            });
             let lost = || Ran::failed("the program could not be run".to_owned());
             let ran = loop {
                 tokio::select! {
@@ -463,6 +471,8 @@ async fn session(args: &Args, settings: Settings) -> Result<Left, String> {
                     },
                     Some(line) = scripts.next() => {
                         scripts.keep(&mut screen.scripts, line);
+                        // A turn may end before the loop's next pass.
+                        chat.session.set_scripts(&screen.scripts);
                     },
                 }
             };

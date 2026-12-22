@@ -100,6 +100,14 @@ impl History {
         true
     }
 
+    /// Shows the oldest entry, unless it is shown already.
+    pub(crate) fn oldest(&self, walk: &mut Option<Walk>, buffer: &mut Buffer) {
+        let shown = walk.as_ref().is_some_and(|walk| walk.pos == 0);
+        if !shown && !self.entries.is_empty() {
+            self.show(walk, buffer, 0, true);
+        }
+    }
+
     /// Puts entry `target` in the buffer. The caret goes to the end of the
     /// text when walking older and to the end of the first line when walking
     /// newer (prompt_toolkit's choice), so continuing in the same direction

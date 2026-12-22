@@ -405,7 +405,7 @@ impl Chat {
         }
         self.taken_in(&parsed.event);
         self.title_from(parsed);
-        self.session.apply(parsed, now);
+        self.reduce(parsed, now);
         self.steer(now, |machine| machine.turn_event(&parsed.event))
     }
 

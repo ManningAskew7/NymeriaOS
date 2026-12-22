@@ -21,9 +21,10 @@
 //! - [`Outcome::Complete`] asks for `@path` candidates, which come back
 //!   through [`Composer::show_completions`].
 //!
-//! Three ways to put text in, for three jobs: [`Composer::load`] swaps
-//! drafts (a form step's value, the chat draft back after a form) and leaves
-//! nothing to undo, so a secret cannot be recovered from a later step;
+//! Four ways to put text in, for four jobs: [`Composer::load`] swaps in a
+//! new draft (a form step's value) and leaves nothing to undo, so a secret
+//! cannot be recovered from a later step; [`Composer::take_back`] does the
+//! same with the [`Draft`] a form put aside, caret included;
 //! [`Composer::set_text`] is the external editor's result, undoable;
 //! [`Composer::restore`] appends messages handed back by a stop or a recall
 //! to the draft.
@@ -41,6 +42,7 @@ mod buffer;
 mod burst;
 mod clean;
 mod completion;
+mod draft;
 mod history;
 mod keymap;
 mod layout;
@@ -55,13 +57,15 @@ use std::ops::Range;
 
 pub use burst::{KEY_GAP, MIN_KEYS, PasteBursts, QUIET, Released, paste_text};
 pub use completion::{CompletionMenu, CompletionRequest};
+pub use draft::Draft;
 pub use history::{History, SearchStatus};
-pub use keymap::{Action, Key, KeyCode, Modifiers};
+pub use keymap::{Action, Key, KeyCode, Modifiers, WordCase};
 pub use layout::{Layout, LayoutRequest, layout};
 pub use paste::{MAX_CHARS as PASTE_MAX_CHARS, MAX_LINES as PASTE_MAX_LINES};
 
 use buffer::{Buffer, KillRing, WordKind};
 pub(crate) use clean::clean;
+use draft::restorable;
 use history::{Search, Walk};
 use keymap::Keymap;
 
@@ -70,8 +74,9 @@ use keymap::Keymap;
 pub struct Context {
     /// A turn is running: Ctrl+C asks to interrupt instead of clearing.
     pub busy: bool,
-    /// Up and Down may walk history, Down past the newest entry may recall
-    /// queued messages ([`Outcome::RecallQueued`]), and Ctrl+R may search.
+    /// Up, Down, the page keys, Alt+< and Alt+> may walk history, Down past
+    /// the newest entry may recall queued messages
+    /// ([`Outcome::RecallQueued`]), and Ctrl+R may search.
     /// Off for a form's text step, where a pasted single-use value must not
     /// be swapped for an old prompt.
     pub history: bool,
@@ -191,38 +196,6 @@ impl std::fmt::Debug for Composer {
     }
 }
 
-/// A draft with `texts` handed back below it, joined as
-/// [`Composer::restore`] joins them, and how many were added (`0`: none
-/// had any text, and the draft is as it was). For a draft held outside the
-/// composer, such as the one a form put aside.
-#[must_use]
-pub fn restored(draft: &str, texts: &[String]) -> (String, usize) {
-    let texts = restorable(texts);
-    if texts.is_empty() {
-        return (draft.to_owned(), 0);
-    }
-    (joined_below(draft, &texts), texts.len())
-}
-
-/// The texts worth handing back: cleaned, trimmed, blank ones left out.
-fn restorable(texts: &[String]) -> Vec<String> {
-    texts
-        .iter()
-        .map(|text| clean(text).trim().to_owned())
-        .filter(|text| !text.is_empty())
-        .collect()
-}
-
-/// `texts` joined by `---` lines, under `draft` when it is not blank.
-fn joined_below(draft: &str, texts: &[String]) -> String {
-    let joined = texts.join("\n---\n");
-    if draft.trim().is_empty() {
-        joined
-    } else {
-        format!("{draft}\n---\n{joined}")
-    }
-}
-
 impl Composer {
     #[must_use]
     pub fn new(history: History) -> Self {
@@ -335,12 +308,32 @@ impl Composer {
         self.buffer.replace_all(&text, text.len());
     }
 
+    /// The draft shown, to put aside while something else has the composer.
+    #[must_use]
+    pub fn draft(&self) -> Draft {
+        Draft {
+            text: self.text().to_owned(),
+            caret: self.caret(),
+        }
+    }
+
+    /// Installs a draft put aside, its caret where it was, as
+    /// [`Self::load`] installs a text: nothing to undo, every mode ended.
+    pub fn take_back(&mut self, draft: &Draft) {
+        let mut buffer = Buffer::from_text(draft.text.as_str());
+        buffer.set_caret(draft.caret);
+        self.install(buffer);
+    }
+
     /// Installs `text` as a fresh draft, caret at the end, with nothing to
-    /// undo: for every draft swap (a form step's value, the chat draft put
-    /// back after a form, clearing for a new step). Ends any walk, search or
-    /// menu. The kill ring is kept.
+    /// undo: a form step's value, or empty for a new step. Ends any walk,
+    /// search or menu. The kill ring is kept.
     pub fn load(&mut self, text: &str) {
-        self.buffer = Buffer::from_text(clean(text));
+        self.install(Buffer::from_text(clean(text)));
+    }
+
+    fn install(&mut self, buffer: Buffer) {
+        self.buffer = buffer;
         self.walk = None;
         self.search = None;
         self.menu = None;
@@ -528,6 +521,23 @@ impl Composer {
             Action::BufferEnd => self.buffer.set_caret(self.buffer.text().len()),
             Action::Up => return self.vertical(true, ctx),
             Action::Down => return self.vertical(false, ctx),
+            Action::HistoryOlder
+            | Action::HistoryNewer
+            | Action::HistoryOldest
+            | Action::HistoryDraft
+                if !ctx.walks_history() => {}
+            Action::HistoryOlder => {
+                self.history.older(&mut self.walk, &mut self.buffer);
+            }
+            Action::HistoryNewer => {
+                self.history.newer(&mut self.walk, &mut self.buffer);
+            }
+            Action::HistoryOldest => self.history.oldest(&mut self.walk, &mut self.buffer),
+            Action::HistoryDraft => {
+                if let Some(walk) = self.walk.take() {
+                    self.buffer = walk.into_draft();
+                }
+            }
             Action::Backspace => self.buffer.backspace(),
             Action::Delete => self.buffer.delete(),
             Action::DeleteOrExit if self.buffer.text().is_empty() => return Outcome::Exit,
@@ -577,6 +587,8 @@ impl Composer {
                     };
                 }
             }
+            Action::Transpose => self.buffer.transpose(),
+            Action::CaseWord(case) => self.buffer.case_word(case),
             Action::Undo => {
                 self.buffer.undo();
             }

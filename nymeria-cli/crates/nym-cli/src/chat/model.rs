@@ -690,11 +690,17 @@ impl Chat {
                 .filter(|holder| !holder.is_empty());
             return working(
                 ActivityPhase::Waiting,
-                holder.map_or_else(String::new, |holder| format!("thread lock: {holder}")),
+                holder.map_or_else(
+                    || "thread lock".to_owned(),
+                    |holder| format!("thread lock: {holder}"),
+                ),
             );
         }
-        if self.session.turn.compacting.is_some() {
-            return working(ActivityPhase::Compacting, String::new());
+        if let Some(message) = &self.session.turn.compacting {
+            // The server's stock message only repeats the label beside it.
+            let stock = message.trim().to_lowercase().starts_with("compacting");
+            let detail = if stock { "" } else { message };
+            return working(ActivityPhase::Compacting, detail.to_owned());
         }
         let reply = self
             .session
@@ -1164,8 +1170,17 @@ impl Chat {
                 }
                 self.taken_in(&parsed.event);
                 self.title_from(&parsed);
-                self.session.apply(&parsed, now);
-                self.steer(now, |machine| machine.turn_event(&parsed.event))
+                self.reduce(&parsed, now);
+                let mut effects = match &parsed.event {
+                    Event::TurnRewound {
+                        prompt,
+                        autonomous: false,
+                        ..
+                    } => self.message_refused(prompt, now),
+                    _ => Vec::new(),
+                };
+                effects.extend(self.steer(now, |machine| machine.turn_event(&parsed.event)));
+                effects
             }
             TurnUpdate::Oversized => {
                 self.warn(
@@ -1190,6 +1205,23 @@ impl Chat {
             }
             TurnUpdate::Ended(end) => self.turn_ended(&end, now),
         }
+    }
+
+    /// The state takes an event of the turn on screen. An error it records
+    /// is also said in the status bar, for as long as a notice shows; the
+    /// transcript keeps it.
+    fn reduce(&mut self, parsed: &Parsed, now: Duration) {
+        let known = self.session.errors.len();
+        self.session.apply(parsed, now);
+        let Some(error) = self.session.errors[known..].last() else {
+            return;
+        };
+        let said = [&error.text, &error.code]
+            .into_iter()
+            .find(|text| !text.trim().is_empty())
+            .map_or("Unknown error", |text| text.trim())
+            .to_owned();
+        self.set_notice(&said, NoticeLevel::Error, now);
     }
 
     /// A first turn names its thread; a thread that had a title keeps it.
