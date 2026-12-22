@@ -163,6 +163,9 @@ pub struct Engine {
     cursor_row: usize,
     /// The cursor's column when the rows were painted.
     cursor_column: usize,
+    /// Whether the cursor was left showing. `None` when not known: nothing
+    /// is painted.
+    cursor_shown: Option<bool>,
     /// The window changed size since the rows were painted, so the next
     /// frame rewrites the whole region.
     resized: bool,
@@ -185,6 +188,7 @@ impl Engine {
             painted_columns: usize::from(size.columns).max(1),
             cursor_row: 0,
             cursor_column: 0,
+            cursor_shown: None,
             resized: false,
             reflow_trusted: true,
         }
@@ -218,7 +222,9 @@ impl Engine {
     /// the live region, the cursor goes to `caret` (hidden when `None`).
     ///
     /// The frame must reach the terminal in one write, and nothing else may
-    /// write to the terminal between frames.
+    /// write to the terminal between frames. One that would change nothing on
+    /// screen has no bytes: a terminal that paces its drawing (the Windows
+    /// console, 16 ms) would show the next one that much later.
     ///
     /// A run of soft-wrapped commit rows must end inside the same call (if it
     /// does not, the last row gets a hard break anyway, because the live
@@ -228,11 +234,9 @@ impl Engine {
     #[must_use]
     pub fn frame(&mut self, commits: &[Row], live: &[Row], caret: Option<Caret>) -> Frame {
         let mut out = String::new();
-        if self.info.synchronized_output {
-            out.push_str(SYNC_BEGIN);
-        }
         self.write_frame(&mut out, commits, live, caret);
-        if self.info.synchronized_output {
+        if self.info.synchronized_output && !out.is_empty() {
+            out.insert_str(0, SYNC_BEGIN);
             out.push_str(SYNC_END);
         }
         self.finish(out)
@@ -322,6 +326,7 @@ impl Engine {
         self.painted_columns = usize::from(self.size.columns).max(1);
         self.cursor_row = 0;
         self.cursor_column = 0;
+        self.cursor_shown = None;
         self.resized = false;
         self.reflow_trusted = true;
     }
@@ -390,6 +395,17 @@ impl Engine {
             extents.push(encoded.extent);
         }
 
+        let last = next.len().saturating_sub(1);
+        let target = caret.map_or(last, |caret| (filler + caret.row).min(last));
+        let column = caret.map_or(0, |caret| caret.column.min(columns - 1));
+        if !rewrite
+            && self.painted == next
+            && (self.cursor_row, self.cursor_column) == (target, column)
+            && self.cursor_shown == Some(caret.is_some())
+        {
+            return;
+        }
+
         out.push_str(CURSOR_HIDE);
         out.push_str(SGR_RESET);
         out.push('\r');
@@ -450,15 +466,12 @@ impl Engine {
             }
         }
 
-        let last = next.len().saturating_sub(1);
-        let target = caret.map_or(last, |caret| (filler + caret.row).min(last));
         if target < at {
             move_up(out, at - target);
         } else {
             move_down(out, target - at);
         }
         out.push('\r');
-        let column = caret.map_or(0, |caret| caret.column.min(columns - 1));
         if column > 0 {
             let _ = write!(out, "\x1b[{column}C");
         }
@@ -472,6 +485,7 @@ impl Engine {
         self.painted_columns = columns;
         self.cursor_row = target;
         self.cursor_column = column;
+        self.cursor_shown = Some(caret.is_some());
         self.resized = false;
         self.reflow_trusted = true;
     }

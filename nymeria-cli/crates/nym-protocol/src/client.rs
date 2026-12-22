@@ -268,6 +268,22 @@ impl Client {
             // A proxy cannot reach this machine's loopback, and the token
             // would cross it in clear text.
             builder = builder.no_proxy();
+            // Windows gives `localhost` as `::1` first, and lets a connection
+            // to a port nothing listens on hang where others refuse it. A
+            // backend listens on 127.0.0.1, so every launch waited out the
+            // 300 ms before the next address is tried. Both still are.
+            #[cfg(windows)]
+            {
+                use std::net::{Ipv4Addr, Ipv6Addr};
+                // Port 0: the one in the URL.
+                builder = builder.resolve_to_addrs(
+                    "localhost",
+                    &[
+                        (Ipv4Addr::LOCALHOST, 0).into(),
+                        (Ipv6Addr::LOCALHOST, 0).into(),
+                    ],
+                );
+            }
         }
         let http = builder
             .build()

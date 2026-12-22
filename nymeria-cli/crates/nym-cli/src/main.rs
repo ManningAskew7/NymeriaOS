@@ -30,6 +30,7 @@ mod test_backend;
 #[cfg(test)]
 mod test_dir;
 mod threads;
+mod timer;
 mod turn_io;
 mod utc;
 

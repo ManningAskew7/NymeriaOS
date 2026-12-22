@@ -139,6 +139,42 @@ fn unchanged_live_rows_are_not_rewritten() {
 }
 
 #[test]
+fn a_frame_that_changes_nothing_writes_nothing() {
+    // A console that paces its drawing would make the next frame wait for it.
+    let size = Size {
+        columns: 40,
+        rows: 10,
+    };
+    let mut engine = Engine::new(TerminalInfo::modern(), size);
+    let live = rows(&["status", "> hi"]);
+    let caret = |column| Some(Caret { row: 1, column });
+    let first = engine.frame(&[], &live, caret(4));
+    assert!(!first.bytes.is_empty());
+    let same = engine.frame(&[], &live, caret(4));
+    assert!(same.bytes.is_empty(), "{same:?}");
+    assert_eq!(same.cursor_row, first.cursor_row);
+    // The caret alone is a change: where it is, and whether it shows.
+    for change in [caret(3), None] {
+        assert!(!engine.frame(&[], &live, change).bytes.is_empty());
+        assert!(engine.frame(&[], &live, change).bytes.is_empty());
+    }
+    // So is a window of another size, a commit, and a terminal that another
+    // program or a replay has had since.
+    engine.resize(size, true);
+    assert!(!engine.frame(&[], &live, None).bytes.is_empty());
+    assert!(!engine.frame(&rows(&["said"]), &live, None).bytes.is_empty());
+    assert!(!engine.replay(&[], &live, None).bytes.is_empty());
+    let _ = engine.erase_live();
+    engine.resume_after_handoff();
+    assert!(!engine.frame(&[], &live, None).bytes.is_empty());
+    let _ = engine.erase_live();
+    assert!(
+        !engine.frame(&[], &[], None).bytes.is_empty(),
+        "nothing to show, but the caret is still to be hidden"
+    );
+}
+
+#[test]
 fn a_live_row_that_gets_shorter_leaves_no_leftover_characters() {
     let mut rig = Rig::new(20, 10);
     rig.frame(&[], &rows(&["a long status line", ">"]), CARET);

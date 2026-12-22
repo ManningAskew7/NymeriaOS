@@ -54,7 +54,7 @@ use nym_term::engine::{Engine, Frame, fresh_line};
 use nym_term::io::{Input, InputStream, Terminal};
 use nym_term::modes::Modes;
 use tokio::sync::mpsc;
-use tokio::time::{Instant, sleep_until};
+use tokio::time::Instant;
 
 use self::clipboard_io::{COPY_WAIT, Copied, Native};
 use self::feed::Feed;
@@ -84,6 +84,7 @@ use crate::pump::{Paint, Pump, resize_policy};
 use crate::signals::{Guarded, exit_status};
 use crate::stdio;
 use crate::threads::{self, ThreadRef};
+use crate::timer::sleep_until;
 use crate::turn_io::{self, TurnUpdate};
 
 /// How long a pager asked to end is given to put the terminal back.

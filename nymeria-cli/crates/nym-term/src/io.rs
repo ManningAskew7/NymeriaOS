@@ -127,6 +127,9 @@ impl Output {
     /// Writes all of `bytes`, UTF-8 text, in one write where the terminal
     /// takes it whole.
     fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
         #[cfg(unix)]
         return self.terminal.write_all(bytes);
         #[cfg(windows)]

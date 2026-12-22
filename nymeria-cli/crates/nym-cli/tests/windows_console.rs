@@ -8,7 +8,7 @@
 mod support;
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nym_testkit::backend::{EventScript, MockBackend, Reply};
 use nym_testkit::corpus;
@@ -302,4 +302,30 @@ fn a_new_thread_shows_the_clients_name_and_the_shell_gets_its_own_title_back() {
         session.send(b"\x04");
         wait_for_title(&session, SHELL_TITLE);
     }
+}
+
+#[test]
+fn a_typed_key_is_on_screen_well_before_the_next_one() {
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let mut session = start("typing", &backend, "-r thread-1");
+    session.wait_for_text(READY, WAIT);
+    wait_at_rest(&session);
+    let mut typed = "› ".to_owned();
+    let mut took = Vec::new();
+    for key in "zqxjkvbzqxjkvbzqxjkv".chars() {
+        typed.push(key);
+        let pressed = Instant::now();
+        session.send(key.to_string().as_bytes());
+        while composer_of(&session.emu()) != typed {
+            assert!(pressed.elapsed() < WAIT, "{typed} never shown");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        took.push(pressed.elapsed());
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    // It is held 8 ms (D139). The system's own timers tick every 16 ms and
+    // made that 17 to 35.
+    took.sort();
+    assert!(took[took.len() / 2] < Duration::from_millis(20), "{took:?}");
 }

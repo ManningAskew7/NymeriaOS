@@ -2160,3 +2160,42 @@ fn an_address_is_checked_without_building_a_client() {
     assert!(!nym_protocol::is_loopback_url("https://example.invalid"));
     assert!(!nym_protocol::is_loopback_url("not a url"));
 }
+
+// ----- `localhost` on Windows ------------------------------------------------
+
+#[cfg(windows)]
+#[tokio::test]
+async fn localhost_is_reached_at_once_where_the_backend_listens_on_ipv4_only() {
+    let backend = MockBackend::start();
+    backend.respond("GET", "/health", Reply::json(200, OK));
+    let url = backend.base_url().replace("127.0.0.1", "localhost");
+    // The fastest of a few, each its own connection: a busy machine slows
+    // one, the wait for the other address slowed every one by 300 ms.
+    let mut fastest = Duration::MAX;
+    for _ in 0..5 {
+        let client = Client::new(config(url.clone())).unwrap();
+        let asked = Instant::now();
+        client.health().await.unwrap();
+        fastest = fastest.min(asked.elapsed());
+    }
+    assert!(fastest < Duration::from_millis(150), "{fastest:?}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn localhost_still_reaches_a_backend_that_listens_on_ipv6_only() {
+    let listener = TcpListener::bind("[::1]:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        let length = OK.len();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\n\r\n{OK}"
+        )
+        .unwrap();
+    });
+    let client = Client::new(config(format!("http://localhost:{port}"))).unwrap();
+    client.health().await.unwrap();
+}
