@@ -352,7 +352,7 @@ impl Chat {
                 if end.delivery == Delivery::NotSent {
                     // Let go with the thread left, yet it never left here.
                     self.hand_back(std::slice::from_ref(&steered.text));
-                    self.note_in_transcript(&format!(
+                    self.note_where_shown(format!(
                         "A message for thread {} was not sent; it is back in the composer.",
                         sanitize(&steered.thread_id)
                     ));
@@ -426,18 +426,27 @@ impl Chat {
         effects
     }
 
+    /// Whether Down takes the queued messages back now, for the panel that
+    /// lists them: not while a form, the slash panel or a menu below it has
+    /// the key, nor while they are on their way back.
+    pub fn down_recalls(&mut self) -> bool {
+        let context = self.context();
+        self.steering.can_recall() && !self.panel_open() && self.composer.down_recalls(&context)
+    }
+
     /// The backend answered the withdrawal that carried `ticket` (`Err`: it
-    /// could not be asked).
+    /// failed, with what the failure says of the request reaching it).
     pub fn withdrawn(
         &mut self,
         ticket: Ticket,
-        answer: Result<Withdrawal, String>,
+        answer: Result<Withdrawal, Delivery>,
         now: Duration,
     ) -> Vec<Effect> {
         let answer = match answer {
             Ok(Withdrawal::Withdrawn) => WithdrawAnswer::Withdrawn,
             Ok(Withdrawal::NotQueued) => WithdrawAnswer::NotQueued,
-            Err(_) => WithdrawAnswer::Failed,
+            Err(Delivery::NotSent) => WithdrawAnswer::Unreached,
+            Err(Delivery::Unanswered | Delivery::Answered) => WithdrawAnswer::Failed,
         };
         let leaving = self.answered_for_leaving(ticket);
         if leaving || self.steering.stop_out() == Some(ticket) {
@@ -448,6 +457,7 @@ impl Chat {
                 match answer {
                     WithdrawAnswer::Withdrawn => TAKEN_BACK,
                     WithdrawAnswer::NotQueued => LEFT_THE_QUEUE,
+                    WithdrawAnswer::Unreached => STILL_QUEUED,
                     WithdrawAnswer::Failed => NOT_TAKEN_BACK,
                 }
                 .to_owned(),
@@ -468,7 +478,8 @@ const STOPPED: &str = "The turn was stopped.";
 const TAKEN_BACK: &str =
     "The message was taken back out of the queue; the turn ahead of it keeps running.";
 const LEFT_THE_QUEUE: &str = "The message was already picked up; its reply will be in the thread.";
-const NOT_TAKEN_BACK: &str = "Could not take the message back; it is still queued on the backend.";
+const STILL_QUEUED: &str = "Could not take the message back; it is still queued on the backend.";
+const NOT_TAKEN_BACK: &str = "Could not take the message back; it may still be queued.";
 
 impl Busy {
     const fn new(id: MessageId, thread_id: String, message: String, sent: bool) -> Self {

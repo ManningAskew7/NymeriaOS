@@ -20,7 +20,7 @@
 //! /model set <model-id>  ✎ args   Set the model
 //! /clear                   runs   Clear the screen
 //! +12 more, keep typing to filter
-//! ↑↓ move · Tab complete · Enter show · Esc close
+//! Enter show · Tab complete · ↑↓ move · Esc close
 //! ```
 
 use nym_core::row::{Attrs, Row, Span, Style};

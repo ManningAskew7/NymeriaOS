@@ -34,6 +34,15 @@ pub struct DownloadRequest {
     pub force: bool,
 }
 
+/// What a file command wrote: the line that says it, and the file's path,
+/// which goes on a row of its own below it, so that a long one is not
+/// broken in the middle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Saved {
+    pub said: String,
+    pub path: String,
+}
+
 impl Chat {
     /// `/export [json|md|jsonl] [--output PATH] [--sanitize] [--force]`.
     pub(super) fn export(&mut self, args: &str, text: &str, now: Duration) -> Vec<Effect> {
@@ -186,12 +195,15 @@ impl Chat {
     }
 
     /// A file command answered: what it did (`Ok`) or why not.
-    pub fn local_done(&mut self, result: Result<String, String>) {
+    pub fn local_done(&mut self, result: Result<Saved, String>) {
         let Some(running) = self.local.take() else {
             return;
         };
         let (output, level) = match result {
-            Ok(done) => (done, CommandLevel::Success),
+            // A fence: two underscores in a path are no markdown.
+            Ok(Saved { said, path }) => {
+                (format!("{said}\n```\n{path}\n```"), CommandLevel::Success)
+            }
             Err(reason) => (reason, CommandLevel::Error),
         };
         self.show_answer(&running.echo, output, level);

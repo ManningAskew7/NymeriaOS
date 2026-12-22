@@ -1313,10 +1313,40 @@ fn a_step_dismissed_before_it_was_sent_is_never_sent() {
     run(&mut chat, "/status", at(3));
     key(&mut chat, KeyCode::Enter, at(4));
     assert_eq!(chat.commands_waiting(), 1);
+    // The form says so, and what Escape then does to it.
+    let view = chat.form_view().expect("the form");
+    assert!(view.busy);
+    assert_eq!(view.waiting_for.as_deref(), Some("/status"));
     escape(&mut chat, at(5));
     assert_eq!(chat.commands_waiting(), 0);
     assert!(lines_run(&answer(&mut chat, &said("ok"), at(6))).is_empty());
     assert_eq!(exchanges(&chat)[1].notes, ["Closed. Nothing was sent."]);
+}
+
+/// A step says that it was sent once it was, and not before.
+#[test]
+fn a_step_says_what_it_waits_for_until_it_is_sent() {
+    let mut chat = admin();
+    run(&mut chat, "/model", at(1));
+    run(&mut chat, "/tools list all", at(2));
+    let effects = answer(
+        &mut chat,
+        &form_fixture("chain-text-step")["response"],
+        at(3),
+    );
+    assert_eq!(lines_run(&effects), ["/tools list all"]);
+    let waits_for = |chat: &Chat| {
+        let view = chat.form_view().expect("the form");
+        (view.busy, view.waiting_for)
+    };
+    typed(&mut chat, "mistral", at(4));
+    assert_eq!(waits_for(&chat), (false, None), "not submitted yet");
+    assert!(lines_run(&key(&mut chat, KeyCode::Enter, at(5))).is_empty());
+    // The command's words, without what was given to it.
+    assert_eq!(waits_for(&chat), (true, Some("/tools list".to_owned())));
+    let effects = answer(&mut chat, &said("the tools"), at(6));
+    assert_eq!(lines_run(&effects).len(), 1, "{effects:?}");
+    assert_eq!(waits_for(&chat), (true, None), "on its way");
 }
 
 #[test]
@@ -1364,9 +1394,13 @@ fn a_chains_next_step_replaces_the_form_and_its_notes_are_the_output() {
         last.output,
         "Callback delivered; waiting for the proxy to confirm the login."
     );
-    // Closing the chain brings back the draft from before it.
-    escape(&mut chat, at(6));
+    // Closing the chain brings back the draft from before it. The step
+    // before this one was sent, so the line is about this one alone.
+    typed(&mut chat, "half", at(6));
+    escape(&mut chat, at(7));
     assert_eq!(chat.composer.text(), "kept aside");
+    let last = exchanges(&chat).pop().expect("a line");
+    assert_eq!(last.notes, ["Closed. This step was not sent."]);
 }
 
 #[test]

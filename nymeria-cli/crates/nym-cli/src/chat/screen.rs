@@ -321,6 +321,7 @@ impl Screen {
         } else {
             None
         };
+        let down_recalls = chat.down_recalls();
         let chat: &Chat = chat;
         // The composer first: its height decides how much room the reply's
         // unsettled rows get.
@@ -380,7 +381,7 @@ impl Screen {
         // by its own order (D122).
         let queued: Vec<&str> = chat.steering.rows().iter().map(|row| row.text).collect();
         let room = panel_room(capacity, composer.text_rows(), below.len());
-        below.extend(queued_panel_rows(&queued, room, &footer_ctx));
+        below.extend(queued_panel_rows(&queued, down_recalls, room, &footer_ctx));
         let room = panel_room(capacity, composer.text_rows(), below.len());
         if let Some(form) = &form {
             below.extend(form_panel_rows(form, room, &footer_ctx));
@@ -578,7 +579,7 @@ mod tests {
     use nym_testkit::emu::Emu;
     use serde_json::json;
 
-    use super::super::model::{Connected, Effect};
+    use super::super::model::{Connected, Effect, Saved};
     use super::*;
     use crate::turn_io::{TurnEnd, TurnUpdate};
 
@@ -734,6 +735,131 @@ mod tests {
             "{}",
             emu.all_text().join("\n")
         );
+    }
+
+    /// More than the status bar holds.
+    const LONG: &str =
+        "It may have been delivered already: open the thread and check before resending.";
+
+    /// What the terminal holds, scrollback first, once a turn made of
+    /// `events` is over and its notices are gone from the bar. A frame is
+    /// drawn after each event; the long notice comes after `notice_after` of
+    /// them.
+    fn turn_on_screen(events: &[serde_json::Value], notice_after: Option<usize>) -> Vec<String> {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        chat.composer_width = screen.composer_width();
+        let mut emu = Emu::new(80, 30);
+        send(&mut chat, "go on", ms(1));
+        for (index, payload) in events.iter().enumerate() {
+            let now = ms(10 * (index as u64 + 1));
+            if notice_after == Some(index) {
+                // An editor that did not run: one of the ways to a notice.
+                chat.edited(Err(LONG.to_owned()), now);
+                emu.feed(&screen.frame(&mut chat, now).bytes);
+            }
+            chat.turn(event(payload), now);
+            emu.feed(&screen.frame(&mut chat, now).bytes);
+        }
+        let end = TurnEnd {
+            delivery: Delivery::Answered,
+        };
+        chat.turn(TurnUpdate::Ended(end), ms(9_000));
+        emu.feed(&screen.frame(&mut chat, ms(20_000)).bytes);
+        emu.all_text()
+    }
+
+    /// The rows without the notice's own and the blank one after them, and
+    /// how many times the notice stood there.
+    fn without_the_notice(rows: &[String]) -> (Vec<String>, usize) {
+        let first = "  It may have been delivered already: open the thread and check before";
+        let mut left = Vec::new();
+        let mut found = 0;
+        let mut at = 0;
+        while at < rows.len() {
+            if rows[at].trim_end() == first {
+                assert_eq!(rows[at + 1].trim_end(), "  resending.");
+                assert_eq!(rows[at + 2].trim_end(), "");
+                found += 1;
+                at += 3;
+            } else {
+                left.push(rows[at].clone());
+                at += 1;
+            }
+        }
+        (left, found)
+    }
+
+    #[test]
+    fn a_long_notice_at_any_moment_of_a_reply_changes_no_row_of_it() {
+        let deltas = |text: &str| -> Vec<serde_json::Value> {
+            let characters: Vec<char> = text.chars().collect();
+            characters
+                .chunks(7)
+                .map(|piece| {
+                    let piece: String = piece.iter().collect();
+                    json!({"type": "response", "content": piece, "seq": 2})
+                })
+                .collect()
+        };
+        let prose = "The important word is **here**, in one paragraph that is longer than the \
+                     terminal is wide, so it wraps.\n\n- one item\n- another `item`\n\nThe end.\n";
+        let code = "Here is the script:\n\n```python\ndef one():\n    return 1\n\ndef two():\n    \
+                    return 2\n```\n\nRun **it** with care.\n";
+        let table = "| Name | Size |\n| --- | --- |\n| first | 1 KB |\n| second_one | 20 KB |\n\nBoth \
+                     are there.\n";
+        let mut with_tools =
+            vec![json!({"type": "thinking", "content": "Looking at it.", "seq": 2})];
+        with_tools.extend(deltas("Reading the file first.\n"));
+        with_tools.push(
+            json!({"type": "tool_call", "id": "t1", "name": "file_read", "args": {"path": "a"}}),
+        );
+        with_tools.push(
+            json!({"type": "tool_result", "id": "t1", "name": "file_read",
+            "result": "ok", "status": "success", "duration_ms": 5}),
+        );
+        with_tools.extend(deltas(code));
+        for (what, mut events) in [
+            ("prose", deltas(prose)),
+            ("a code block", deltas(code)),
+            ("a table", deltas(table)),
+            ("thinking, a tool and code", with_tools),
+        ] {
+            events.push(json!({"type": "done", "model": "model-x", "seq": 9}));
+            let alone = turn_on_screen(&events, None);
+            for moment in 0..events.len() {
+                let rows = turn_on_screen(&events, Some(moment));
+                let (left, found) = without_the_notice(&rows);
+                assert_eq!(found, 1, "{what}, after {moment} events: {rows:#?}");
+                assert_eq!(left, alone, "{what}, after {moment} events");
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_notice_during_a_turn_the_provider_refuses_is_printed_once() {
+        let said = |content: &str| json!({"type": "response", "content": content, "seq": 2});
+        let retry = json!({"type": "provider_retry", "model": "m", "attempt": 1,
+            "max_retries": 3, "reason": "busy", "seq": 2});
+        let refused = json!({"type": "turn_rewound", "content": "The provider refused.",
+            "autonomous": false, "seq": 3});
+        // Before any output, after some, and with a notice of the server's
+        // in the middle of the reply: the part above that one is printed.
+        for before in [
+            vec![],
+            vec![said("partial")],
+            vec![said("one"), retry.clone(), said("two")],
+        ] {
+            let mut events = before;
+            events.push(refused.clone());
+            events.push(json!({"type": "done", "seq": 4}));
+            for moment in 0..events.len() {
+                let rows = turn_on_screen(&events, Some(moment));
+                assert_eq!(without_the_notice(&rows).1, 1, "{moment}: {rows:#?}");
+                let refusals = rows.iter().filter(|row| row.contains("provider refused"));
+                assert_eq!(refusals.count(), 1, "{moment}: {rows:#?}");
+            }
+        }
     }
 
     #[test]
@@ -1177,13 +1303,48 @@ mod tests {
         let queued = find("queued 1: second");
         let slash = find("/help");
         assert!(prompt_row(&emu) < queued && queued < slash, "{rows:#?}");
+        // Down moves among the commands: the row does not claim it.
+        assert_eq!(rows[queued], "queued 1: second");
         // Down on an empty composer takes it back: the panel goes, and
         // nothing of it was ever printed above.
         chat.key(Key::ctrl('u'), Duration::ZERO);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        assert_eq!(emu.count("queued 1: second (Down takes it back)"), 1);
         chat.key(Key::plain(KeyCode::Down), Duration::ZERO);
         emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
         assert_eq!(chat.composer.text(), "second");
         assert_eq!(emu.count("queued 1:"), 0, "{:#?}", emu.all_text());
+    }
+
+    /// Nothing in a path is markdown.
+    #[test]
+    fn the_path_of_a_written_file_is_printed_exactly_as_it_is() {
+        for path in [
+            "/home/me/my__export__file_1.md",
+            "/home/me/a *b* `c` ~~d~~.md",
+            "/home/me/[a](b) <x> \\_y_.json",
+            r"C:\Users\me\_notes_\__init__.jsonl",
+        ] {
+            let (mut screen, mut chat) = screen_and_chat();
+            connect(&mut chat, &[]);
+            send(&mut chat, "hello", ms(1));
+            chat.turn(TurnUpdate::Claimed, ms(2));
+            chat.turn(event(&json!({"type": "done"})), ms(3));
+            type_text(&mut chat, "/export md");
+            chat.key(Key::plain(KeyCode::Enter), Duration::ZERO);
+            chat.local_done(Ok(Saved {
+                said: "Exported 2 messages (Markdown, 1 KB) to".to_owned(),
+                path: path.to_owned(),
+            }));
+            let mut emu = Emu::new(80, 30);
+            emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+            let rows = emu.all_text();
+            let at = rows
+                .iter()
+                .position(|row| row.contains("Exported 2 messages"))
+                .expect("the answer");
+            assert_eq!(rows[at + 1].trim(), path, "{rows:#?}");
+        }
     }
 
     #[test]

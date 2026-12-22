@@ -379,13 +379,10 @@ impl Chat {
     }
 
     /// A line in the transcript, or before the first connection a launch
-    /// note.
+    /// note. A reply still being written stays whole above it.
     pub(super) fn note_where_shown(&mut self, text: String) {
         if self.shows_transcript() {
-            self.session.command(CommandExchange {
-                notes: vec![text],
-                ..CommandExchange::default()
-            });
+            self.session.command(CommandExchange::note(text));
         } else {
             self.add_note(text);
         }
@@ -427,7 +424,7 @@ impl Chat {
             said,
         } = linked;
         let mut effects = Vec::new();
-        let mut returned = 0;
+        let (mut messages, mut commands) = (0, 0);
         // As the session holds its own, or the launch's address may differ
         // from itself.
         let api_url = shown(&place.api_url);
@@ -439,13 +436,14 @@ impl Chat {
         if moved {
             // What waits here was meant for the thread on the connection
             // before; nothing was sent, since a change waits for the turn.
-            returned = self.steering.count() + self.recall_commands();
+            messages = self.steering.count();
+            commands = self.recall_commands();
             self.new_thread = None;
             let thread_id = self.new_thread_id();
             effects.extend(self.steer_thread(now, |machine| machine.thread_switched(&thread_id)));
             // Nothing of the thread left is drawn on the new place (W12).
             effects.extend(self.watch_left(now));
-            self.prompts.left_thread(&thread_id);
+            self.prompts_thread_opened(&thread_id);
             self.thread = None;
             self.title = None;
             self.overview = None;
@@ -490,15 +488,18 @@ impl Chat {
         };
         self.show_answer(echo, output, level);
         // Under the answer, in the transcript that is on screen from now on.
-        if returned > 0 {
+        let returned: Vec<String> = [(messages, "queued message"), (commands, "waiting command")]
+            .into_iter()
+            .filter_map(|(count, what)| match count {
+                0 => None,
+                1 => Some(format!("a {what}")),
+                many => Some(format!("{many} {what}s")),
+            })
+            .collect();
+        if !returned.is_empty() {
             self.note_where_shown(format!(
-                "{} back in the composer: {} meant for the connection before.",
-                if returned == 1 {
-                    "A queued message is".to_owned()
-                } else {
-                    format!("{returned} queued messages are")
-                },
-                if returned == 1 { "it was" } else { "they were" },
+                "Back in the composer: {}, meant for the connection before.",
+                returned.join(" and ")
             ));
         }
         if first || moved {

@@ -13,8 +13,8 @@
 //!
 //! A message is one row: its white space folded to single spaces, cut to
 //! the width with `...`, its text cleaned like every other row. The last
-//! row ends with the key that takes them back, where there is room for it
-//! beside the message. The panel sits
+//! row ends with the key that takes them back, while it does and where
+//! there is room for it beside the message. The panel sits
 //! under the composer, above any slash or form panel, in the live region
 //! only: nothing here reaches scrollback.
 
@@ -43,19 +43,21 @@ pub const fn queued_panel_height(count: usize) -> usize {
     }
 }
 
-/// The panel for `messages` (oldest first, each the text it sends), at
-/// most `max_rows` rows tall (`footer::panel_room` when it is the last part
+/// The panel for `messages` (oldest first, each the text it sends), with
+/// the key that takes them back while `down_recalls` (not while the key has
+/// another use, as in a form below), at most `max_rows` rows tall (`footer::panel_room` when it is the last part
 /// under the composer). Short of room it lists fewer messages and keeps
 /// the count of the rest; with one row it lists the oldest alone. Each row
 /// is one terminal row no wider than the width, with no trailing space.
 ///
 /// ```ignore
 /// let room = panel_room(capacity, composer.text_rows(), below.len());
-/// below.extend(queued_panel_rows(&queued, room, &footer_ctx));
+/// below.extend(queued_panel_rows(&queued, true, room, &footer_ctx));
 /// ```
 #[must_use]
 pub fn queued_panel_rows<S: AsRef<str>>(
     messages: &[S],
+    down_recalls: bool,
     max_rows: usize,
     ctx: &FooterCtx<'_>,
 ) -> Vec<Row> {
@@ -71,10 +73,10 @@ pub fn queued_panel_rows<S: AsRef<str>>(
         room - 1
     };
     let counted = shown < count && shown < room;
-    let hint = if count == 1 {
-        " (Down takes it back)"
-    } else {
-        " (Down takes them back)"
+    let hint = match count {
+        _ if !down_recalls => "",
+        1 => " (Down takes it back)",
+        _ => " (Down takes them back)",
     };
     let quiet = Style::fg(theme.separator);
     let mut rows: Vec<Row> = messages[..shown]

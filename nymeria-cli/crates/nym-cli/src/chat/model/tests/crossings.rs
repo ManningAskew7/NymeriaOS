@@ -48,7 +48,7 @@ fn turn_with_one_waiting(chat: &mut Chat) {
 }
 
 /// The switch result for `thread-2` arrives and the thread loads.
-fn switch_lands(chat: &mut Chat, now: Duration) -> Vec<Effect> {
+pub(super) fn switch_lands(chat: &mut Chat, now: Duration) -> Vec<Effect> {
     let mut effects = answer(chat, &form_fixture("hint-switch-thread")["response"], now);
     effects.extend(chat.thread_opened(Ok(opened_thread(SWITCHED, "Other")), now));
     effects
@@ -232,14 +232,21 @@ fn a_switch_closes_a_form_of_the_thread_left_and_gives_the_draft_back() {
         .iter()
         .flat_map(|exchange| exchange.notes.iter().map(String::as_str))
         .collect();
-    assert_eq!(notes, ["Closed. Nothing was sent."]);
+    assert_eq!(
+        notes,
+        [
+            "Closed. Nothing was sent.",
+            "The turn on thread thread-1 keeps running on the backend; its reply will be in that \
+             thread."
+        ]
+    );
 }
 
 // ----- B4: a switch before the running turn reached the server ------------
 
 /// A new session whose first message is out (its claim too), and a switch
 /// to `thread-2` that lands before the turn has shown itself.
-fn switched_before_the_first_message_landed() -> (Chat, Vec<Effect>) {
+pub(super) fn switched_before_the_first_message_landed() -> (Chat, Vec<Effect>) {
     let mut chat = chat();
     chat.connected(connection(None), at(0));
     assert_eq!(

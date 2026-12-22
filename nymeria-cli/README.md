@@ -138,6 +138,9 @@ command, and the word beside each command says the same:
 | `shows` | Prints something. Nothing changes. |
 | `asks` | Asks you first. |
 
+Until `nym` has the backend's list (on the very first start), the start of a
+command is sent as you typed it, and the last row says `Enter send as typed`.
+
 While you type what a command takes, its own line stays there: how it is used
 and what it does.
 
@@ -188,9 +191,9 @@ to a fallback model, opens as a small form with the tool's full arguments
 printed above it: arrows choose, Enter decides, Esc leaves it for later
 (`/hooks approvals` lists what waits). Enter is ignored for the first moment
 after the form opens and after anything else is typed into it, so a line you
-were typing cannot answer it. Only your own account's prompts are shown; one
-for another thread shows as a notice that names the thread and the command
-to answer it with.
+were typing cannot answer it. Only your own account's prompts are shown. One
+for another thread shows as a notice: the command to answer it with, and the
+start of that thread's id. Several at once are counted in one notice.
 
 ### The commands of nym itself
 

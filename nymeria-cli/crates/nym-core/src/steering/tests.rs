@@ -610,7 +610,7 @@ fn recall_withdraws_what_the_backend_holds_and_returns_everything_in_order() {
     let (second_ticket, prompt_id) =
         withdrawal(&machine.withdraw_answered(first_ticket, WithdrawAnswer::Withdrawn));
     assert_eq!(prompt_id, "p2");
-    let effects = machine.withdraw_answered(second_ticket, WithdrawAnswer::Failed);
+    let effects = machine.withdraw_answered(second_ticket, WithdrawAnswer::Unreached);
     assert_eq!(handed_back(&effects), ["second", "@notes fourth"]);
     assert_eq!(
         notices(&effects),
@@ -775,6 +775,116 @@ fn a_queued_request_that_left_the_queue_and_took_the_thread_is_stopped() {
     );
     let effects = machine.turn_event(&ev(TOOK).event);
     stop_ticket(&effects);
+}
+
+const STOPPED_LATER: &str = "Already picked up: it is stopped when it starts.";
+const RUNS: &str = "Already picked up: its reply will be in the thread.";
+
+fn info(text: &str) -> (Level, String) {
+    (Level::Info, text.to_owned())
+}
+
+/// What the bar says of a request the withdrawal missed is what this client
+/// then does: it stops it, or lets it run.
+#[test]
+fn a_request_picked_up_before_it_was_taken_back_says_whether_it_is_stopped() {
+    // It is on its way to the thread: the stop waits for it.
+    let mut machine = queued_behind_another_turn();
+    let (ticket, _) = withdrawal(&machine.stop_asked());
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    assert_eq!(notices(&effects), [info(STOPPED_LATER)]);
+    stop_ticket(&machine.turn_event(&ev(TOOK).event));
+
+    // The turn ahead takes it in after all: nothing will be stopped, and the
+    // promise on the bar is taken back.
+    let mut machine = queued_behind_another_turn();
+    let (ticket, _) = withdrawal(&machine.stop_asked());
+    machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    let effects = machine.turn_event(&injected(&["p7"]).event);
+    assert_eq!((stops(&effects), notices(&effects)), (0, vec![info(RUNS)]));
+
+    // It took it in before the answer came.
+    let mut machine = queued_behind_another_turn();
+    let (ticket, _) = withdrawal(&machine.stop_asked());
+    let effects = machine.turn_event(&injected(&["p7"]).event);
+    assert_eq!(notices(&effects), [], "nothing was promised yet");
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    assert_eq!(notices(&effects), [info(RUNS)]);
+    assert_eq!(stops(&machine.turn_event(&ev(TOOK).event)), 0);
+
+    // Sent on to another thread: it takes no thread here.
+    let mut machine = Steering::new(THREAD);
+    machine.submit(Message::new("@helper summarize"));
+    let sent_on =
+        ev(r#"{"type": "dispatched", "target_thread_id": "thread-2", "title": "helper"}"#);
+    machine.turn_event(&sent_on.event);
+    machine.turn_event(&receipt("p7").event);
+    let (ticket, _) = withdrawal(&machine.stop_asked());
+    let effects = machine.withdraw_answered(ticket, WithdrawAnswer::NotQueued);
+    assert_eq!(notices(&effects), [info(RUNS)]);
+}
+
+#[test]
+fn a_withdrawal_that_failed_says_still_queued_only_when_it_never_reached_the_backend() {
+    let said = |answer| {
+        let mut machine = queued_behind_another_turn();
+        let (ticket, _) = withdrawal(&machine.stop_asked());
+        let effects = machine.withdraw_answered(ticket, answer);
+        assert_eq!(handed_back(&effects), Vec::<String>::new());
+        notices(&effects)
+    };
+    assert_eq!(
+        said(WithdrawAnswer::Unreached),
+        [(
+            Level::Warning,
+            "Still queued: the backend did not answer.".to_owned()
+        )]
+    );
+    assert_eq!(
+        said(WithdrawAnswer::Failed),
+        [(
+            Level::Warning,
+            "Could not take the message back; it may still be queued.".to_owned()
+        )]
+    );
+}
+
+/// The recall's words for the same: one withdrawal that may have arrived is
+/// enough to say no more than `may` of all that did not come back.
+#[test]
+fn a_recall_says_still_queued_only_of_what_it_never_asked_for() {
+    let said = |answers: &[WithdrawAnswer]| {
+        let mut machine = running();
+        for index in 0..answers.len() {
+            let id = steer(&mut machine, &format!("message {index}"));
+            machine.queued_event(id, &receipt(&format!("p{index}")));
+        }
+        let mut effects = machine.recall_asked();
+        for answer in answers {
+            let (ticket, _) = withdrawal(&effects);
+            effects = machine.withdraw_answered(ticket, *answer);
+        }
+        assert_eq!(rows(&machine).len(), answers.len(), "all stay listed");
+        notices(&effects)
+    };
+    let warning = |text: &str| [(Level::Warning, text.to_owned())];
+    let (unreached, failed) = (WithdrawAnswer::Unreached, WithdrawAnswer::Failed);
+    assert_eq!(
+        said(&[unreached, unreached]),
+        warning(
+            "Could not reach the backend to take 2 queued messages back; they are still queued."
+        )
+    );
+    assert_eq!(
+        said(&[failed]),
+        warning("Could not take a queued message back; it may still be queued.")
+    );
+    for mixed in [[failed, unreached], [unreached, failed]] {
+        assert_eq!(
+            said(&mixed),
+            warning("Could not take 2 queued messages back; they may still be queued.")
+        );
+    }
 }
 
 #[test]

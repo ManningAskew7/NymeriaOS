@@ -33,7 +33,8 @@ use std::time::Duration;
 use nym_core::event::Parsed;
 use nym_core::form::Submit;
 use nym_core::prompt::{Answer, Prompt, Resolved, Sent, told_elsewhere};
-use nym_core::text::one_line;
+use nym_core::text::{one_line, prefix_fitting, width};
+use nym_render::status::NOTICE_MAX_CELLS;
 
 use super::panels::Local;
 use super::{Chat, Effect, WatchEffect};
@@ -60,17 +61,11 @@ pub(super) struct Prompts {
     said: HashSet<String>,
     /// Waiting on another thread, and said so.
     told: HashSet<String>,
+    /// The notice that names the next question, while it may still show.
+    next_said: Option<String>,
     /// The notice telling prompts on other threads, and those it tells,
     /// while it may still show: one told meanwhile joins it.
     telling: Option<(String, Vec<Prompt>)>,
-}
-
-impl Prompts {
-    /// Another thread is open: what waited for the one left goes.
-    pub(super) fn left_thread(&mut self, thread_id: &str) {
-        self.waiting
-            .retain(|prompt| prompt.thread_id() == thread_id);
-    }
 }
 
 impl Chat {
@@ -120,13 +115,57 @@ impl Chat {
         if known {
             return;
         }
-        if !self.screen_free() {
-            self.say(
-                &format!("Next question: {}. Close this to answer it.", prompt.asks()),
-                now,
-            );
-        }
         self.prompts.waiting.push_back(prompt);
+        if !self.screen_free() {
+            self.say_next_question(now);
+        }
+    }
+
+    /// Says which question opens once what holds the screen is gone.
+    fn say_next_question(&mut self, now: Duration) {
+        let Some(next) = self.prompts.waiting.front() else {
+            return;
+        };
+        let then = if self.prompt_open().is_some() {
+            "Answer this one first."
+        } else {
+            "It opens when this closes."
+        };
+        let text = next_question(&next.asks(), then);
+        self.say(&text, now);
+        self.prompts.next_said = Some(text);
+    }
+
+    /// Another thread is open: what waited for the one left goes.
+    pub(super) fn prompts_thread_opened(&mut self, thread_id: &str) {
+        self.keep_waiting(|prompt| prompt.thread_id() == thread_id);
+    }
+
+    fn keep_waiting(&mut self, keep: impl Fn(&Prompt) -> bool) {
+        if self.prompts.waiting.front().is_some_and(|next| !keep(next)) {
+            self.unsay_next_question();
+        }
+        self.prompts.waiting.retain(keep);
+    }
+
+    /// The question named as the next one is on screen, or is not the next
+    /// one any more: the notice that named it goes, also one that nobody saw
+    /// yet.
+    fn unsay_next_question(&mut self) {
+        let Some(text) = self.prompts.next_said.take() else {
+            return;
+        };
+        if let Some(away) = &mut self.away {
+            away.unsay(&text);
+        }
+        self.unseen.retain(|notice| notice.text != text);
+        if self
+            .notice
+            .as_ref()
+            .is_some_and(|timed| timed.notice.text == text)
+        {
+            self.notice = None;
+        }
     }
 
     /// A prompt on another thread: said once per record. Those told while
@@ -185,6 +224,8 @@ impl Chat {
         let Some(prompt) = self.prompts.waiting.pop_front() else {
             return;
         };
+        self.unsay_next_question();
+        self.say_unseen(now);
         if self.prompts.noted.insert(prompt.record_id().to_owned()) {
             self.note_in_transcript(&prompt.note());
         }
@@ -201,6 +242,7 @@ impl Chat {
     /// A form replaced the prompt's (a command's result, the question
     /// about leaving): the prompt waits again, first in line.
     pub(super) fn prompt_put_back(&mut self, prompt: Prompt) {
+        self.unsay_next_question();
         self.prompts.waiting.push_front(prompt);
     }
 
@@ -238,10 +280,7 @@ impl Chat {
     /// answered with the commands named, and is not opened again here.
     pub(super) fn prompt_left(&mut self, prompt: &Prompt, now: Duration) {
         self.prompts.left.insert(prompt.record_id().to_owned());
-        let command = match prompt {
-            Prompt::Hook(_) => "/hooks approvals",
-            Prompt::Swap(_) => "/fallback approvals",
-        };
+        let command = prompt.command();
         self.say(&format!("Left pending: answer it with {command}."), now);
     }
 
@@ -277,9 +316,7 @@ impl Chat {
         if self.prompt_open() == Some(record.as_str()) {
             self.close_form();
         }
-        self.prompts
-            .waiting
-            .retain(|waiting| waiting.record_id() != record);
+        self.keep_waiting(|waiting| waiting.record_id() != record);
         if let Some(held) = self.prompts.answering.get_mut(&record) {
             held.get_or_insert(resolved);
             return;
@@ -297,7 +334,21 @@ impl Chat {
         if self.is_open(thread_id) {
             self.note_in_transcript(line);
         } else {
-            self.note_in_transcript(&format!("Thread {}: {line}", one_line(thread_id)));
+            self.note_where_shown(format!("Thread {}: {line}", one_line(thread_id)));
         }
     }
+}
+
+/// "Next question: {asks}. {then}", with `asks` cut to what the bar has
+/// room for: `then` says what to do, and a line the bar cuts would also be
+/// written to the transcript, where the question itself comes soon enough.
+fn next_question(asks: &str, then: &str) -> String {
+    let whole = format!("Next question: {asks}. {then}");
+    let over = width(&whole).saturating_sub(NOTICE_MAX_CELLS);
+    if over == 0 {
+        return whole;
+    }
+    // The mark is two cells wider than the full stop it stands for.
+    let (kept, _) = prefix_fitting(asks, width(asks).saturating_sub(over + 2));
+    format!("Next question: {}... {then}", kept.trim_end())
 }

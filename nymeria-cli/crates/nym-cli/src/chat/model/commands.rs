@@ -540,7 +540,7 @@ impl Chat {
                 if !form.notes().is_empty() {
                     output = form.notes().join("\n");
                 }
-                self.open_form(form);
+                self.open_form(form, answers_open_form);
             }
             None if answers_open_form => {
                 self.close_form();
@@ -712,7 +712,7 @@ impl Chat {
                 match left {
                     Some(left) if left.sent => {
                         effects.push(Effect::Release(left.id));
-                        self.note_in_transcript(&keeps_running(&left.thread_id));
+                        self.note_where_shown(keeps_running(&left.thread_id));
                     }
                     Some(left) => self.leaving = Some(left),
                     None => {}

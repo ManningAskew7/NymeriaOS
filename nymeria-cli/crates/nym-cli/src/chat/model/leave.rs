@@ -282,7 +282,7 @@ fn leave_form() -> Form {
                 "key": "choice",
                 "options": [
                     option("running", "Leave it running", "its reply will be in the thread"),
-                    option("stop", "Stop it and leave", "queued messages are kept; Up recalls them next time"),
+                    option("stop", "Stop it and leave", "queued messages are kept, except possible secrets"),
                     option("stay", "Stay", ""),
                     option("always-running", "Always leave it running", "saved, not asked again"),
                     option("always-stop", "Always stop it and leave", "saved, not asked again"),

@@ -40,6 +40,8 @@ pub(in crate::chat) struct OpenForm {
     /// A question of this client's own: what is typed never goes to the
     /// server as a command.
     pub(super) local: Option<Local>,
+    /// A later step of a chain: the step before it was sent.
+    later: bool,
 }
 
 /// A question of this client's own.
@@ -324,21 +326,24 @@ impl Chat {
             .is_some_and(|out| out.origin == origin);
         let note = if sent {
             "Closed. The step already sent finishes on the backend."
-        } else if open.form.is_busy() || open.form.is_started() {
-            "Closed. Nothing was sent."
-        } else {
+        } else if !(open.form.is_busy() || open.form.is_started()) {
             return;
+        } else if open.later {
+            "Closed. This step was not sent."
+        } else {
+            "Closed. Nothing was sent."
         };
-        self.session.command(CommandExchange {
-            notes: vec![note.to_owned()],
-            ..CommandExchange::default()
-        });
+        self.session.command(CommandExchange::note(note));
     }
 
-    /// Opens `form`, or puts it in place of the open one (a chain's next
-    /// step, which keeps the chat draft the chain put aside).
-    pub(super) fn open_form(&mut self, form: Form) {
+    /// Opens a command's `form`, or puts it in place of the open one.
+    /// `later`: it is a chain's next step, the one before it sent; the chat
+    /// draft the chain put aside stays there.
+    pub(super) fn open_form(&mut self, form: Form, later: bool) {
         self.open_form_asking(form, None);
+        if let Some(open) = &mut self.form {
+            open.later = later;
+        }
     }
 
     /// Opens `form`, for a question of this client's own when `local`. A
@@ -360,6 +365,7 @@ impl Chat {
             id: self.forms_opened,
             stash,
             local,
+            later: false,
         });
     }
 
@@ -417,18 +423,26 @@ impl Chat {
         let draft = self.composer.text();
         let enter = self.panel.enter(draft, &self.catalog);
         let view = self.panel.view(draft, &self.catalog)?;
-        let keys = match view.rows.get(view.selected) {
+        // During a history search the keys are the search's.
+        let searching = self.composer.search_status().is_some();
+        let keys = match view.rows.get(view.selected).filter(|_| !searching) {
             None => String::new(),
             Some(_) if view.typing => "Enter run · Esc close".to_owned(),
+            // Enter first: a narrow terminal cuts the end.
             Some(row) => {
+                let enter = match &enter {
+                    Some(enter) => enter_word(row.on_enter, enter),
+                    // Without the server's catalog the draft may be a
+                    // command of its, so the row is not taken for it.
+                    None => "send as typed",
+                };
                 // On a recalled entry the arrows walk the history.
                 let arrows = if self.composer.browsing_history() {
                     ""
                 } else {
-                    "↑↓ move · "
+                    " · ↑↓ move"
                 };
-                let enter = enter_word(row.on_enter, enter.as_ref());
-                format!("{arrows}Tab complete · Enter {enter} · Esc close")
+                format!("Enter {enter} · Tab complete{arrows} · Esc close")
             }
         };
         let rows = view
@@ -512,15 +526,29 @@ impl Chat {
             body,
             footer_hint: form.footer().to_owned(),
             busy: form.is_busy(),
+            waiting_for: self.step_waits_for().map(str::to_owned),
         })
+    }
+
+    /// What the open form's step waits behind while it is not sent yet
+    /// ([`Self::next_command`]): the command that is out, by its name as
+    /// typed, or this client's own work. `None`: no step waits.
+    fn step_waits_for(&self) -> Option<&str> {
+        let origin = Origin::Form(self.form_id()?);
+        if !self.commands.iter().any(|pending| pending.origin == origin) {
+            return None;
+        }
+        let linking = self.linking.as_ref().map(|running| running.words.as_str());
+        let ahead = self.command_running().or(linking);
+        Some(ahead.unwrap_or("what is under way"))
     }
 }
 
 /// What Enter does to the selected row, for the panel's row of keys: the
 /// row's tag as a verb.
-const fn enter_word(on_enter: Option<OnEnter>, enter: Option<&Enter>) -> &'static str {
+const fn enter_word(on_enter: Option<OnEnter>, enter: &Enter) -> &'static str {
     match (enter, on_enter) {
-        (Some(Enter::Fill(_)), _) => "fill in",
+        (Enter::Fill(_), _) => "fill in",
         (_, Some(OnEnter::Picker | OnEnter::Menu)) => "open",
         (_, Some(OnEnter::Confirm)) => "ask first",
         (_, Some(OnEnter::View)) => "show",

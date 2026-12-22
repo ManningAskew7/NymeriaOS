@@ -41,7 +41,9 @@ use std::time::Duration;
 use nym_core::composer::{History, PasteBursts};
 use nym_core::steering::{MessageId, Ticket};
 use nym_core::text::{one_line, sanitize};
-use nym_protocol::{Client, CommandOutcome, Health, StopOutcome, ThreadOverview, Withdrawal};
+use nym_protocol::{
+    Client, CommandOutcome, Delivery, Health, StopOutcome, ThreadOverview, Withdrawal,
+};
 use nym_render::status::{cli_config_command, cli_config_save_failed};
 use nym_term::caps::Platform;
 use nym_term::engine::{Engine, Frame, fresh_line};
@@ -58,7 +60,9 @@ use self::history_file::HistoryFile;
 use self::link_io::Here;
 use self::loader::Update;
 pub use self::model::ExportRequest;
-use self::model::{Chat, Checked, Effect, FeedItem, Heard, LinkOutcome, NOT_CONNECTED, Opened};
+use self::model::{
+    Chat, Checked, Effect, FeedItem, Heard, LinkOutcome, NOT_CONNECTED, Opened, Saved,
+};
 use self::screen::Screen;
 use self::script_io::{Scripts, Timing};
 use self::stream_io::Streams;
@@ -172,7 +176,7 @@ enum Report {
     /// The answer to a withdrawal of a queued message.
     Withdrawn {
         ticket: Ticket,
-        answer: Result<Withdrawal, String>,
+        answer: Result<Withdrawal, Delivery>,
     },
     /// The command catalog, fetched (`Err`: the fetch failed).
     Catalog(Result<Vec<serde_json::Value>, String>),
@@ -191,7 +195,7 @@ enum Report {
     /// `/logout`'s write.
     SignedOut(Result<String, String>),
     /// A file command's answer.
-    Local(Result<String, String>),
+    Local(Result<Saved, String>),
     /// `/import`'s new thread, or why not.
     Imported(Box<Result<(String, Imported, String), String>>),
     /// `/doctor api`'s health call and its time in milliseconds (`Err`: why
@@ -764,12 +768,12 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                                 let answer = client
                                     .withdraw(&thread_id, &prompt_id)
                                     .await
-                                    .map_err(|error| error.to_string());
+                                    .map_err(|error| error.delivery());
                                 let _ = reports.send(Report::Withdrawn { ticket, answer });
                             });
                         }
                         None => {
-                            let answer = Err(NOT_CONNECTED.to_owned());
+                            let answer = Err(Delivery::NotSent);
                             let _ = reports.send(Report::Withdrawn { ticket, answer });
                         }
                     }

@@ -113,8 +113,9 @@ impl Chat {
         if bytes > COPY_LIMIT {
             return (
                 format!(
-                    "{before}Nothing was copied: {label} is {}, and a terminal takes {} at most \
+                    "{before}Nothing was copied: {label} {} {}, and a terminal takes {} at most \
                      this way.",
+                    if label.ends_with('s') { "are" } else { "is" },
                     counted(bytes, "byte", "bytes"),
                     counted(COPY_LIMIT, "byte", "bytes")
                 ),

@@ -1,6 +1,6 @@
 //! The work behind `/export`, `/import` and `/artifacts download`, beside
 //! the session loop: the requests, and the files (through `files.rs`, which
-//! never writes over a file unasked). Each answers with the line to show.
+//! never writes over a file unasked). Each answers with what to show.
 
 use std::path::PathBuf;
 use std::time::SystemTime;
@@ -9,7 +9,7 @@ use nym_core::text::{self, counted, sanitize, size};
 use nym_protocol::Client;
 use serde_json::Value;
 
-use super::model::{DownloadRequest, ExportRequest};
+use super::model::{DownloadRequest, ExportRequest, Saved};
 use crate::export::{self, Export, Format, Imported};
 use crate::files::{self, FILE_LIMIT, Pending};
 
@@ -38,7 +38,7 @@ pub async fn export(
     client: Client,
     request: ExportRequest,
     home: Option<PathBuf>,
-) -> Result<String, String> {
+) -> Result<Saved, String> {
     let now = SystemTime::now();
     let args = &request.args;
     let name = files::safe_name(&export::default_name(&request.thread_id, args.format, now));
@@ -49,8 +49,10 @@ pub async fn export(
     blocking(move || {
         let path =
             files::save(&dest, &rendered.text, force).map_err(|error| capitalized(&error))?;
-        // On a row of its own, a long path is not broken in the middle.
-        Ok(format!("{}\n{}", rendered.said(), files::shown(&path)))
+        Ok(Saved {
+            said: rendered.said(),
+            path: files::shown(&path),
+        })
     })
     .await
 }
@@ -150,7 +152,7 @@ pub async fn download(
     client: Client,
     request: DownloadRequest,
     home: Option<PathBuf>,
-) -> Result<String, String> {
+) -> Result<Saved, String> {
     let name = files::safe_name(&request.name);
     let dest = files::destination(request.output.as_deref(), &name, home.as_deref());
     files::check_free(&dest, request.force).map_err(|error| capitalized(&error))?;
@@ -184,13 +186,15 @@ pub async fn download(
     let path = blocking(move || pending.place(force).map_err(|error| error.to_string()))
         .await
         .map_err(|error| failed(&error))?;
-    Ok(format!(
-        "Downloaded {} ({}, {}) to\n{}",
-        sanitize(&name),
-        text::size(size),
-        sanitize(&download.content_type),
-        files::shown(&path)
-    ))
+    Ok(Saved {
+        said: format!(
+            "Downloaded {} ({}, {}) to",
+            sanitize(&name),
+            text::size(size),
+            sanitize(&download.content_type)
+        ),
+        path: files::shown(&path),
+    })
 }
 
 /// `work` on a thread for blocking work. Its answer, or a sentence when the

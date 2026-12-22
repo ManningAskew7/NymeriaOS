@@ -73,6 +73,7 @@ fn model_form() -> FormView {
         }),
         footer_hint: String::new(),
         busy: false,
+        waiting_for: None,
     }
 }
 
@@ -91,6 +92,7 @@ fn numbered(count: usize, cursor: usize) -> FormView {
         }),
         footer_hint: String::new(),
         busy: false,
+        waiting_for: None,
     }
 }
 
@@ -108,6 +110,7 @@ fn text_step(typed_chars: usize, busy: bool, steps: usize) -> FormView {
         }),
         footer_hint: String::new(),
         busy,
+        waiting_for: None,
     }
 }
 
@@ -121,6 +124,7 @@ fn action(description: &str, busy: bool, steps: usize) -> FormView {
         },
         footer_hint: String::new(),
         busy,
+        waiting_for: None,
     }
 }
 
@@ -342,6 +346,48 @@ fn a_submitted_step_is_frozen_and_says_it_is_working() {
     );
 }
 
+/// A step that was not sent never says it was, whatever it holds, and says
+/// that Escape drops it (`hide` is for one that has left).
+#[test]
+fn a_step_waiting_behind_a_command_says_what_it_waits_for_and_that_esc_drops_it() {
+    let waiting = |mut view: FormView| {
+        view.busy = true;
+        view.waiting_for = Some("/status".to_owned());
+        view
+    };
+    assert_eq!(
+        texts(&draw(&waiting(text_step(12, false, 2)), 60, 20)),
+        [
+            "Log in",
+            " Start    Callback ",
+            "↑ 12 chars entered · not sent yet",
+            "waiting for /status · Esc drops it"
+        ]
+    );
+    // Never `Press Enter to run`: Enter was pressed.
+    assert_eq!(
+        texts(&draw(&waiting(action("", false, 1)), 60, 20)),
+        [
+            "Token",
+            "▸ not sent yet",
+            "waiting for /status · Esc drops it"
+        ]
+    );
+    let mut list = waiting(model_form());
+    list.footer_hint = "Server keys".to_owned();
+    assert_eq!(
+        texts(&draw(&list, 60, 20)).last().map(String::as_str),
+        Some("waiting for /status · Esc drops it"),
+        "it wins over the server's footer too"
+    );
+    assert_eq!(
+        texts(&draw_with(&list, 60, 20, ASCII))
+            .last()
+            .map(String::as_str),
+        Some("waiting for /status - Esc drops it")
+    );
+}
+
 #[test]
 fn an_action_step_says_what_enter_runs() {
     assert_eq!(
@@ -557,6 +603,7 @@ fn server_text_in_the_form_is_cleaned_before_it_is_drawn() {
         }),
         footer_hint: dirty("keys"),
         busy: false,
+        waiting_for: None,
     };
     let rows = draw(&view, 60, 20);
     assert_eq!(
@@ -689,15 +736,17 @@ fn any_view() -> impl Strategy<Value = FormView> {
         prop_oneof![3 => list, 1 => text, 1 => run],
         any_text(),
         any::<bool>(),
+        prop::option::of(any_text()),
     )
         .prop_map(
-            |(title, tabs, active_tab, body, footer_hint, busy)| FormView {
+            |(title, tabs, active_tab, body, footer_hint, busy, waiting_for)| FormView {
                 title,
                 tabs,
                 active_tab,
                 body,
                 footer_hint,
                 busy,
+                waiting_for,
             },
         )
 }

@@ -35,6 +35,11 @@ impl Away {
         }
         self.said.push_back(notice);
     }
+
+    /// A notice that is no longer true.
+    pub(super) fn unsay(&mut self, text: &str) {
+        self.said.retain(|said| said.text != text);
+    }
 }
 
 impl Chat {

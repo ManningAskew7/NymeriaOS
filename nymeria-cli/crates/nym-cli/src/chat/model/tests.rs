@@ -201,12 +201,17 @@ fn user_messages(chat: &Chat) -> Vec<String> {
         .collect()
 }
 
+/// The lines in the transcript that are no command's and no reply's: where
+/// they came in a turn, or under the reply being written.
 fn notices(chat: &Chat) -> Vec<String> {
     chat.session
         .transcript
         .iter()
         .filter_map(|entry| match entry {
             Entry::Notice(notice) => Some(notice.text.clone()),
+            Entry::Command(exchange) if exchange.line.is_empty() && exchange.output.is_empty() => {
+                Some(exchange.notes.join("\n"))
+            }
             _ => None,
         })
         .collect()

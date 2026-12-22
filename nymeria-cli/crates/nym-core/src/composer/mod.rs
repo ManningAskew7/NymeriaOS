@@ -671,6 +671,27 @@ impl Composer {
         Outcome::Submit(text.to_owned())
     }
 
+    /// Whether Down, as things stand, asks for the queued messages
+    /// ([`Outcome::RecallQueued`]): no menu, search or history walk has the
+    /// key, and the caret is on the last row on screen. For what is drawn;
+    /// the key itself goes through [`Self::apply`].
+    #[must_use]
+    pub fn down_recalls(&self, ctx: &Context) -> bool {
+        let last_row = || {
+            let text = self.buffer.shown();
+            let capacity = layout::capacity(ctx.width);
+            let lines = layout::wrap(text, capacity, None);
+            let caret = self.buffer.shown_caret();
+            let (row, _) = layout::caret_cell(text, &lines, caret, capacity, None);
+            row + 1 >= lines.len()
+        };
+        self.menu.is_none()
+            && self.search.is_none()
+            && self.walk.is_none()
+            && ctx.walks_history()
+            && last_row()
+    }
+
     /// Up and Down: a row up or down, history at the first or last row. The
     /// rows are the drawn ones; a move that lands in a large paste's label
     /// goes to the paste's start going up and its end going down, so every

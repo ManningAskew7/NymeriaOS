@@ -201,17 +201,18 @@ impl Prompt {
 
     /// The notice for a prompt waiting on another thread: no form opens
     /// for it here. The command that answers it comes first, where the bar
-    /// never cuts it.
+    /// never cuts it; the thread's first characters are enough to know it
+    /// by, and leave the rest its room.
     #[must_use]
     pub fn elsewhere(&self) -> String {
+        let thread: String = one_line(self.thread_id()).chars().take(8).collect();
         format!(
-            "{}: {} waits on thread {}.",
+            "{}: {} waits on thread {thread}.",
             self.command(),
             match self {
                 Self::Hook(hook) => or(&hook.tool_name, "a tool call"),
                 Self::Swap(_) => "a model swap",
             },
-            one_line(self.thread_id())
         )
     }
 
@@ -225,7 +226,8 @@ impl Prompt {
     }
 
     /// The command that lists it and answers it.
-    fn command(&self) -> &'static str {
+    #[must_use]
+    pub fn command(&self) -> &'static str {
         match self {
             Self::Hook(_) => "/hooks approvals",
             Self::Swap(_) => "/fallback approvals",
@@ -363,24 +365,23 @@ impl Prompt {
 
 /// The notice for the prompts waiting on other threads that one notice
 /// tells: one names itself ([`Prompt::elsewhere`]); several are counted in
-/// one line, so a burst never hides one under the next. The commands list
-/// them.
+/// one line, so a burst never hides one under the next, with the command
+/// that lists them. The bar has no room for the names of two.
 #[must_use]
 pub fn told_elsewhere(prompts: &[Prompt]) -> String {
     if let [prompt] = prompts {
         return prompt.elsewhere();
     }
-    let mut commands: Vec<&str> = Vec::new();
-    for command in prompts.iter().map(Prompt::command) {
-        if !commands.contains(&command) {
-            commands.push(command);
-        }
-    }
-    format!(
-        "{}: {} prompts wait on other threads.",
-        commands.join(" or "),
-        prompts.len()
-    )
+    let hooks = prompts
+        .iter()
+        .filter(|prompt| matches!(prompt, Prompt::Hook(_)))
+        .count();
+    let command = match hooks {
+        0 => "/fallback approvals",
+        hooks if hooks == prompts.len() => "/hooks approvals",
+        _ => "/hooks approvals and more",
+    };
+    format!("{} prompts wait on other threads: {command}", prompts.len())
 }
 
 impl HookApproval {

@@ -112,10 +112,24 @@ pub struct CommandExchange {
     pub output: String,
     pub level: CommandLevel,
     /// The client's own lines about a form, drawn dim under the output
-    /// (`Closed. Nothing was sent.`, a form error). A form step's `notes` from the
-    /// server are output, not notes: they replace the markdown, as in the
-    /// Python client.
+    /// (`Closed. Nothing was sent.`, a form error), or a line about no
+    /// command at all ([`CommandExchange::note`]). A form step's `notes`
+    /// from the server are output, not notes: they replace the markdown, as
+    /// in the Python client.
     pub notes: Vec<String>,
+}
+
+impl CommandExchange {
+    /// A line the client itself has to say, under no command: a note alone.
+    /// Written while a reply is open it stands under that reply, whole, and
+    /// never in it ([`super::Session::command`]), unlike a [`Notice`] (D66).
+    #[must_use]
+    pub fn note(text: impl Into<String>) -> Self {
+        Self {
+            notes: vec![text.into()],
+            ..Self::default()
+        }
+    }
 }
 
 /// How a command result reads, from the result's `level`.

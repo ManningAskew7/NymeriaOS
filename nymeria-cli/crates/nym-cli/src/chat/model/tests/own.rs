@@ -984,6 +984,15 @@ fn copy_follows_the_route_the_environment_named() {
          this way."
     );
     assert_eq!(chat.take_clipboard(), None);
+    let code = format!("```\n{}\n```", "x".repeat(75_001));
+    chat.session
+        .transcript
+        .push(reply_of(vec![Step::Text(code)]));
+    let (output, _, _) = answered(&mut chat, "/copy code");
+    assert!(
+        output.starts_with("Nothing was copied: the code blocks are 75,001 bytes, and "),
+        "{output}"
+    );
 }
 
 #[test]

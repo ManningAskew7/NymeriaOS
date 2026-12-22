@@ -399,6 +399,55 @@ fn down_withdraws_what_the_backend_holds_and_brings_it_back() {
     assert_eq!(stops(&effects), 0);
 }
 
+/// The queued panel names Down only while the key does that: in each state,
+/// what it says is what Down then does.
+#[test]
+fn the_queued_panel_names_down_exactly_while_it_takes_messages_back() {
+    type Before = fn(&mut Chat);
+    let states: [(&str, bool, Before); 8] = [
+        ("an empty draft", true, |_| {}),
+        ("a draft, at its end", true, |chat| type_in(chat, "draft")),
+        ("a draft, above its last row", false, |chat| {
+            chat.composer.load("one\ntwo");
+            chat.key(Key::plain(KeyCode::Up), at(23));
+        }),
+        ("the slash panel", false, |chat| type_in(chat, "/")),
+        ("a slash panel with no row", false, |chat| {
+            type_in(chat, "/zzz");
+        }),
+        ("a prompt's form", false, |chat| {
+            let prompt = json!({"type": "hook_approval", "thread_id": THREAD,
+                "record_id": "r-1", "tool_name": "bash_execute"});
+            chat.feed(feed_event(prompt), at(23));
+            assert!(chat.form().is_some());
+        }),
+        ("a recalled line", false, |chat| {
+            chat.key(Key::plain(KeyCode::Up), at(23));
+        }),
+        ("a stop that brings them back itself", false, |chat| {
+            assert_eq!(stops(&chat.key(Key::ctrl('c'), at(23))), 1);
+        }),
+    ];
+    for (state, named, before) in states {
+        let mut chat = holding();
+        chat.composer.remember("an earlier line");
+        let id = steer(&mut chat, "take me back", at(20));
+        chat.stream(id, receipt("p1"), at(22));
+        before(&mut chat);
+        assert_eq!(chat.down_recalls(), named, "{state}");
+        let effects = chat.key(Key::plain(KeyCode::Down), at(24));
+        assert_eq!(withdrawals(&effects).len(), usize::from(named), "{state}");
+        assert!(!(named && chat.down_recalls()), "{state}: on their way");
+    }
+    assert!(!ready().down_recalls(), "nothing is queued");
+}
+
+fn type_in(chat: &mut Chat, text: &str) {
+    for character in text.chars() {
+        chat.key(Key::char(character), at(23));
+    }
+}
+
 #[test]
 fn down_with_nothing_queued_asks_nothing() {
     let mut chat = holding();
@@ -604,6 +653,31 @@ fn leaving_during_a_turn_asks_and_escape_or_ctrl_c_stays() {
     }
 }
 
+/// One that may hold a secret is not kept (below), so the question does not
+/// say that all are, and what it does say is seen whole at 80 columns.
+#[test]
+fn the_question_about_leaving_promises_to_keep_no_secret() {
+    let mut chat = holding();
+    chat.key(Key::ctrl('d'), at(20));
+    let view = chat.form_view().expect("the question");
+    let theme = nym_render::Theme::default();
+    let ctx = nym_render::FooterCtx {
+        width: 80,
+        theme: &theme,
+        caps: nym_render::RenderCaps::default(),
+    };
+    let rows = nym_render::form_panel::form_panel_rows(&view, 20, &ctx);
+    let row = rows
+        .iter()
+        .map(nym_core::row::Row::text)
+        .find(|row| row.contains("Stop it and leave"))
+        .expect("the row");
+    assert!(
+        row.ends_with("queued messages are kept, except possible secrets"),
+        "{row:?}"
+    );
+}
+
 /// The question open, the cursor moved `down` rows, then Enter.
 fn choose(chat: &mut Chat, down: usize, now: Duration) -> Vec<Effect> {
     assert_eq!(chat.key(Key::ctrl('d'), now), vec![]);
@@ -804,15 +878,44 @@ fn stop_and_leave_through_a_withdrawal_leaves_once_it_is_answered() {
             "1 message came back from the queue. Up recalls it in the next session.",
         ]
     );
-    // Not reached: said, and the session leaves.
-    let (mut chat, _) = queued_behind_another_turn();
-    let ticket = withdrawal_of(&choose(&mut chat, 1, at(13)));
-    let effects = chat.withdrawn(ticket, Err("refused".to_owned()), at(14));
-    assert_eq!(effects, vec![Effect::Quit]);
-    assert_eq!(
-        chat.farewell(),
-        ["Could not take the message back; it is still queued on the backend."]
-    );
+    // Failed: said, with no more than is known, and the session leaves.
+    let sure = "Could not take the message back; it is still queued on the backend.";
+    let unsure = "Could not take the message back; it may still be queued.";
+    for (delivery, said) in [
+        (Delivery::NotSent, sure),
+        (Delivery::Unanswered, unsure),
+        (Delivery::Answered, unsure),
+    ] {
+        let (mut chat, _) = queued_behind_another_turn();
+        let ticket = withdrawal_of(&choose(&mut chat, 1, at(13)));
+        let effects = chat.withdrawn(ticket, Err(delivery), at(14));
+        assert_eq!(effects, vec![Effect::Quit]);
+        assert_eq!(chat.farewell(), [said], "{delivery:?}");
+    }
+}
+
+/// The same on the bar, for a stop that stays.
+#[test]
+fn a_stop_that_could_not_take_a_queued_message_back_says_what_is_known() {
+    for (delivery, said) in [
+        (
+            Delivery::NotSent,
+            "Still queued: the backend did not answer.",
+        ),
+        (
+            Delivery::Unanswered,
+            "Could not take the message back; it may still be queued.",
+        ),
+        (
+            Delivery::Answered,
+            "Could not take the message back; it may still be queued.",
+        ),
+    ] {
+        let (mut chat, _) = queued_behind_another_turn();
+        let ticket = withdrawal_of(&chat.key(Key::ctrl('c'), at(13)));
+        chat.withdrawn(ticket, Err(delivery), at(14));
+        assert_eq!(notice_text(&chat, at(15)), said, "{delivery:?}");
+    }
 }
 
 #[test]

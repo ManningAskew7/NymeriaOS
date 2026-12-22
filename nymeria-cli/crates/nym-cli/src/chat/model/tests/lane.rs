@@ -39,6 +39,14 @@ fn remembered(effects: &[Effect]) -> Vec<&str> {
         .collect()
 }
 
+/// An export's answer.
+fn saved(path: &str) -> Saved {
+    Saved {
+        said: "Exported 3 messages (Markdown, 10 bytes) to".to_owned(),
+        path: path.to_owned(),
+    }
+}
+
 fn last(chat: &Chat) -> CommandExchange {
     (*exchanges(chat).last().expect("an exchange")).clone()
 }
@@ -277,7 +285,7 @@ fn a_connection_change_waits_for_what_is_running_and_keeps_the_line() {
         notice_text(&chat, at(3)),
         "/login has to wait: /export is running."
     );
-    chat.local_done(Ok("Exported 0 messages".to_owned()));
+    chat.local_done(Ok(saved("/tmp/x.json")));
     chat.composer.load("");
     let effects = run(&mut chat, "/login http://localhost:8000", at(4));
     assert_eq!(links(&effects).len(), 1, "it goes once the export answered");
@@ -415,7 +423,7 @@ fn another_backend_or_identity_starts_a_new_thread_and_hands_back_what_waited() 
     assert_eq!(answer.line, "/account switch robin");
     assert_eq!(
         returned.notes,
-        ["A queued message is back in the composer: it was meant for the connection before."]
+        ["Back in the composer: a waiting command, meant for the connection before."]
     );
     assert!(chat.thread.is_none());
     assert_eq!(chat.user_id, "robin");
@@ -424,6 +432,31 @@ fn another_backend_or_identity_starts_a_new_thread_and_hands_back_what_waited() 
         Some("robin")
     );
     assert_eq!(chat.phase, Phase::Ready);
+}
+
+#[test]
+fn what_waited_for_the_connection_before_is_counted_by_what_it_is() {
+    let said = |waiting: &[&str]| {
+        let mut chat = signed_in();
+        run(&mut chat, "/account switch robin", at(1));
+        for line in waiting {
+            run(&mut chat, line, at(2));
+        }
+        chat.linked(proven("http://backend.test", "robin", "robin", None), at(3));
+        exchanges(&chat).last().expect("a line").notes.clone()
+    };
+    assert_eq!(
+        said(&["a message"]),
+        ["Back in the composer: a queued message, meant for the connection before."]
+    );
+    assert_eq!(
+        said(&["one", "/status", "two", "/tools"]),
+        [
+            "Back in the composer: 2 queued messages and 2 waiting commands, meant for the \
+             connection before."
+        ]
+    );
+    assert_eq!(said(&[]), Vec::<String>::new(), "nothing waited");
 }
 
 #[test]
@@ -624,9 +657,7 @@ fn an_export_needs_a_thread_and_runs_one_at_a_time() {
     let effects = run(&mut chat, "/export", at(3));
     assert!(acts(effects).is_empty());
     assert_eq!(chat.composer.text(), "/export");
-    chat.local_done(Ok(
-        "Exported 3 messages to /tmp/x.md (md, 10 bytes)".to_owned()
-    ));
+    chat.local_done(Ok(saved("/tmp/x.md")));
     let answer = last(&chat);
     assert_eq!(answer.line, "/export md -o '~/my notes.md' --force");
     assert_eq!(answer.level, CommandLevel::Success);

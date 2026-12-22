@@ -278,7 +278,7 @@ impl Session {
                 let answer = match step["answer"].as_str() {
                     Some("withdrawn") => WithdrawAnswer::Withdrawn,
                     Some("not_queued") => WithdrawAnswer::NotQueued,
-                    Some("fails") => WithdrawAnswer::Failed,
+                    Some("fails") => WithdrawAnswer::Unreached,
                     other => panic!("unknown withdrawal answer {other:?}"),
                 };
                 let effects = self.machine.withdraw_answered(ticket, answer);

@@ -78,19 +78,17 @@ async fn an_export_writes_the_thread_and_never_over_a_file_unasked() {
     let backend = history_backend();
     let scratch = Scratch::new("export");
     let dest = scratch.0.join("trip.json");
-    let said = export(
+    let Saved { said, path } = export(
         client(&backend),
         export_to(&dest, Format::Json, false),
         None,
     )
     .await
     .expect("exported");
-    // The path has a row of its own, so that nothing breaks it.
-    let (first, path) = said.split_once('\n').expect("two rows");
     assert_eq!(path, dest.display().to_string());
     assert!(
-        first.starts_with("Exported 2 messages (JSON, ") && first.ends_with(" bytes) to"),
-        "{first}"
+        said.starts_with("Exported 2 messages (JSON, ") && said.ends_with(" bytes) to"),
+        "{said}"
     );
     let written: Value = serde_json::from_str(&std::fs::read_to_string(&dest).unwrap()).unwrap();
     assert_eq!(written["title"], "Trip");
@@ -259,10 +257,10 @@ async fn a_download_is_saved_under_a_safe_name_in_the_place_asked() {
     let saved = scratch.0.join("profile");
     assert_eq!(
         said,
-        format!(
-            "Downloaded profile (13 bytes, application/pdf) to\n{}",
-            saved.display()
-        )
+        Saved {
+            said: "Downloaded profile (13 bytes, application/pdf) to".to_owned(),
+            path: saved.display().to_string(),
+        }
     );
     let request = backend.requests().pop().unwrap();
     assert_eq!(

@@ -844,7 +844,8 @@ const MODEL_MAX_CELLS: usize = 40;
 /// The server's words beside the activity (a compaction's message, who holds
 /// the thread): with more, an error notice would find no room.
 const DETAIL_MAX_CELLS: usize = 30;
-const NOTICE_MAX_CELLS: usize = 60;
+/// The widest notice the bar shows whole, its level's word included.
+pub const NOTICE_MAX_CELLS: usize = 60;
 const NOTICE_MIN_CELLS: usize = 20;
 const CWD_MAX_CELLS: usize = 30;
 const UNICODE_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];

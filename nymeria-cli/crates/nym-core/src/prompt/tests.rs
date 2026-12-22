@@ -367,9 +367,11 @@ fn p7_a_prompt_on_another_thread_is_a_notice_naming_it() {
         prompt.elsewhere(),
         "/hooks approvals: bash waits on thread t-9."
     );
+    // An ordinary thread id by its first eight characters.
+    let id = "c62f0a1e-7d3b-4f7e-9a51-2f0d6b1c9e44";
     assert_eq!(
-        swap_event(&json!({"thread_id": "t-9"})).elsewhere(),
-        "/fallback approvals: a model swap waits on thread t-9."
+        swap_event(&json!({"thread_id": id})).elsewhere(),
+        "/fallback approvals: a model swap waits on thread c62f0a1e."
     );
 }
 
@@ -593,11 +595,15 @@ fn prompts_told_on_other_threads_together_are_counted_in_one_line() {
     let two = hook_event(&json!({"record_id": "r-2", "thread_id": "t-3", "tool_name": ""}));
     assert_eq!(
         told_elsewhere(&[one.clone(), two.clone()]),
-        "/hooks approvals: 2 prompts wait on other threads."
+        "2 prompts wait on other threads: /hooks approvals"
     );
     let swap = swap_event(&json!({"thread_id": "t-4\n"}));
     assert_eq!(
+        told_elsewhere(&[swap.clone(), swap.clone()]),
+        "2 prompts wait on other threads: /fallback approvals"
+    );
+    assert_eq!(
         told_elsewhere(&[swap, one, two]),
-        "/fallback approvals or /hooks approvals: 3 prompts wait on other threads."
+        "3 prompts wait on other threads: /hooks approvals and more"
     );
 }

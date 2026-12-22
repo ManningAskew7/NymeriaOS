@@ -1327,9 +1327,10 @@ impl Session {
     /// Python client cuts it.
     ///
     /// A command run during the refused turn is not part of the refusal:
-    /// one not yet final (held behind the open reply, so never printed) is
-    /// appended again after the cut. One already final was printed, and a
-    /// copy would print it twice, so it goes with the cut.
+    /// one held behind the open reply, so never printed, is appended again
+    /// after the cut. One above it (before the turn, or before a notice that
+    /// split the reply) was printed, and a copy would print it twice, so it
+    /// goes with the cut.
     fn rewind_refused(&mut self, cut: bool) {
         self.refused.clear();
         let mut run = None;
@@ -1368,7 +1369,12 @@ impl Session {
         if !cut || run.start < self.segment_start {
             return;
         }
-        let held: Vec<Entry> = self.transcript[run.start.max(self.settled)..]
+        let open = (self.settled..self.transcript.len()).find(|&index| {
+            matches!(self.transcript[index], Entry::Assistant(_))
+                && !continued(&self.transcript, index)
+        });
+        let held: Vec<Entry> = self.transcript
+            [open.map_or(self.transcript.len(), |open| open.max(run.start))..]
             .iter()
             .filter(|entry| matches!(entry, Entry::Command(_)))
             .cloned()

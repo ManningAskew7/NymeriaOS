@@ -74,7 +74,8 @@ pub fn size(bytes: u64) -> String {
     if bytes < MB - KB / 2 {
         return format!("{} KB", (bytes + KB / 2) / KB);
     }
-    let (unit, name) = if bytes < KB * MB {
+    // One that would round to `1024 MB` is said in the next unit.
+    let (unit, name) = if bytes < KB * MB - MB / 20 {
         (MB, "MB")
     } else {
         (KB * MB, "GB")
@@ -340,6 +341,12 @@ mod tests {
             (512 * 1_024, "512 KB"),
             (10 * 1_024 * 1_024, "10 MB"),
             (1_572_864, "1.5 MB"),
+            // Next to a unit's edge, rounding gives the next unit.
+            (1_024 * 1_024 - 513, "1023 KB"),
+            (1_024 * 1_024 - 512, "1 MB"),
+            (1_024 * 1_024 * 1_024 - 52_429, "1023.9 MB"),
+            (1_024 * 1_024 * 1_024 - 52_428, "1 GB"),
+            (1_024 * 1_024 * 1_024 - 1, "1 GB"),
             (3 * 1_024 * 1_024 * 1_024, "3 GB"),
         ] {
             assert_eq!(size(bytes), shown);

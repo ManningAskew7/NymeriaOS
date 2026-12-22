@@ -44,7 +44,7 @@ use nym_core::composer::{
 };
 use nym_core::event::{Event, InteractiveKind, JsonMap, Parsed};
 use nym_core::state::{
-    CommandLevel, Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus,
+    CommandExchange, CommandLevel, Entry, MessageStatus, Phase as ReplyPhase, Session, TurnStatus,
 };
 use nym_core::steering::{Message, MessageId, Steering, Ticket};
 use nym_core::text::{one_line, sanitize, sentence};
@@ -63,7 +63,7 @@ use self::attach::{Attached, Checking};
 pub use self::attach::{Check, Checked};
 use self::away::Away;
 use self::commands::{CatalogState, CommandLine, Pending, Switching};
-pub use self::files::{DownloadRequest, ExportRequest};
+pub use self::files::{DownloadRequest, ExportRequest, Saved};
 use self::leave::Quitting;
 pub use self::link::{Link, LinkOutcome, Linked};
 use self::panels::OpenForm;
@@ -1429,7 +1429,7 @@ impl Chat {
                 return effects;
             }
         };
-        self.note_in_transcript(&note);
+        self.note_where_shown(note);
         effects.extend(self.release(now));
         effects
     }
@@ -1511,7 +1511,7 @@ impl Chat {
                 return None;
             }
             self.feed_error = Some(line.to_owned());
-            self.note_in_transcript(&format!("Live updates: {line}"));
+            self.note_where_shown(format!("Live updates: {line}"));
             return Some(Vec::new());
         }
         // A prompt, for any thread: a form here, a notice for another.
@@ -1623,6 +1623,9 @@ impl Chat {
         self.notes_taken = 0;
     }
 
+    /// A line about the turn on screen, where it came: the turn's later
+    /// output goes below it (D66). Anything else the client has to say goes
+    /// through [`Self::note_where_shown`].
     fn note_in_transcript(&mut self, text: &str) {
         self.session.note(text);
     }
@@ -1647,23 +1650,19 @@ impl Chat {
     }
 
     /// A notice the bar has no room for is written to the transcript, where
-    /// all of it can be read: what to do about it is at its end. Said again
-    /// while it still shows, or right after, it is not written twice.
+    /// all of it can be read: what to do about it is at its end. It comes at
+    /// any moment, so it stands under a reply still being written, never in
+    /// it. Said again while it still shows, or right after, it is not
+    /// written twice.
     fn keep_long(&mut self, notice: &StatusNotice) {
         let showing = self
             .notice
             .as_ref()
             .is_some_and(|timed| timed.notice == *notice);
-        if showing || !notice_is_cut(notice) {
-            return;
-        }
-        if !self.shows_transcript() {
-            self.add_note(notice.text.clone());
-        } else if !matches!(
-            self.session.transcript.last(),
-            Some(Entry::Notice(last)) if last.text == notice.text
-        ) {
-            self.note_in_transcript(&notice.text);
+        // As the transcript holds it.
+        let note = Entry::Command(CommandExchange::note(sanitize(&notice.text)));
+        if !showing && notice_is_cut(notice) && self.session.transcript.last() != Some(&note) {
+            self.note_where_shown(notice.text.clone());
         }
     }
 

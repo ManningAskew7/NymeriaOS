@@ -17,13 +17,17 @@ use proptest::prelude::*;
 use transcript_support::{UNICODE, annotate, texts, theme};
 
 fn panel(messages: &[&str], width: usize, max_rows: usize) -> Vec<Row> {
+    panel_with(messages, true, width, max_rows)
+}
+
+fn panel_with(messages: &[&str], down_recalls: bool, width: usize, max_rows: usize) -> Vec<Row> {
     let theme = theme();
     let ctx = FooterCtx {
         width,
         theme: &theme,
         caps: UNICODE,
     };
-    queued_panel_rows(messages, max_rows, &ctx)
+    queued_panel_rows(messages, down_recalls, max_rows, &ctx)
 }
 
 #[test]
@@ -171,6 +175,24 @@ fn the_key_that_takes_them_back_gives_way_to_the_message() {
     assert_eq!(texts(&panel(&many, 36, 10))[3], "+1 more queued");
 }
 
+/// Down moves in the form or the slash panel below it, or through the
+/// history: the same rows, with no key named.
+#[test]
+fn the_key_is_named_only_while_it_takes_them_back() {
+    let drawn = |messages: &[&str]| texts(&panel_with(messages, false, 80, 10));
+    assert_eq!(drawn(&["one"]), ["queued 1: one"]);
+    assert_eq!(drawn(&["one", "two"]), ["queued 1: one", "queued 2: two"]);
+    assert_eq!(
+        drawn(&["a", "b", "c", "d"]),
+        [
+            "queued 1: a",
+            "queued 2: b",
+            "queued 3: c",
+            "+1 more queued"
+        ]
+    );
+}
+
 #[test]
 fn a_blank_message_still_takes_its_row() {
     assert_eq!(
@@ -188,11 +210,12 @@ proptest! {
     #[test]
     fn every_row_fits_ends_clean_and_the_height_is_what_is_drawn(
         messages in prop::collection::vec(any::<String>(), 0..8),
+        down_recalls in any::<bool>(),
         width in 1_usize..60,
         max_rows in 0_usize..6,
     ) {
         let messages: Vec<&str> = messages.iter().map(String::as_str).collect();
-        let rows = panel(&messages, width, max_rows);
+        let rows = panel_with(&messages, down_recalls, width, max_rows);
         prop_assert_eq!(rows.len(), queued_panel_height(messages.len()).min(max_rows));
         for row in &rows {
             let shown = row.text();

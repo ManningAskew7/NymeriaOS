@@ -163,7 +163,7 @@ impl Chat {
         self.forget_watched();
         let again = matches!(arrival, Arrival::Again(_));
         if !again {
-            self.prompts.left_thread(thread_id);
+            self.prompts_thread_opened(thread_id);
         }
         let mut load = None;
         for effect in self.watch.open(thread_id) {

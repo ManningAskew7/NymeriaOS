@@ -59,6 +59,9 @@ const TAKEN_BACK: &str = "it was taken back out of the queue.";
 /// It says nothing once the turn it stopped is over, so the session takes
 /// it down then.
 pub const STOP_REQUESTED: &str = "Stop requested.";
+/// The request on screen left the queue before it could be withdrawn, and
+/// this client stops nothing for it.
+const PICKED_UP: &str = "Already picked up: its reply will be in the thread.";
 
 /// One message submitted to the machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -138,7 +141,10 @@ pub enum WithdrawAnswer {
     /// No longer queued (`prompt_not_queued`): a turn or a stop took it,
     /// and its own stream says which.
     NotQueued,
-    /// No answer: it may still be queued.
+    /// The request did not reach the backend: it is still queued.
+    Unreached,
+    /// Any other failure: the request may have arrived, so nobody can say
+    /// whether it is still queued.
     Failed,
 }
 
@@ -373,7 +379,10 @@ struct Recall {
     /// Why those that did not come back by a withdrawal came back: said
     /// once the recall is over, so a warning to check the thread survives.
     reasons: Vec<String>,
-    unreachable: usize,
+    /// How many withdrawals failed, and whether all of them for want of a
+    /// way to the backend ([`WithdrawAnswer::Unreached`]).
+    failed: usize,
+    all_unreached: bool,
 }
 
 /// The steering machine: see the module documentation.
@@ -550,6 +559,7 @@ impl Steering {
             return self.finish();
         };
         let mut stop_now = false;
+        let mut stop_dropped = false;
         let mut injected: Option<&[String]> = None;
         match event {
             Event::Dispatched { .. } => screen.dispatched = true,
@@ -584,7 +594,7 @@ impl Steering {
                     .is_some_and(|(own, _)| prompt_ids.contains(own))
                 {
                     screen.queued = None;
-                    screen.stop_wanted = false;
+                    stop_dropped = std::mem::take(&mut screen.stop_wanted);
                 }
                 injected = Some(prompt_ids);
             }
@@ -592,6 +602,10 @@ impl Steering {
         }
         if let Some(prompt_ids) = injected {
             self.note_injected(prompt_ids);
+        }
+        if stop_dropped {
+            // The bar may still promise that stop.
+            self.notice(Level::Info, PICKED_UP);
         }
         if stop_now {
             self.stop_now();
@@ -782,11 +796,16 @@ impl Steering {
         self.finish()
     }
 
+    /// Whether [`Self::recall_asked`] brings anything back now.
+    pub fn can_recall(&self) -> bool {
+        self.recall.is_none() && self.stop.is_none() && self.count() > 0
+    }
+
     /// Down with something queued: everything queued comes back to the
     /// composer, what the backend holds withdrawn first. Ignored while a
     /// recall or a stop (which returns the whole queue itself) is out.
     pub fn recall_asked(&mut self) -> Vec<Effect> {
-        if self.recall.is_some() || self.stop.is_some() || self.count() == 0 {
+        if !self.can_recall() {
             return self.finish();
         }
         self.notice(Level::Info, "Taking queued messages back...");
@@ -802,7 +821,8 @@ impl Steering {
             out: None,
             returned: Vec::new(),
             reasons: Vec::new(),
-            unreachable: 0,
+            failed: 0,
+            all_unreached: true,
         });
         self.finish()
     }
@@ -1285,7 +1305,9 @@ impl Steering {
             WithdrawAnswer::Withdrawn => self.hand_back(index, self.stranded_reason),
             // Its own stream settled it while the request was out.
             _ if item.absorbed || !item.listed => {}
-            WithdrawAnswer::Failed => self.hand_back(index, UNCONFIRMED),
+            WithdrawAnswer::Unreached | WithdrawAnswer::Failed => {
+                self.hand_back(index, UNCONFIRMED);
+            }
             WithdrawAnswer::NotQueued if item.observer_lost => self.hand_back(index, UNCONFIRMED),
             WithdrawAnswer::NotQueued => self.sent[index].left_queue = true,
         }
@@ -1305,9 +1327,10 @@ impl Steering {
             if let Some(recall) = self.recall.as_mut() {
                 recall.returned.push((id, self.sent[index].text.clone()));
             }
-        } else if answer == WithdrawAnswer::Failed {
+        } else if let WithdrawAnswer::Unreached | WithdrawAnswer::Failed = answer {
             if let Some(recall) = self.recall.as_mut() {
-                recall.unreachable += 1;
+                recall.failed += 1;
+                recall.all_unreached &= answer == WithdrawAnswer::Unreached;
             }
         } else if !item.observer_lost {
             // A turn or a stop took it; its own stream says which.
@@ -1368,15 +1391,21 @@ impl Steering {
                     // `prompt_injected` let go of `queued`): a stop now
                     // would stop that turn.
                     screen.stop_wanted = !screen.dispatched && screen.queued.is_some();
-                    self.notice(
-                        Level::Info,
-                        "Already picked up: its reply will be in the thread.",
-                    );
+                    let said = if screen.stop_wanted {
+                        "Already picked up: it is stopped when it starts."
+                    } else {
+                        PICKED_UP
+                    };
+                    self.notice(Level::Info, said);
                 }
             }
-            WithdrawAnswer::Failed => {
-                self.notice(Level::Warning, "Still queued: the backend did not answer.")
+            WithdrawAnswer::Unreached => {
+                self.notice(Level::Warning, "Still queued: the backend did not answer.");
             }
+            WithdrawAnswer::Failed => self.notice(
+                Level::Warning,
+                "Could not take the message back; it may still be queued.",
+            ),
         }
     }
 
@@ -1524,13 +1553,20 @@ impl Steering {
             "{count} queued message{} returned to the composer.",
             plural(count)
         );
-        if recall.unreachable > 0 {
-            let (subject, kept) = if recall.unreachable == 1 {
-                ("a queued message".to_owned(), "it is")
+        if recall.failed > 0 {
+            let one = recall.failed == 1;
+            let subject = if one {
+                "a queued message".to_owned()
             } else {
-                (
-                    format!("{} queued messages", recall.unreachable),
-                    "they are",
+                format!("{} queued messages", recall.failed)
+            };
+            let kept = if !recall.all_unreached {
+                let they = if one { "it" } else { "they" };
+                format!("Could not take {subject} back; {they} may still be queued.")
+            } else {
+                let they_are = if one { "it is" } else { "they are" };
+                format!(
+                    "Could not reach the backend to take {subject} back; {they_are} still queued."
                 )
             };
             let returned = if count > 0 {
@@ -1538,12 +1574,7 @@ impl Steering {
             } else {
                 String::new()
             };
-            self.notice(
-                Level::Warning,
-                &format!(
-                    "{returned}Could not reach the backend to take {subject} back; {kept} still queued."
-                ),
-            );
+            self.notice(Level::Warning, &format!("{returned}{kept}"));
         } else if count > 0 {
             self.notice(Level::Info, &returned);
         } else if self.count() > 0 {

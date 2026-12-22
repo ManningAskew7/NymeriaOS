@@ -21,6 +21,7 @@ use tokio::sync::mpsc;
 use tokio::time::{Instant as TokioInstant, sleep_until};
 
 use crate::app;
+use crate::files::io_reason;
 use crate::pump::{Paint, Pump, resize_policy};
 use crate::signals::Guarded;
 
@@ -356,6 +357,10 @@ fn fail(message: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+fn no_terminal(error: &std::io::Error) -> String {
+    format!("The demo needs a terminal ({}).", io_reason(error))
+}
+
 /// Why the session ended.
 enum Ending {
     /// The user left.
@@ -371,7 +376,7 @@ async fn session(signals: &mut Guarded) -> Result<Ending, String> {
     let terminal = Terminal::enter(modes, move |ok| {
         let _ = written_sender.send(ok);
     })
-    .map_err(|error| format!("not a terminal: {error}"))?;
+    .map_err(|error| no_terminal(&error))?;
     // Named like the session's window, so every way out of the demo, a
     // panic included, shows the old title coming back.
     terminal.set_title("nym demo");
@@ -537,4 +542,17 @@ fn handle_key(demo: &mut Demo, key: Key) -> KeyOutcome {
         _ => {}
     }
     KeyOutcome::Changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_a_terminal_it_says_why_and_no_error_number() {
+        // What a redirected standard input answers (ENOTTY).
+        let said = no_terminal(&std::io::Error::from_raw_os_error(25));
+        assert!(said.starts_with("The demo needs a terminal ("), "{said}");
+        assert!(!said.contains("os error"), "{said}");
+    }
 }

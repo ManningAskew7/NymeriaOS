@@ -482,6 +482,15 @@ fn check_state(
         prop_assert_eq!(probe.text(), text, "undo then redo changed the text");
         prop_assert_eq!(probe.caret(), caret, "undo then redo moved the caret");
     }
+    // What is drawn about Down is what Down does. During a search it is
+    // never promised.
+    let recalls = composer.clone().apply(Action::Down, ctx) == Outcome::RecallQueued;
+    prop_assert_eq!(
+        composer.down_recalls(ctx),
+        recalls && composer.search_status().is_none(),
+        "Down after {:?}",
+        after
+    );
     for mask in [false, true] {
         let lay = layout(&LayoutRequest {
             max_rows: 3,

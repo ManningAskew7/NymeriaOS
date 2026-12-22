@@ -55,9 +55,12 @@ pub struct FormView {
     /// They may use the Unicode key glyphs: an ASCII terminal gets them
     /// spelled out here. Empty: the panel's keys for the body.
     pub footer_hint: String,
-    /// Submitted and waiting for the server: the panel is a frozen
-    /// snapshot and its footer says so.
+    /// Submitted: the panel is a frozen snapshot and says what became of
+    /// the step.
     pub busy: bool,
+    /// While `busy`, what the step waits behind (`/status`), when it was not
+    /// sent yet: Escape then drops it. `None`: it is on its way.
+    pub waiting_for: Option<String>,
 }
 
 /// The active tab of a form.
@@ -168,14 +171,11 @@ pub fn form_panel_rows(view: &FormView, max_rows: usize, ctx: &FooterCtx<'_>) ->
             Some(list)
         }
         FormBody::Text(text) => {
-            parts.push(Part::new(Drop::Never, vec![draw.text(text, view.busy)]));
+            parts.push(Part::new(Drop::Never, vec![draw.text(text, view)]));
             None
         }
         FormBody::Action { description } => {
-            parts.push(Part::new(
-                Drop::Never,
-                vec![draw.action(description, view.busy)],
-            ));
+            parts.push(Part::new(Drop::Never, vec![draw.action(description, view)]));
             None
         }
     };
@@ -380,22 +380,31 @@ impl Draw<'_> {
         })
     }
 
+    /// What became of a submitted step, for its row; `None` while it can
+    /// still be filled in.
+    fn became(&self, view: &FormView) -> Option<String> {
+        view.busy.then(|| match view.waiting_for {
+            Some(_) => "not sent yet".to_owned(),
+            None => format!("sent, working{}", self.glyphs.ellipsis),
+        })
+    }
+
     /// A text step's row: an instruction pointing up at the composer, never
     /// a look-alike input (the value is typed and drawn there).
-    fn text(&self, text: &FormText, busy: bool) -> Row {
+    fn text(&self, text: &FormText, view: &FormView) -> Row {
         let g = self.glyphs;
         let count = text.typed_chars;
         let summary = format!(
             "{count} {} entered",
             if count == 1 { "char" } else { "chars" }
         );
-        let body = if busy {
+        let body = if let Some(became) = self.became(view) {
             let lead = if count == 0 {
                 String::new()
             } else {
                 format!("{summary}{}", g.dot)
             };
-            format!("{lead}sent, working{}", g.ellipsis)
+            format!("{lead}{became}")
         } else if count > 0 {
             summary
         } else if !text.instruction.is_empty() {
@@ -420,10 +429,10 @@ impl Draw<'_> {
         )
     }
 
-    fn action(&self, description: &str, busy: bool) -> Row {
+    fn action(&self, description: &str, view: &FormView) -> Row {
         let description = collapse(description);
-        let body = if busy {
-            format!("sent, working{}", self.glyphs.ellipsis)
+        let body = if let Some(became) = self.became(view) {
+            became
         } else if description.is_empty() {
             "Press Enter to run".to_owned()
         } else {
@@ -550,7 +559,9 @@ impl Draw<'_> {
         let dot = g.dot;
         let single = view.tabs.len() <= 1;
         let hint = collapse(&view.footer_hint);
-        let text = if view.busy {
+        let text = if let Some(ahead) = view.waiting_for.as_ref().filter(|_| view.busy) {
+            format!("waiting for {}{dot}Esc drops it", collapse(ahead))
+        } else if view.busy {
             // The text and action rows say it is working; a list has none.
             let hide = "Esc hide (it still finishes)";
             match &view.body {

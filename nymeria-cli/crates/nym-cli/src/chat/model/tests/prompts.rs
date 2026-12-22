@@ -253,12 +253,14 @@ fn p6_a_second_prompt_waits_for_the_first_form_and_none_is_lost() {
     feed(&mut chat, feed_event(swap("fb-1")));
     assert_eq!(
         notice_text(&chat, at(1)),
-        "Next question: swap models. Close this to answer it."
+        "Next question: swap models. Answer this one first."
     );
     let effects = enter(&mut chat, at(1000));
     assert_eq!(answers(&effects)[0].0, "rec-1");
-    // The second is up now, its guard counted from its own opening.
+    // The second is up now, its guard counted from its own opening, and
+    // nothing calls it the next one beside it.
     assert!(format!("{:?}", chat.form_view()).contains("model-b"));
+    assert_eq!(notice_text(&chat, at(1001)), "");
     assert!(answers(&enter(&mut chat, at(1200))).is_empty());
     assert_eq!(answers(&enter(&mut chat, at(1800)))[0].0, "fb-1");
     // A slash panel in the way also makes one wait.
@@ -266,8 +268,111 @@ fn p6_a_second_prompt_waits_for_the_first_form_and_none_is_lost() {
     chat.key(Key::char('/'), at(1));
     feed(&mut chat, feed_event(approval("rec-2", THREAD)));
     assert!(chat.form().is_none(), "the panel is up");
+    let first = "Next question: approve bash_ex... It opens when this closes.";
+    assert_eq!(notice_text(&chat, at(1)), first);
     chat.key(Key::plain(KeyCode::Backspace), at(2));
     assert!(chat.form().is_some(), "opened once the panel closed");
+    assert_eq!(notice_text(&chat, at(3)), "");
+}
+
+/// A third prompt does not name itself the next question: the second is.
+/// What names it goes with it, however it went.
+#[test]
+fn the_next_question_named_is_the_one_that_opens_next_and_only_while_it_waits() {
+    let second = "Next question: swap models. Answer this one first.";
+    let two_waiting = || {
+        let mut chat = ready();
+        submit(&mut chat, "go", at(0));
+        feed(&mut chat, feed_event(approval("rec-1", THREAD)));
+        feed(&mut chat, feed_event(swap("fb-1")));
+        feed(&mut chat, feed_event(approval("rec-3", THREAD)));
+        assert_eq!(notice_text(&chat, at(1)), second);
+        chat
+    };
+    // Left pending: what is said of that stays, and the second opens.
+    let mut chat = two_waiting();
+    escape(&mut chat, at(1000));
+    assert!(format!("{:?}", chat.form_view()).contains("model-b"));
+    assert_eq!(
+        notice_text(&chat, at(1001)),
+        "Left pending: answer it with /hooks approvals."
+    );
+    // The second ended on another surface before its turn.
+    let mut chat = two_waiting();
+    let ended = json!({"type": "fallback_prompt_resolved", "thread_id": THREAD,
+        "record_id": "fb-1", "outcome": "declined", "resolved_by": "desktop"});
+    feed(&mut chat, feed_event(ended));
+    assert_eq!(notice_text(&chat, at(2)), "");
+    escape(&mut chat, at(1000));
+    assert_eq!(form_title(&chat), "Deploy now?", "the third is up");
+    // The third ended: the second is still the next.
+    let mut chat = two_waiting();
+    feed(
+        &mut chat,
+        feed_event(approval_resolved("rec-3", "denied", "desktop")),
+    );
+    assert_eq!(notice_text(&chat, at(2)), second);
+    // The question about leaving takes the first's place: neither line
+    // about `this one` is about it.
+    let mut chat = two_waiting();
+    chat.key(Key::ctrl('d'), at(20));
+    assert!(chat.leave_asked());
+    assert_eq!(notice_text(&chat, at(21)), "");
+}
+
+/// With a command's form open, and while the editor has the terminal.
+#[test]
+fn a_prompt_behind_another_form_says_it_opens_when_that_closes_until_it_does() {
+    let mut chat = admin();
+    run(&mut chat, "/model", at(1));
+    answer(&mut chat, &form_fixture("model-picker")["response"], at(2));
+    chat.feed(feed_event(swap("fb-1")), at(3));
+    assert_eq!(form_title(&chat), "Select model");
+    assert_eq!(
+        notice_text(&chat, at(4)),
+        "Next question: swap models. It opens when this closes."
+    );
+    escape(&mut chat, at(5));
+    assert!(form_title(&chat).contains("Swap"), "{}", form_title(&chat));
+    assert_eq!(notice_text(&chat, at(6)), "");
+
+    // Nobody saw it, so it is not said on the return: the form is up.
+    let mut chat = ready();
+    chat.key(Key::ctrl('x'), at(1));
+    chat.key(Key::ctrl('e'), at(2));
+    chat.feed(feed_event(swap("fb-1")), at(3));
+    chat.edited(Ok("draft".to_owned()), at(50));
+    assert!(form_title(&chat).contains("Swap"), "{}", form_title(&chat));
+    assert_eq!(notice_text(&chat, at(51)), "");
+    // Ended while the editor was open: nothing opens, nothing is next.
+    let mut chat = ready();
+    chat.key(Key::ctrl('x'), at(1));
+    chat.key(Key::ctrl('e'), at(2));
+    chat.feed(feed_event(approval("rec-1", THREAD)), at(3));
+    chat.feed(
+        feed_event(approval_resolved("rec-1", "denied", "desktop")),
+        at(4),
+    );
+    chat.edited(Ok("draft".to_owned()), at(50));
+    assert!(chat.form().is_none());
+    assert_eq!(notice_text(&chat, at(51)), "");
+}
+
+/// Its form comes soon enough: a line about the next question is never long
+/// enough to be written to the transcript, whatever the tool is called.
+#[test]
+fn a_next_question_with_a_long_name_fits_the_bar_and_keeps_what_to_do() {
+    let mut chat = ready();
+    feed(&mut chat, feed_event(approval("rec-1", THREAD)));
+    let before = notices(&chat);
+    let mut long = approval("rec-2", THREAD);
+    long["tool_name"] = json!("mcp__github__create_pull_request");
+    feed(&mut chat, feed_event(long));
+    assert_eq!(
+        notice_text(&chat, at(1)),
+        "Next question: approve mcp__github... Answer this one first."
+    );
+    assert_eq!(notices(&chat), before, "the bar holds it");
 }
 
 #[test]
@@ -282,7 +387,7 @@ fn p7_a_prompt_waiting_when_the_thread_opens_is_asked_and_one_elsewhere_is_a_not
     chat.heard(Heard::Prompts(vec![there, here]), at(5));
     assert!(chat.form().is_some(), "this thread's opens");
     assert!(
-        notice_text(&chat, at(6)).contains("waits on thread thread-2"),
+        notice_text(&chat, at(6)).contains("waits on thread thread-2."),
         "{}",
         notice_text(&chat, at(6))
     );
@@ -676,7 +781,7 @@ fn prompts_on_other_threads_in_a_burst_are_counted_in_one_notice_and_each_is_tol
     );
     assert_eq!(
         notice_text(&chat, at(6)),
-        "/hooks approvals: 2 prompts wait on other threads."
+        "2 prompts wait on other threads: /hooks approvals"
     );
     // One more while that shows joins it.
     let mut elsewhere = swap("fb-4");
@@ -684,7 +789,7 @@ fn prompts_on_other_threads_in_a_burst_are_counted_in_one_notice_and_each_is_tol
     chat.feed(feed_event(elsewhere), at(1000));
     assert_eq!(
         notice_text(&chat, at(1001)),
-        "/hooks approvals or /fallback approvals: 3 prompts wait on other threads."
+        "3 prompts wait on other threads: /hooks approvals and more"
     );
     // Once it is gone, one already told says nothing; a new one is told
     // alone.
@@ -698,6 +803,33 @@ fn prompts_on_other_threads_in_a_burst_are_counted_in_one_notice_and_each_is_tol
         notice_text(&chat, at(10_003)),
         "/hooks approvals: bash_execute waits on thread thread-5."
     );
+}
+
+/// An ordinary thread id is long: the thread goes by its first characters,
+/// so the notice fits the bar and nothing is copied into this thread.
+#[test]
+fn a_prompt_on_another_thread_fits_the_bar_and_leaves_this_transcript_alone() {
+    let thread = "c62f0a1e-7d3b-4f7e-9a51-2f0d6b1c9e44";
+    let mut chat = signed_in();
+    chat.feed(feed_event(approval("rec-1", thread)), at(5));
+    assert_eq!(
+        notice_text(&chat, at(6)),
+        "/hooks approvals: bash_execute waits on thread c62f0a1e."
+    );
+    for index in 2..12 {
+        let mut prompt = if index % 2 == 0 {
+            swap(&format!("fb-{index}"))
+        } else {
+            approval(&format!("rec-{index}"), "")
+        };
+        prompt["thread_id"] = json!(thread);
+        chat.feed(feed_event(prompt), at(10 + index));
+    }
+    assert_eq!(
+        notice_text(&chat, at(40)),
+        "11 prompts wait on other threads: /hooks approvals and more"
+    );
+    assert_eq!(notices(&chat), Vec::<String>::new());
 }
 
 #[test]

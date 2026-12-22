@@ -332,6 +332,40 @@ fn an_address_is_shown_without_what_may_be_a_secret_in_it() {
     }
 }
 
+/// What needs the backend says whether waiting for it helps: the launch goes
+/// on trying in the first two states, and nothing does in the others.
+#[test]
+fn a_command_that_needs_the_backend_says_whether_the_client_is_still_trying() {
+    const TRYING: &str = "Not connected yet; still trying.";
+    type Enter = fn(&mut Chat);
+    let states: [(&str, &str, Enter); 4] = [
+        ("connecting", TRYING, |_| {}),
+        ("waiting", TRYING, |chat| {
+            chat.waiting(REASON, false);
+        }),
+        ("stuck", NOT_CONNECTED, |chat| {
+            chat.stuck("Cannot use the backend address.", false, at(0));
+        }),
+        ("signed out", NOT_CONNECTED, |chat| {
+            chat.phase = Phase::SignedOut;
+        }),
+    ];
+    for (state, said, enter) in states {
+        for line in ["/account switch robin", "/import trip.json"] {
+            let mut chat = chat();
+            enter(&mut chat);
+            let effects = run(&mut chat, line, at(1));
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, Effect::Link(_) | Effect::Import { .. })),
+                "{state}: {effects:?}"
+            );
+            assert_eq!(shown(&chat), said, "{line} while {state}");
+        }
+    }
+}
+
 #[test]
 fn doctor_api_follows_a_login_and_a_logout() {
     let mut chat = ready();

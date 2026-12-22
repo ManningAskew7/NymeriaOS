@@ -84,7 +84,7 @@ pub type Said = (String, bool);
 /// Nothing else is sent.
 pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refusal> {
     let url = one_line(&place.api_url);
-    let unusable = |error| Refusal::Unreachable(format!("Cannot use {url}: {error}"));
+    let unusable = |error| Refusal::Unreachable(sentence(&format!("Cannot use {url}: {error}")));
     let mut config = ClientConfig::new(place.api_url.clone());
     config.token = Some(token.value.expose().to_owned());
     if place.user_id != "default" {

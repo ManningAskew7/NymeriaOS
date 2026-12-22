@@ -266,6 +266,37 @@ fn a_rewind_drops_a_command_that_was_already_printed_rather_than_print_it_twice(
 }
 
 #[test]
+fn a_rewind_drops_a_command_above_a_notice_that_split_the_refused_reply() {
+    // The part of the reply above the notice was final, so the command
+    // under it was printed; the one after the notice waited.
+    let mut session = Session::new(Some("thread-1".to_owned()));
+    session.start_turn("again", Vec::new(), Duration::ZERO);
+    let said = |text: &str| json!({"type": "response", "content": text});
+    feed(&mut session, said("one"));
+    session.command(exchange("/printed", "x"));
+    feed(
+        &mut session,
+        json!({"type": "provider_retry", "model": "m", "attempt": 1, "max_retries": 3,
+            "reason": "busy"}),
+    );
+    feed(&mut session, said("two"));
+    session.command(exchange("/held", "y"));
+    assert_eq!(
+        kinds(&session),
+        ["user", "reply", "command", "notice", "reply", "command"]
+    );
+    feed(
+        &mut session,
+        json!({"type": "turn_rewound", "content": "Refused.", "autonomous": false}),
+    );
+    assert_eq!(kinds(&session), ["command", "notice"]);
+    assert_eq!(
+        session.transcript[0],
+        Entry::Command(exchange("/held", "y"))
+    );
+}
+
+#[test]
 fn a_command_changes_nothing_the_projection_shows() {
     let mut with = finished_turn();
     let without = finished_turn();

@@ -86,7 +86,7 @@ is judged.
 | [D63](deviations/D63-list-prints-the-servers-listing.md) | Commands | `nym list` prints the server's `/thread list` text line for line; a failed listing exits 1 |
 | [D64](deviations/D64-transport-refuses-unsafe-addresses.md) | Transport | No user information in the address; loopback never proxied; certificate failures named |
 | [D65](deviations/D65-dropped-launch-flags.md) | Launch | Transport flags and positional threads are usage errors; `list` is a subcommand; contradicting flags are usage errors |
-| [D66](deviations/D66-a-mid-reply-notice-stays-where-it-came.md) | Rendering | A notice that arrives mid-reply stays where it came: the reply's later output goes on below it, in a second part of the same reply |
+| [D66](deviations/D66-a-mid-reply-notice-stays-where-it-came.md) | Rendering | A notice about the turn that arrives mid-reply stays where it came: the reply's later output goes on below it, in a second part of the same reply. Anything else this client says stands under the whole reply |
 | [D67](deviations/D67-lost-before-the-turn-started-is-not-adopted.md) | Transport | A stream lost before `turn_started` is not rejoined; the error says to look in the thread before sending again |
 | [D68](deviations/D68-a-rejoined-turns-end-is-final.md) | Transport | A rejoin that delivered the turn's end is finished; no wait after the last attempt; replayed duplicates dropped |
 | [D69](deviations/D69-a-rejoin-is-said.md) | Transport | The bar says when a lost stream is being rejoined and when it is back |
@@ -127,7 +127,7 @@ is judged.
 | [D108](deviations/D108-steering-holds-where-python-breaks-its-rules.md) | Queue | Three steering races keep their rules: a recall keeps each warning, a lost receipt never returns a text twice, nothing goes into a turn being stopped |
 | [D120](deviations/D120-file-tokens-quote-paths-and-plain-words-stay-text.md) | Input | `@"a path with spaces"` is one token, never a mention, never dropped (an unclosed quote is refused); an `@word` that names nothing and is no plain path stays text |
 | [D121](deviations/D121-attachment-types-come-from-the-shared-table.md) | Input | A file's type is the shared extension table's, the same on every machine; `~user` not looked up |
-| [D122](deviations/D122-the-queued-panel-gives-way-and-keeps-its-count.md) | Rendering | Short of room the queued panel lists fewer messages and keeps its count; its last row names the key that takes the messages back; above a slash or form panel |
+| [D122](deviations/D122-the-queued-panel-gives-way-and-keeps-its-count.md) | Rendering | Short of room the queued panel lists fewer messages and keeps its count; its last row names the key that takes the messages back while it does; above a slash or form panel |
 | [D123](deviations/D123-a-lone-path-is-the-file-alone.md) | Input | A message that is one `@path` naming a file is that file alone (`[attachment]`) and Tab completes it; a leading `@file` before text is said to be a mention |
 | [D124](deviations/D124-retry-sends-its-files-again.md) | Commands | `/retry` rewinds only the message it names (history read first, by message id, refused when in doubt), sends the files again from their paths, keeps a new prompt as typed, waits for a running turn |
 | [D125](deviations/D125-undo-asks-in-a-step-and-keeps-scrollback.md) | Commands | `/undo` rewinds only the message it names, asks in a local step quoting its head, waits for a running turn, leaves scrollback alone and says so |

@@ -81,7 +81,7 @@ fn panel_with(
     slash_panel_rows(&view, max_rows, &ctx)
 }
 
-const KEYS: &str = "↑↓ move · Tab complete · Enter show · Esc close";
+const KEYS: &str = "Enter show · Tab complete · ↑↓ move · Esc close";
 
 /// The panel as the session asks for it, with its row of keys.
 fn panel_with_keys(
@@ -275,7 +275,7 @@ fn the_keys_are_the_last_row_and_the_first_to_give_way() {
     );
     assert_eq!(
         texts(&panel_with_keys(numbered(3), 1, 60, 20, ASCII))[3],
-        "Up/Down move - Tab complete - Enter show - Esc close"
+        "Enter show - Tab complete - Up/Down move - Esc close"
     );
     assert_eq!(
         texts(&panel_with_keys(Vec::new(), 0, 60, 20, UNICODE)),

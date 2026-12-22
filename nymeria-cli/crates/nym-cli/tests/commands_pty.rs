@@ -351,7 +351,7 @@ fn the_panel_opens_under_a_slash_and_tab_and_enter_run_its_row() {
         assert!(row("/clear").contains("asks"), "{}", row("/clear"));
     }
     // The last row names the keys; Enter's word is the selected row's.
-    session.wait_for_text("↑↓ move · Tab complete · Enter show · Esc close", WAIT);
+    session.wait_for_text("Enter show · Tab complete · ↑↓ move · Esc close", WAIT);
     session.send(b"thread sh");
     session.wait_for_text("/thread show", WAIT);
     session.send(b"\t");

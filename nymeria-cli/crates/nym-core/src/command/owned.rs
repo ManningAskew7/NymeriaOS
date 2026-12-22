@@ -240,7 +240,7 @@ pub const OWNED: &[OwnedCommand] = &[
             Owned::Toolicon,
             "toolicon",
             &[],
-            "/toolicon",
+            "/toolicon <glyph>",
             "Customize the tool-row icon",
             OnEnter::View,
             SYSTEM,

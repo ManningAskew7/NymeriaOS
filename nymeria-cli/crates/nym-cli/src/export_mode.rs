@@ -37,8 +37,8 @@ pub async fn run(settings: &Settings, args: &Args, reference: &str) -> u8 {
                 .map_err(|error| ("Could not write the export", error))
         } else {
             let home = Ambient::from_process().home;
-            let said = chat::export(live.client, request, home).await?;
-            stdio::out(&format!("{said}\n")).map_err(|error| {
+            let done = chat::export(live.client, request, home).await?;
+            stdio::out(&format!("{}\n{}\n", done.said, done.path)).map_err(|error| {
                 (
                     "The export was written, but nym could not print where",
                     error,

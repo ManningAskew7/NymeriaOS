@@ -101,6 +101,24 @@ async fn an_address_that_does_not_answer_as_a_backend_never_gets_the_token() {
     }
 }
 
+/// `/reconnect` puts a sentence of its own after it.
+#[tokio::test]
+async fn a_login_that_cannot_be_asked_with_is_refused_in_a_whole_sentence() {
+    let backend = backend();
+    let refused = prove(&place(&backend, "sam\u{7}"), &typed()).await;
+    let Err(Refusal::Unreachable(said)) = refused else {
+        panic!("such a user fits in no request");
+    };
+    assert_eq!(
+        said,
+        format!(
+            "Cannot use {}: the user id \"sam\\u{{7}}\" holds characters a header cannot carry.",
+            backend.base_url()
+        )
+    );
+    assert!(backend.requests().is_empty());
+}
+
 #[tokio::test]
 async fn a_refused_token_says_why_and_never_the_token() {
     let backend = backend();
