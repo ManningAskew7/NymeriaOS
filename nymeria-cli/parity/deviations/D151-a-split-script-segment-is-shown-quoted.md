@@ -2,7 +2,7 @@
 
 - **Area:** Status bar
 - **Status:** implemented
-- **State:** Milestone 5 fixes, lane W (live check L6). `nym-cli` `chat/model/appearance.rs` (`set_bar`, `quoted`). Tests: `chat/model/tests/own.rs` (`a_script_or_text_segment_split_at_its_spaces_is_shown_quoted`).
+- **State:** Milestone 5 fixes, lane W (live check L6). `nym-cli` `chat/model/appearance.rs` (`set_bar`, `quoted`). Tests: `chat/model/tests/look_and_inspect.rs` (`a_script_or_text_segment_split_at_its_spaces_is_shown_quoted`).
 
 ## Python client
 

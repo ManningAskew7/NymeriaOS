@@ -3,11 +3,11 @@
 //! Rendering is a pure function of (source, width, theme, capabilities), so
 //! both live here as plain values the caller builds once and passes in.
 
+use nym_core::pytext;
 use nym_core::row::Color;
 
 /// The theme slots rendering reads, named as in the Python client's
-/// `theme.py` (inventory section 7.1) so the full 23-slot theme can grow
-/// around them without renaming. Defaults are today's colors.
+/// `theme.py`, with its defaults.
 ///
 /// Beyond markdown, the transcript and status bars reuse the first six
 /// slots as the Python client does: `diagnostic` for tool details, notices
@@ -202,7 +202,7 @@ pub fn default_color(slot: &str) -> &'static str {
 /// # Errors
 /// An unknown slot, with the Python client's message.
 pub fn theme_slot(raw: &str) -> Result<&'static str, String> {
-    let name = crate::status::py_strip(raw).to_lowercase();
+    let name = pytext::strip(raw).to_lowercase();
     THEME_SLOTS
         .iter()
         .find(|(slot, _)| *slot == name)
@@ -222,7 +222,7 @@ pub fn theme_slot(raw: &str) -> Result<&'static str, String> {
 /// # Errors
 /// Anything else, with the Python client's message.
 pub fn hex_color(raw: &str) -> Result<String, String> {
-    let text = crate::status::py_strip(raw);
+    let text = pytext::strip(raw);
     let digits = text.strip_prefix('#').unwrap_or_default();
     if digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         Ok(text.to_ascii_uppercase())
@@ -244,7 +244,7 @@ fn parse_rgb(color: &str) -> Option<Color> {
 /// # Errors
 /// A blank or any other text, with the Python client's messages.
 pub fn tool_icon(raw: &str) -> Result<String, String> {
-    let text = crate::status::py_strip(raw);
+    let text = pytext::strip(raw);
     if text.is_empty() {
         return Err("Tool icon cannot be empty.".to_owned());
     }

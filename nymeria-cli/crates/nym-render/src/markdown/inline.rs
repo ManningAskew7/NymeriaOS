@@ -5,7 +5,7 @@ use std::ops::Range;
 use nym_core::row::{Attrs, Span, Style};
 use nym_core::text;
 
-use super::parse::{Inline, InlineStyle, Inlines};
+use super::parse::{Inline, InlineStyle, Inlines, escaped};
 use crate::theme::{RenderCaps, Theme};
 
 /// An unbreakable run of text, the unit of word wrap.
@@ -268,16 +268,6 @@ pub(crate) fn pull_back(inlines: &Inlines, mut limit: usize) -> usize {
             None => return limit,
         }
     }
-}
-
-fn escaped(bytes: &[u8], at: usize) -> bool {
-    bytes[..at]
-        .iter()
-        .rev()
-        .take_while(|b| **b == b'\\')
-        .count()
-        % 2
-        == 1
 }
 
 fn inside(spans: &[Range<usize>], at: usize) -> bool {

@@ -21,8 +21,9 @@
 //! and passes through whole. A stream that ends with none of those outcomes
 //! ends as [`code::QUEUE_OBSERVER_LOST`].
 //!
-//! The driver must hand over `turn_started` too, which `turn::TurnStream`
-//! keeps to itself: it is the proof that the request took the thread.
+//! The driver must hand over `turn_started` too (`turn::TurnStream::
+//! accept_all`; `accept` leaves it out): it is the proof that the request
+//! took the thread.
 
 use crate::event::{Event, QueueKind, code};
 

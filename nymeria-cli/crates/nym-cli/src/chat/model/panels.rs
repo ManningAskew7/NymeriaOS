@@ -495,21 +495,12 @@ impl Chat {
                     .collect(),
                 cursor: list.cursor,
             }),
-            (
-                None,
-                Some(Input::Text {
-                    label,
-                    placeholder,
-                    secret,
-                }),
-            ) => FormBody::Text(FormText {
-                label: label.to_owned(),
+            (None, Some(Input::Text { placeholder, .. })) => FormBody::Text(FormText {
                 placeholder: placeholder.to_owned(),
                 instruction: match self.form.as_ref().map(|open| &open.local) {
                     Some(Some(Local::Login(ask))) => ask.instruction(),
                     _ => String::new(),
                 },
-                secret,
                 typed_chars: typed.chars().count(),
             }),
             (None, Some(Input::Action { description })) => FormBody::Action {

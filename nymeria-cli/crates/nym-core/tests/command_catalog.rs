@@ -1,8 +1,7 @@
-//! The command catalog read from `GET /commands` (milestone 3 lane C1,
-//! item 2): the recorded catalogs in `conformance/cli/commands/`, lookups as
-//! the Python registry keys them, and odd or hostile entries.
+//! The command catalog read from `GET /commands`: the recorded catalogs in
+//! `conformance/cli/commands/`, lookups as the Python registry keys them,
+//! and odd or hostile entries.
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use nym_core::command::{
@@ -13,12 +12,7 @@ use proptest::test_runner::Config;
 use serde_json::{Value, json};
 
 fn corpus(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../conformance/cli/commands")
-        .join(name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    nym_testkit::corpus::json(format!("commands/{name}"))
 }
 
 fn catalog(name: &str) -> Catalog {

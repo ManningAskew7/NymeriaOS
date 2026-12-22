@@ -1,6 +1,8 @@
-//! The watch machine against plan-m5's behaviors W1 to W13 and the
-//! orderings that decide them: status answers before and after the feed,
-//! stale answers, an own turn overtaking a lookup, a switch in every state.
+//! The watch machine (D06, D136 to D138) and the orderings that decide it:
+//! status answers before and after the feed, stale answers, an own turn
+//! overtaking a lookup, a switch in every state. An id in a test's name
+//! (`w7_`) groups it with the session's tests of the same behavior
+//! (`nym-cli` `chat/model/tests/watching.rs`).
 
 use std::time::Duration;
 

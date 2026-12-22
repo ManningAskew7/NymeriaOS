@@ -23,26 +23,24 @@
 //! Enter show · Tab complete · ↑↓ move · Esc close
 //! ```
 
+use nym_core::command::{MAX_ROWS, window_start};
 use nym_core::row::{Attrs, Row, Span, Style};
+use nym_core::text::{ELLIPSIS, one_line, truncate};
 
 use crate::footer::FooterCtx;
 use crate::form_panel::ascii_keys;
-use crate::plain::{ELLIPSIS, collapse, fit_row, one_line, truncate};
+use crate::panel::{GUTTER, NAME_MIN_WIDTH, on_row};
+use crate::plain::{fit_row, keep_spacing};
 use crate::theme::Theme;
 
-/// Rows that show at most, the count row and the keys aside.
-const MAX_ROWS: usize = 10;
-const NAME_MIN_WIDTH: usize = 14;
 /// The widest name column of a narrow terminal, the Python client's. A
 /// wider one may give the names [`NAME_SHARE`] percent of its width (D92).
 const NAME_MAX_WIDTH: usize = 32;
 const NAME_SHARE: usize = 45;
-const GUTTER: usize = 2;
 /// The widest marker word drawn whole.
 const MAX_WORD: usize = 8;
 
-/// What Enter on a row does, for the tag's look. The catalog's `on_enter`
-/// through [`MarkerKind::from_on_enter`].
+/// What Enter on a row does, for the tag's look.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MarkerKind {
     /// Opens a form: a picker or the family's menu.
@@ -61,20 +59,6 @@ pub enum MarkerKind {
 }
 
 impl MarkerKind {
-    /// The kind for the catalog's `on_enter` (`picker`, `menu`, `args`,
-    /// `confirm`, `acts`, `view`); `None` for anything else.
-    #[must_use]
-    pub fn from_on_enter(on_enter: &str) -> Self {
-        match on_enter {
-            "picker" | "menu" => Self::Form,
-            "args" => Self::Args,
-            "confirm" => Self::Confirm,
-            "acts" => Self::Runs,
-            "view" => Self::Shows,
-            _ => Self::None,
-        }
-    }
-
     /// The glyph before the word, and its ASCII stand-in. Only the two
     /// kinds the user must tell apart at a glance have one, so the tag
     /// says it without color too.
@@ -97,22 +81,6 @@ impl MarkerKind {
     }
 }
 
-/// The Python client's word for the catalog's `on_enter` (`ON_ENTER_MARKERS`
-/// in `rendering/slash_panel.py`), for [`SlashRow::marker`]; empty for a
-/// value it does not know.
-#[must_use]
-pub fn marker_word(on_enter: &str) -> &'static str {
-    match on_enter {
-        "view" => "shows",
-        "picker" => "panel",
-        "menu" => "menu",
-        "args" => "input",
-        "acts" => "runs",
-        "confirm" => "asks",
-        _ => "",
-    }
-}
-
 /// One row of the panel: one spelling the user can send. All text is the
 /// server's or the catalog's; it is cleaned here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -122,8 +90,8 @@ pub struct SlashRow {
     /// The argument hint drawn right after it, leading space included:
     /// ` <model-id>`.
     pub hint: String,
-    /// The tag's word: what Enter does (`menu`, `input`; [`marker_word`]
-    /// gives the Python client's). Empty: the kind's glyph alone.
+    /// The tag's word: what Enter does (`form`, `args`, `runs`, `shows`,
+    /// `asks`). Empty: the kind's glyph alone.
     pub marker: String,
     /// What the tag looks like.
     pub kind: MarkerKind,
@@ -204,7 +172,7 @@ pub fn slash_panel_rows(view: &SlashPanelView, max_rows: usize, ctx: &FooterCtx<
         rows.push(quiet(&format!("+{hidden} more, keep typing to filter")));
     }
     if !view.keys.is_empty() && rows.len() < max_rows {
-        let keys = collapse(&view.keys);
+        let keys = one_line(&view.keys);
         rows.push(quiet(&if ctx.caps.unicode {
             keys
         } else {
@@ -212,12 +180,6 @@ pub fn slash_panel_rows(view: &SlashPanelView, max_rows: usize, ctx: &FooterCtx<
         }));
     }
     rows
-}
-
-/// The first row of a window of `shown` rows out of `total` that keeps
-/// `selected` in view, as low in the window as it needs to be.
-pub(crate) fn window_start(total: usize, shown: usize, selected: usize) -> usize {
-    (selected + 1).saturating_sub(shown).min(total - shown)
 }
 
 #[derive(Clone, Copy)]
@@ -239,19 +201,19 @@ impl Columns {
         let longest = rows
             .iter()
             .map(|row| {
-                nym_core::text::width(&collapse(&row.command))
-                    + nym_core::text::width(&one_line(&row.hint))
+                nym_core::text::width(&one_line(&row.command))
+                    + nym_core::text::width(&keep_spacing(&row.hint))
             })
             .max()
             .unwrap_or(0);
         let tagged = rows.iter().any(|row| {
             matches!(row.kind, MarkerKind::Form | MarkerKind::Args)
-                || !collapse(&row.marker).is_empty()
+                || !one_line(&row.marker).is_empty()
         });
         let tag = if tagged {
             2 + rows
                 .iter()
-                .map(|row| nym_core::text::width(&collapse(&row.marker)).min(MAX_WORD))
+                .map(|row| nym_core::text::width(&one_line(&row.marker)).min(MAX_WORD))
                 .max()
                 .unwrap_or(0)
         } else {
@@ -281,18 +243,12 @@ fn draw_row(
     unicode: bool,
     theme: &Theme,
 ) -> Row {
-    let on = |style: Style| {
-        if selected {
-            style.on(theme.input_border)
-        } else {
-            style
-        }
-    };
+    let on = |style: Style| on_row(style, selected, theme);
     let base = on(Style::fg(theme.status_fg));
     let gutter = Span::styled(" ".repeat(GUTTER), base);
-    let command = collapse(&row.command);
+    let command = one_line(&row.command);
     let hint_room = columns.name.saturating_sub(nym_core::text::width(&command));
-    let hint = whole_arguments(&one_line(&row.hint), hint_room);
+    let hint = whole_arguments(&keep_spacing(&row.hint), hint_room);
     let mut spans = fitted(
         [
             Span::styled(
@@ -306,7 +262,7 @@ fn draw_row(
     );
     if columns.tag > 0 {
         let style = on(row.kind.style(theme));
-        let word = truncate(&collapse(&row.marker), MAX_WORD);
+        let word = truncate(&one_line(&row.marker), MAX_WORD);
         spans.push(gutter.clone());
         spans.extend(fitted(
             [
@@ -322,7 +278,7 @@ fn draw_row(
         let target = row
             .alias_of
             .as_deref()
-            .map(collapse)
+            .map(one_line)
             .filter(|target| !target.is_empty())
             .map(|target| {
                 Span::styled(
@@ -330,7 +286,7 @@ fn draw_row(
                     on(Style::fg(theme.status_accent)),
                 )
             });
-        let description = Span::styled(collapse(&row.description), base);
+        let description = Span::styled(one_line(&row.description), base);
         spans.push(gutter);
         spans.extend(fitted(
             target.into_iter().chain([description]),
@@ -413,7 +369,7 @@ pub struct Ghost {
 /// ```
 #[must_use]
 pub fn usage_hint_ghost(hint: &str, theme: &Theme) -> Option<Ghost> {
-    let text = one_line(hint);
+    let text = keep_spacing(hint);
     (!text.trim().is_empty()).then(|| Ghost {
         text,
         style: Style::fg(theme.separator),

@@ -165,7 +165,12 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
                 attachments
             }
             Err(reason) => {
-                out.event(error_event(thread_id, &reason, ATTACHMENT_ERROR));
+                out.event(Parsed::error(
+                    thread_id,
+                    &reason,
+                    ATTACHMENT_ERROR,
+                    JsonMap::new(),
+                ));
                 return Delivery::NotSent;
             }
         }
@@ -196,8 +201,8 @@ async fn drive(client: &Client, request: &TurnRequest, out: &Out) -> Delivery {
     let mut protocol = TurnStream::new(thread_id);
     let (end, cause) = read_chat(stream, &mut protocol, out).await;
     match protocol.finish(end) {
-        Ending::Finished | Ending::Recover { turn_id: None, .. } if request.steered => {}
         Ending::Finished => {}
+        Ending::Recover { turn_id: None, .. } if request.steered => {}
         Ending::LocalDone(done) => out.event(done),
         Ending::Recover { turn_id, from_seq } => {
             rejoin(client, thread_id, turn_id.as_deref(), from_seq, &cause, out).await;
@@ -409,23 +414,11 @@ fn request_error(thread_id: &str, content: &str, error: &Error) -> Parsed {
         }
         _ => "api_transport_error",
     };
-    error_event(thread_id, content, code)
+    Parsed::error(thread_id, content, code, JsonMap::new())
 }
 
 /// The code of the error event for a file this client could not send.
 pub const ATTACHMENT_ERROR: &str = "attachment_error";
-
-fn error_event(thread_id: &str, content: &str, code: &str) -> Parsed {
-    Parsed {
-        thread_id: Some(thread_id.to_owned()),
-        seq: None,
-        event: Event::Error {
-            content: content.to_owned(),
-            code: code.to_owned(),
-            details: JsonMap::new(),
-        },
-    }
-}
 
 /// A message the backend refused for its files (413). Its detail has a code
 /// and limits but no words (`api/routers/chat.py`

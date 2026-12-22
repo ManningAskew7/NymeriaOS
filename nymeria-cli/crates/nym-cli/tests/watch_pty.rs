@@ -1,23 +1,24 @@
 //! Turns this client did not start, and the prompts a turn waits on, with
-//! the real binary in a pseudo-terminal against the mock backend (plan-m5
-//! behaviors W1, W2, W3, W6, W11, P1, P3, P7 and N1). The turns of W1 to W3
-//! are the shared fixtures of `conformance/cli/watch/`, played as the dev
-//! stack recorded them: the feed's copies and the attach stream's.
+//! the real binary in a pseudo-terminal against the mock backend (D06, D131
+//! to D138). The turns of the `w1_` to `w3_` tests are the shared fixtures
+//! of `conformance/cli/watch/`, played as the dev stack recorded them: the
+//! feed's copies and the attach stream's. An id in a test's name groups it
+//! with the tests of the same behavior in `nym-core` and `chat/model/tests/`.
+
+#![cfg(unix)]
 
 mod support;
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{
-    EventScript, Gate, LiveStream, MockBackend, QueuedStream, RecordedRequest, Reply,
-};
+use nym_testkit::backend::{EventScript, Gate, LiveStream, MockBackend, QueuedStream, Reply};
+use nym_testkit::corpus;
 use nym_testkit::payloads;
 use nym_testkit::pty::PtySession;
 use serde_json::{Value, json};
 use support::{
-    IDLE_BAR, READY, REPLY, WAIT, after_the_shell_line, assert_restored, fresh_home, leave, serve,
-    start_connected,
+    IDLE_BAR, READY, REPLY, WAIT, after_the_shell_line, assert_restored, chat_messages, fresh_home,
+    leave, requests, serve, start_connected, wait_until,
 };
 
 const CHAT: &str = "/chat";
@@ -29,22 +30,12 @@ const RESOLVE: &str = "/hooks/approvals/rec-1/resolve";
 /// (D67 to D70).
 const W9_GONE: &str = "Lost connection while this reply was streaming and could not rejoin it.";
 
-/// A scenario of `conformance/cli/watch/`.
-fn fixture(id: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../conformance/cli/watch")
-        .join(id)
-}
-
-/// The payloads of a scenario's `file` (`feed.jsonl`, `attach.jsonl`), in
-/// order.
+/// The payloads of a watch scenario's `file` (`feed.jsonl`, `attach.jsonl`),
+/// in order.
 fn recorded(id: &str, file: &str) -> Vec<String> {
-    let text = std::fs::read_to_string(fixture(id).join(file)).expect("the fixture");
-    text.lines()
-        .map(|line| {
-            let line: Value = serde_json::from_str(line).expect("a fixture line");
-            line["data"].to_string()
-        })
+    corpus::lines(format!("watch/{id}/{file}"))
+        .into_iter()
+        .map(|line| line.payload)
         .collect()
 }
 
@@ -59,41 +50,12 @@ fn attach_stream(id: &str) -> Reply {
 }
 
 fn recorded_status(id: &str) -> Reply {
-    Reply::json(
-        200,
-        std::fs::read_to_string(fixture(id).join("status.json")).expect("the status"),
-    )
+    Reply::json(200, corpus::text(format!("watch/{id}/status.json")))
 }
 
 /// The status of a thread nothing runs on.
 fn at_rest() -> Reply {
     Reply::json(200, payloads::status("thread-1", None).to_string())
-}
-
-fn requests(backend: &MockBackend, method: &str, path: &str) -> Vec<RecordedRequest> {
-    backend
-        .requests()
-        .into_iter()
-        .filter(|request| request.method == method && request.path == path)
-        .collect()
-}
-
-fn chat_messages(backend: &MockBackend) -> Vec<String> {
-    requests(backend, "POST", CHAT)
-        .iter()
-        .map(|request| {
-            let body: Value = serde_json::from_slice(&request.body).expect("a JSON body");
-            body["message"].as_str().expect("a message").to_owned()
-        })
-        .collect()
-}
-
-fn wait_until(what: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !ready() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(15));
-    }
 }
 
 /// A session on the fixture thread, its history drawn: the thread is open
@@ -229,7 +191,7 @@ fn w3_a_thread_opened_mid_turn_draws_its_history_to_the_turns_message_then_the_t
     backend.respond(
         "GET",
         "/threads/thread-1/history",
-        Reply::history_fixture(fixture("scheduled-task")).expect("the history"),
+        Reply::history_fixture(corpus::path("watch/scheduled-task")).expect("the history"),
     );
     backend.respond("GET", STATUS, recorded_status("scheduled-task"));
     backend.respond("GET", ATTACH, attach_stream("scheduled-task"));
@@ -655,7 +617,6 @@ fn auth_prompt(thread: &str, prompt_id: &str, seq: Option<u64>) -> String {
     }
     payload.to_string()
 }
-
 #[test]
 fn n1_a_credential_request_is_shown_once_from_the_feed_and_its_turn_and_not_for_another_thread() {
     let backend = MockBackend::start();

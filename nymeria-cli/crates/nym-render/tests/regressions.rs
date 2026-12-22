@@ -1,7 +1,8 @@
 //! Named regression cases: inputs that once committed rows a later chunk
-//! changed (EB14, print-once), minimized by the review-round-1 search and
-//! by earlier proptest runs. Each is checked at its original width and at
-//! every width up to 60, since a row break landing elsewhere hides it.
+//! changed (`PLAN.md` behavior 14, print-once), minimized by a differential
+//! search and by earlier proptest runs. Each is checked at its original
+//! width and at every width up to 60, since a row break landing elsewhere
+//! hides it.
 
 mod support;
 

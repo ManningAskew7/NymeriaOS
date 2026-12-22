@@ -1,5 +1,4 @@
-//! The slash panel (plan m3, lane R item 1; expected behavior 8 on the
-//! drawing side) as the Python client's `rendering/slash_panel.py` draws
+//! The slash panel as the Python client's `rendering/slash_panel.py` draws
 //! it: one row per spelling (the command and its argument hint in a name
 //! column sized for every row, the tag for what Enter does, the
 //! description, `→ target` on an alias row), at most ten rows in a window
@@ -21,18 +20,34 @@ use nym_render::RenderCaps;
 use nym_render::composer::{PromptState, composer_rows, composer_text_width};
 use nym_render::footer::FooterCtx;
 use nym_render::slash_panel::{
-    MarkerKind, SlashPanelView, SlashRow, marker_word, slash_panel_rows, usage_hint_ghost,
+    MarkerKind, SlashPanelView, SlashRow, slash_panel_rows, usage_hint_ghost,
 };
 use proptest::prelude::*;
 use transcript_support::{ASCII, UNICODE, annotate, texts, theme};
 
+/// The Python panel's word for the catalog's `on_enter` and the tag's look:
+/// what the snapshots here show. The session's own words are in `nym-cli`
+/// `chat/model/panels.rs` (`tag`).
+fn tag(on_enter: &str) -> (&'static str, MarkerKind) {
+    match on_enter {
+        "view" => ("shows", MarkerKind::Shows),
+        "picker" => ("panel", MarkerKind::Form),
+        "menu" => ("menu", MarkerKind::Form),
+        "args" => ("input", MarkerKind::Args),
+        "acts" => ("runs", MarkerKind::Runs),
+        "confirm" => ("asks", MarkerKind::Confirm),
+        _ => ("", MarkerKind::None),
+    }
+}
+
 /// A row as the session builds it from a catalog entry.
 fn row(command: &str, hint: &str, on_enter: &str, description: &str) -> SlashRow {
+    let (marker, kind) = tag(on_enter);
     SlashRow {
         command: command.to_owned(),
         hint: hint.to_owned(),
-        marker: marker_word(on_enter).to_owned(),
-        kind: MarkerKind::from_on_enter(on_enter),
+        marker: marker.to_owned(),
+        kind,
         description: description.to_owned(),
         alias_of: None,
     }
@@ -306,10 +321,6 @@ fn a_row_with_no_word_keeps_its_glyph_and_an_unknown_kind_shows_none() {
             cols(16, "/new", 2, "", "From a newer server"),
         ]
     );
-    assert_eq!(MarkerKind::from_on_enter("Acts"), MarkerKind::None);
-    assert_eq!(marker_word("menu"), "menu");
-    assert_eq!(marker_word("picker"), "panel");
-    assert_eq!(marker_word("?"), "");
     assert_eq!(
         texts(&panel(
             vec![row("/new", "", "?", "No tag column at all")],
@@ -540,16 +551,17 @@ fn any_row() -> impl Strategy<Value = SlashRow> {
         prop::collection::vec(text.clone(), 0..5),
         prop::option::of(prop::collection::vec(text, 0..3)),
     )
-        .prop_map(
-            |(command, hint, on_enter, description, alias_of)| SlashRow {
+        .prop_map(|(command, hint, on_enter, description, alias_of)| {
+            let (marker, kind) = tag(ON_ENTER[on_enter]);
+            SlashRow {
                 command: format!("/{}", command.concat()),
                 hint: hint.concat(),
-                marker: marker_word(ON_ENTER[on_enter]).to_owned(),
-                kind: MarkerKind::from_on_enter(ON_ENTER[on_enter]),
+                marker: marker.to_owned(),
+                kind,
                 description: description.concat(),
                 alias_of: alias_of.map(|parts| parts.concat()),
-            },
-        )
+            }
+        })
 }
 
 /// The tag as a row shows it: glyph and word, or the word alone.

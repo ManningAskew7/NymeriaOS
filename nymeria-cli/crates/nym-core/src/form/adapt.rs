@@ -6,27 +6,14 @@
 
 use serde_json::{Map, Value};
 
-use super::quote::py_strip;
 use super::{Choice, Field, Form, Kind, Tab};
+use crate::pytext::{self, truthy};
 use crate::text::sanitize;
 
 /// Text where the payload should hold text: a JSON string, else "" (D86:
 /// Python turns a number or a list into its `str()`).
 pub(crate) fn text(value: Option<&Value>) -> &str {
     value.and_then(Value::as_str).unwrap_or("")
-}
-
-/// Python's truth value of a JSON value: null, false, zero and empty text,
-/// lists and objects are false.
-pub(crate) fn truthy(value: Option<&Value>) -> bool {
-    match value {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
-        Some(Value::String(text)) => !text.is_empty(),
-        Some(Value::Array(items)) => !items.is_empty(),
-        Some(Value::Object(map)) => !map.is_empty(),
-    }
 }
 
 /// The items of a JSON list; anything else has none.
@@ -50,7 +37,7 @@ fn is_version_one(value: Option<&Value>) -> bool {
 
 /// A `submit` object's command, trimmed; "" when there is none.
 fn submit_template(value: Option<&Value>) -> &str {
-    py_strip(text(
+    pytext::strip(text(
         value
             .and_then(Value::as_object)
             .and_then(|submit| submit.get("command")),
@@ -62,7 +49,7 @@ pub(super) fn form(payload: &Value) -> Option<Form> {
     if !is_version_one(payload.get("version")) {
         return None;
     }
-    let title = py_strip(text(payload.get("title")));
+    let title = pytext::strip(text(payload.get("title")));
     let template = submit_template(payload.get("submit"));
     if title.is_empty() || template.is_empty() {
         return None;
@@ -83,7 +70,7 @@ pub(super) fn form(payload: &Value) -> Option<Form> {
     let notes = items(payload.get("notes"))
         .iter()
         .filter_map(Value::as_str)
-        .filter(|note| !py_strip(note).is_empty())
+        .filter(|note| !pytext::strip(note).is_empty())
         .map(clean)
         .collect();
     Some(Form::open(
@@ -97,7 +84,7 @@ pub(super) fn form(payload: &Value) -> Option<Form> {
 
 /// A usable tab and whether it asks to be the one the form opens on.
 fn tab(raw: &Map<String, Value>, form_template: &str) -> Option<(Tab, bool)> {
-    let label = py_strip(text(raw.get("label")));
+    let label = pytext::strip(text(raw.get("label")));
     if label.is_empty() {
         return None;
     }
@@ -106,7 +93,7 @@ fn tab(raw: &Map<String, Value>, form_template: &str) -> Option<(Tab, bool)> {
         .filter_map(|raw| raw.as_object().and_then(field))
         .collect();
     let own_template = submit_template(raw.get("submit"));
-    let active = truthy(raw.get("active"));
+    let active = raw.get("active").is_some_and(truthy);
     let usable = fields
         .iter()
         .any(|field| matches!(field.kind, Kind::List { .. } | Kind::Text { .. }));
@@ -132,14 +119,14 @@ fn tab(raw: &Map<String, Value>, form_template: &str) -> Option<(Tab, bool)> {
     let tab = Tab {
         label: clean(label),
         template: own_template.to_owned(),
-        description: clean(py_strip(text(raw.get("description")))),
+        description: clean(pytext::strip(text(raw.get("description")))),
         fields,
     };
     Some((tab, active))
 }
 
 fn field(raw: &Map<String, Value>) -> Option<Field> {
-    let key = py_strip(text(raw.get("key")));
+    let key = pytext::strip(text(raw.get("key")));
     if key.is_empty() {
         return None;
     }
@@ -150,7 +137,7 @@ fn field(raw: &Map<String, Value>) -> Option<Field> {
         "text" => Kind::Text {
             label: clean(text(raw.get("label"))),
             placeholder: clean(text(raw.get("placeholder"))),
-            secret: truthy(raw.get("secret")),
+            secret: raw.get("secret").is_some_and(truthy),
         },
         kind @ ("radio" | "checkbox") => {
             let choices: Vec<Choice> = items(raw.get("options"))
@@ -174,7 +161,7 @@ fn field(raw: &Map<String, Value>) -> Option<Field> {
 }
 
 fn choice(raw: &Map<String, Value>) -> Option<Choice> {
-    let id = py_strip(text(raw.get("id")));
+    let id = pytext::strip(text(raw.get("id")));
     if id.is_empty() {
         return None;
     }
@@ -187,6 +174,6 @@ fn choice(raw: &Map<String, Value>) -> Option<Choice> {
         label: clean(label),
         meta: clean(text(raw.get("meta"))),
         description: clean(text(raw.get("description"))),
-        current: truthy(raw.get("current")),
+        current: raw.get("current").is_some_and(truthy),
     })
 }

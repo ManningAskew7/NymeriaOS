@@ -1,6 +1,6 @@
-//! The pure parts of `script:` status segments (plan-m5 decision 11,
-//! behaviors S2 and S6): the JSON snapshot a script reads on stdin, and the
-//! segment text its stdout gives. Running the script is the session's.
+//! The pure parts of `script:` status segments (D128): the JSON snapshot a
+//! script reads on stdin, and the segment text its stdout gives. Running the
+//! script is the session's.
 //!
 //! The contract is the Python client's (`script_segments.py`,
 //! `repl_runtime.py::_script_snapshot`), with one difference: the line is
@@ -10,7 +10,8 @@
 
 use serde_json::{Value, json};
 
-use crate::event::{JsonMap, py_strip};
+use crate::event::JsonMap;
+use crate::pytext;
 use crate::state::Usage;
 use crate::text::sanitize;
 
@@ -63,31 +64,17 @@ impl Snapshot<'_> {
 pub fn segment_text(stdout: &[u8]) -> Option<String> {
     let read = String::from_utf8_lossy(&stdout[..stdout.len().min(OUTPUT_BYTES)]);
     // Python: `text.strip().splitlines()[0].strip()`.
-    let first = py_strip(&read)
-        .split(is_line_break)
+    let first = pytext::strip(&read)
+        .split(pytext::is_line_break)
         .next()
-        .map(py_strip)
+        .map(pytext::strip)
         .unwrap_or_default();
     let cleaned = sanitize(first).replace('\t', " ");
-    let line: String = py_strip(&cleaned).chars().take(SEGMENT_CHARS).collect();
+    let line: String = pytext::strip(&cleaned)
+        .chars()
+        .take(SEGMENT_CHARS)
+        .collect();
     (!line.is_empty()).then_some(line)
-}
-
-/// The line boundaries of Python's `str.splitlines` (a CRLF splits as a CR
-/// whose empty rest is never read).
-fn is_line_break(c: char) -> bool {
-    matches!(
-        c,
-        '\n' | '\r'
-            | '\u{0b}'
-            | '\u{0c}'
-            | '\u{1c}'
-            | '\u{1d}'
-            | '\u{1e}'
-            | '\u{85}'
-            | '\u{2028}'
-            | '\u{2029}'
-    )
 }
 
 #[cfg(test)]

@@ -3,10 +3,10 @@
 
 use serde_json::Value;
 
-use crate::event::{Event, JsonMap, Parsed};
+use crate::event::{Event, JsonMap, Parsed, code};
 use crate::text::{one_line, sentence};
 
-/// Why a running turn is said rather than drawn (plan decision 4).
+/// Why a running turn is said rather than drawn (D06).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     /// It names no message it answers (a halted turn carried on): its
@@ -115,21 +115,12 @@ pub fn cut(thread_id: &str, why: Cut) -> Parsed {
             Cut::Superseded => "superseded",
         }),
     );
-    Parsed {
-        thread_id: Some(thread_id.to_owned()),
-        seq: None,
-        event: Event::Error {
-            content: content.to_owned(),
-            code: "turn_lost".to_owned(),
-            details,
-        },
-    }
+    Parsed::error(thread_id, content, code::TURN_LOST, details)
 }
 
 /// The autonomous marker for an attached turn: the `task_started` the
 /// reducer draws for the feed's own, with the status block's source label
-/// as its prompt (plan decision 3a). The attach stream has no start of its
-/// own.
+/// as its prompt (D06). The attach stream has no start of its own.
 #[must_use]
 pub fn marker(thread_id: &str, source_label: &str) -> Parsed {
     Parsed {

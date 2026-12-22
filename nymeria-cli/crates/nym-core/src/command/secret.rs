@@ -23,6 +23,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 
 use super::catalog::{Catalog, Root, fold};
 use super::entities::{NAMED, NUMERIC_REPLACED};
+use crate::pytext::{is_space, lines};
 
 /// Roots known to hold a secret-taking member even when the catalog does
 /// not say so (an older server, or a role that does not see the member).
@@ -126,46 +127,6 @@ fn candidates(text: &str) -> Vec<(String, String)> {
         }
     }
     found
-}
-
-/// Python's `str.isspace`: Unicode white space plus the four information
-/// separators.
-fn is_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// Python's `str.splitlines`.
-fn lines(text: &str) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    let mut chars = text.char_indices().peekable();
-    while let Some((index, c)) = chars.next() {
-        let breaks = matches!(
-            c,
-            '\n' | '\r'
-                | '\u{b}'
-                | '\u{c}'
-                | '\u{1c}'
-                | '\u{1d}'
-                | '\u{1e}'
-                | '\u{85}'
-                | '\u{2028}'
-                | '\u{2029}'
-        );
-        if !breaks {
-            continue;
-        }
-        lines.push(&text[start..index]);
-        start = index + c.len_utf8();
-        if c == '\r' && chars.peek().is_some_and(|&(_, next)| next == '\n') {
-            chars.next();
-            start += 1;
-        }
-    }
-    if start < text.len() {
-        lines.push(&text[start..]);
-    }
-    lines
 }
 
 /// How much of `text` the lead pattern of `command_text.py` takes: runs of

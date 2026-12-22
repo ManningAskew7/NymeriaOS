@@ -77,7 +77,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | LF35 | `NYMERIA_CLI_LOCAL_LOGIN=0\|false\|no\|off` turns local sign-in off (local_login.py:169) | deviation | D20: honored by `nymeria cli-token` (token_helper.py:104-108), so `nym` runs it once and says its refusal; `nym-cli/src/connect.rs::the_commands_refusals_are_said_and_no_login_is_saved` |
 | LF36 | `NYMERIA_CLI_RICH_SCROLL_REGION` toggles the scroll-region footer | dropped | No scroll regions; PLAN.md 4.14 drops the matching flag; not read |
 | LF37 | `NYMERIA_CLI_SYNC_OUTPUT` on, off (`0`, `false`, `no`, `off`) or auto decides idle repaints by a DECRQM probe (capabilities.py:411-428) | deviation | D183 (no probe: TH08); `nym-term/src/caps.rs::synchronized_output_can_be_switched_off` |
-| LF38 | `NYMERIA_CLI_ANIMATION=0\|false\|no\|off` stops animation (capabilities.py:612) | same | `nym-term/src/caps.rs::animation_can_be_switched_off_from_the_environment`, `nym-cli/src/look.rs::animation_stops_for_the_flag_or_the_environment`, `nym-cli/tests/terminal_pty.rs::the_spinner_turns_unless_the_flag_or_the_variable_stops_it` |
+| LF38 | `NYMERIA_CLI_ANIMATION=0\|false\|no\|off` stops animation (capabilities.py:612) | same | `nym-term/src/caps.rs::animation_can_be_switched_off_from_the_environment`, `nym-cli/src/look.rs::animation_stops_for_the_flag_or_the_environment`, `nym-cli/tests/terminal_pty.rs::the_spinner_turns`, `::the_animation_variable_stops_the_spinner`, `::the_no_animation_flag_stops_the_spinner` |
 | LF39 | `NYMERIA_HEADER_TIMEOUT` bounds the startup header fetch, 5 s (header.py:23) | dropped | D71 (not read: nothing waits on the header); `nym-cli/tests/session_pty.rs::an_overview_that_cannot_be_read_is_a_warning_not_the_end` |
 | LF40 | `NO_COLOR` turns color off | same | `nym-term/src/caps.rs::no_color_beats_every_other_color_signal` |
 | LF41 | `NO_COLOR` counts even when empty, `FORCE_COLOR` beats it, and it also stops animation (capabilities.py:147, 192-200, 636) | deviation | D161; `nym-term/src/caps.rs::no_color_beats_every_other_color_signal`, `nym-term/src/caps.rs::force_color_levels_follow_the_convention` |
@@ -173,21 +173,21 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | OC09 | Bare `clear` resets the session view and redraws the header; scrollback kept | deviation | D73 |
 | OC10 | Bare `help` runs `/help` | deviation | D97 |
 | OC11 | `/theme show` lists the slots as `cli.json` holds them, read each time | deviation | D98 |
-| OC12 | `/theme preset default`, `set <slot> <#RRGGBB>`, `reset [slot]`: slot and color checked, `default` the only preset | same | `nym-cli/src/chat/model/tests/own.rs::a_bad_theme_argument_changes_nothing_and_says_what_is_valid`, `::theme_resets_and_the_preset_say_what_they_did` |
+| OC12 | `/theme preset default`, `set <slot> <#RRGGBB>`, `reset [slot]`: slot and color checked, `default` the only preset | same | `nym-cli/src/chat/model/tests/look_and_inspect.rs::a_bad_theme_argument_changes_nothing_and_says_what_is_valid`, `::theme_resets_and_the_preset_say_what_they_did` |
 | OC13 | A look change (`/theme`, `/toolicon`, `/statusbar`) writes its whole section from memory, over a file it cannot read | deviation | D98 |
-| OC14 | `/toolicon` and `/toolicon show`: the icon, five suggestions, read from the file | deviation | D98 (same text: `nym-cli/src/chat/model/tests/own.rs::the_tool_icon_shows_sets_and_resets`) |
-| OC15 | `/toolicon set <glyph>` and bare `/toolicon <glyph>`; one codepoint of one cell | same | `nym-cli/src/chat/model/tests/own.rs::the_tool_icon_shows_sets_and_resets`, `::a_tool_icon_that_is_not_one_cell_is_refused` |
-| OC16 | `/toolicon reset` | same | `nym-cli/src/chat/model/tests/own.rs::the_tool_icon_shows_sets_and_resets` |
+| OC14 | `/toolicon` and `/toolicon show`: the icon, five suggestions, read from the file | deviation | D98 (same text: `nym-cli/src/chat/model/tests/look_and_inspect.rs::the_tool_icon_shows_sets_and_resets`) |
+| OC15 | `/toolicon set <glyph>` and bare `/toolicon <glyph>`; one codepoint of one cell | same | `nym-cli/src/chat/model/tests/look_and_inspect.rs::the_tool_icon_shows_sets_and_resets`, `::a_tool_icon_that_is_not_one_cell_is_refused` |
+| OC16 | `/toolicon reset` | same | `nym-cli/src/chat/model/tests/look_and_inspect.rs::the_tool_icon_shows_sets_and_resets` |
 | OC17 | `/statusbar show` lists the layout as the file holds it | deviation | D98 |
-| OC18 | `/statusbar set <top\|under\|turn> <segment...>`: `off` hides, the top bar cannot be hidden, quotes group a segment | same | `nym-cli/src/chat/model/tests/own.rs::the_status_bars_are_set_as_the_python_client_sets_them`, `::a_bad_status_bar_argument_changes_nothing` |
+| OC18 | `/statusbar set <top\|under\|turn> <segment...>`: `off` hides, the top bar cannot be hidden, quotes group a segment | same | `nym-cli/src/chat/model/tests/look_and_inspect.rs::the_status_bars_are_set_as_the_python_client_sets_them`, `::a_bad_status_bar_argument_changes_nothing` |
 | OC19 | An unknown word after a `script:` or `text:` segment is named as a segment of its own | deviation | D151 |
-| OC20 | `/statusbar reset [bar]` | same | `nym-cli/src/chat/model/tests/own.rs::the_status_bars_are_set_as_the_python_client_sets_them` |
-| OC21 | `/copy [N\|code]`: the Nth reply back or its code blocks; out of range and bad words refused | same | `nym-cli/src/chat/model/tests/own.rs::copy_picks_a_reply_by_number_or_its_code_blocks`, `::copy_has_nothing_to_send_without_a_reply_or_its_text` |
+| OC20 | `/statusbar reset [bar]` | same | `nym-cli/src/chat/model/tests/look_and_inspect.rs::the_status_bars_are_set_as_the_python_client_sets_them` |
+| OC21 | `/copy [N\|code]`: the Nth reply back or its code blocks; out of range and bad words refused | same | `nym-cli/src/chat/model/tests/look_and_inspect.rs::copy_picks_a_reply_by_number_or_its_code_blocks`, `::copy_has_nothing_to_send_without_a_reply_or_its_text` |
 | OC22 | `/copy` runs `pbcopy`, `xclip`, `xsel` or `wl-copy` where the client runs | deviation | D27 |
 | OC23 | `/redraw` repaints the visible screen | deviation | D73 |
 | OC24 | `/verbose on\|off\|status` in Python's words | deviation | D78 |
 | OC25 | `/details [tool\|thinking\|artifact\|error] [ref]` | deviation | D99 |
-| OC26 | `/details --full` and `--limit=N` (4000 by default, at least 100) | same | `nym-cli/src/chat/model/tests/own.rs::details_are_bounded_unless_asked_for_in_full` |
+| OC26 | `/details --full` and `--limit=N` (4000 by default, at least 100) | same | `nym-cli/src/chat/model/tests/look_and_inspect.rs::details_are_bounded_unless_asked_for_in_full` |
 | OC27 | `/doctor terminal` lists the renderer's capability object | deviation | D105 |
 | OC28 | `/doctor api` shows the connection label and `ok` or `failed` | deviation | D105 |
 | OC29 | `/artifacts open <index-or-path>`, reading the history again when none is held | deviation | D103 |
@@ -195,18 +195,18 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | OC31 | `/login` (alias `/connect`) `[url] [--user-id]` prompts inline for the address and a secret token | deviation | D101; `nym-cli/tests/link_pty.rs::a_typed_token_connects_and_is_kept_only_in_the_saved_login` |
 | OC32 | `/login` tries the saved token first on a loopback address; 401, 403 or 404 asks for one | deviation | D101 (only at the address it was saved for, stricter than Python on purpose; a 403 asks for none; the loopback set differs); `nym-cli/src/chat/link_io/tests.rs::a_token_saved_for_another_address_is_never_sent_and_one_is_asked_for`, `nym-cli/src/chat/link_io/tests.rs::on_this_machine_the_saved_token_is_tried_and_a_refusal_asks_for_one`, `nym-cli/src/chat/link_io/tests.rs::the_saved_token_goes_to_its_own_address_however_the_one_typed_spells_it`, `nym-cli/src/chat/link_io/tests.rs::a_token_that_may_not_act_as_the_user_named_is_no_reason_to_ask_for_another`, `nym-cli/src/login/tests.rs::an_address_that_does_not_answer_as_a_backend_never_gets_the_token`, `nym-cli/tests/offline_pty.rs::a_launch_whose_backend_is_gone_names_one_that_answers_elsewhere_and_login_goes_there` |
 | OC33 | `/login` swaps a token expiring within 7 days for a long-lived one, then saves; a save that fails after the swap leaves the new token live | deviation | D101; `nym-cli/src/login/tests.rs::a_swapped_token_is_kept_or_revoked_never_left_live`, `nym-cli/tests/link_pty.rs::a_typed_token_connects_and_is_kept_only_in_the_saved_login` |
-| OC34 | `/reconnect` uses the saved login, else says to `/login` first | deviation | D101; `nym-cli/src/chat/link_io/tests.rs::reconnect_proves_the_sessions_own_token_before_any_saved_login`, `nym-cli/src/chat/link_io/tests.rs::a_reconnect_sends_each_token_only_to_its_own_address`, `nym-cli/src/chat/model/tests/lane.rs::a_reconnect_at_the_launchs_own_address_keeps_the_thread_however_it_was_spelled` |
+| OC34 | `/reconnect` uses the saved login, else says to `/login` first | deviation | D101; `nym-cli/src/chat/link_io/tests.rs::reconnect_proves_the_sessions_own_token_before_any_saved_login`, `nym-cli/src/chat/link_io/tests.rs::a_reconnect_sends_each_token_only_to_its_own_address`, `nym-cli/src/chat/model/tests/link_and_files.rs::a_reconnect_at_the_launchs_own_address_keeps_the_thread_however_it_was_spelled` |
 | OC35 | `/logout` removes the active profile, writes over an unreadable `cli.json`, one fixed answer | deviation | D102 |
 | OC36 | `/account switch <user-id>` (alias `su`, family alias `acct`) checks `/me` as that user | deviation | D101 |
 | OC37 | `/login` and `/account switch` keep the thread id across a change of backend or identity (#737 defect 17) | deviation | D101 |
 | OC38 | `/export [json\|md\|jsonl] [-o PATH] [--sanitize]` writes over any file, through a link, default mode | deviation | D104, D194 (what is not a file is never written over); `nym-cli/src/files/tests.rs::what_is_there_and_is_no_file_is_never_replaced` |
 | OC39 | Export name `nymeria-export-<id8>-<ts>.<ext>`; JSON, Markdown and JSONL as Python writes them; `--sanitize` | same | `nym-cli/src/export/tests.rs::the_default_name_and_title_are_pythons`, `::the_json_export_is_pythons_document_indented_as_python_indents_it`, `::the_markdown_export_labels_roles_and_tool_calls_as_python_does`, `::the_lines_export_is_one_python_dumps_per_message`, `::sanitize_replaces_long_or_listed_tool_output_only` |
 | OC40 | `/export` takes its format from the first word only, JSON by default | deviation | D126 |
-| OC41 | `/import <file>` claims an empty thread under the file's title and says the history was not replayed | same | `nym-cli/src/export/tests.rs::an_import_reads_the_title_and_counts_as_python_does`, `nym-cli/src/chat/model/tests/lane.rs::an_import_claims_a_thread_and_switches_to_it` |
+| OC41 | `/import <file>` claims an empty thread under the file's title and says the history was not replayed | same | `nym-cli/src/export/tests.rs::an_import_reads_the_title_and_counts_as_python_does`, `nym-cli/src/chat/model/tests/link_and_files.rs::an_import_claims_a_thread_and_switches_to_it` |
 | OC42 | `/import` reads a file of any size | deviation | D104 |
 | OC43 | `/retry [prompt]` rewinds one step and sends the last message again, or the prompt | deviation | D124 |
 | OC44 | `/undo` needs `--yes` or `-y`, else "Confirmation required for /undo ..." | deviation | D125 |
-| OC45 | Own commands read their words shell-style; an unclosed quote answers `Could not parse command: ...` | deviation | D197 (the same rule in this client's words); `nym-core/src/command/words.rs::unclosed_quotes_and_a_trailing_backslash_are_errors`, `nym-cli/src/chat/model/tests/own.rs::a_bad_theme_argument_changes_nothing_and_says_what_is_valid` |
+| OC45 | Own commands read their words shell-style; an unclosed quote answers `Could not parse command: ...` | deviation | D197 (the same rule in this client's words); `nym-core/src/command/words.rs::unclosed_quotes_and_a_trailing_backslash_are_errors`, `nym-cli/src/chat/model/tests/look_and_inspect.rs::a_bad_theme_argument_changes_nothing_and_says_what_is_valid` |
 
 ## 5. Server commands
 

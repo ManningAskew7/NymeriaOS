@@ -1,29 +1,27 @@
 //! Slash commands and forms with the real binary in a pseudo-terminal,
 //! against the mock backend serving the recorded catalogs, exchanges and
 //! form results of `conformance/cli/commands/` and `conformance/cli/forms/`.
-//! The expected behaviors of the milestone 3 plan (EB): a typed line reaches
-//! the server as typed (1), chat-stream commands go as messages (3, 4),
-//! a new alias works at once (6), a command runs during a reply (7), the
-//! panel (8, 10, 11, 12), results and errors (13, 15), forms (16 to 21), a
-//! thread switch (23), the history rule (25), `/help` (26), and what never
-//! happens to scrollback or an idle terminal (27); plus the thread a
-//! command runs on before the first message, and what leaving says.
+//! A typed line reaches the server as typed, chat-stream commands go as
+//! messages, a new alias works at once, a command runs during a reply; the
+//! panel, results and errors, forms, a thread switch, the history rule,
+//! `/help`, and what never happens to scrollback or an idle terminal; plus
+//! the thread a command runs on before the first message, and what leaving
+//! says.
+
+#![cfg(unix)]
 
 mod support;
 
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use nym_testkit::backend::{
-    EventScript, LiveStream, MockBackend, RecordedRequest, Reply, corpus_commands_dir,
-    corpus_stream,
-};
+use nym_testkit::backend::{EventScript, LiveStream, MockBackend, Reply};
+use nym_testkit::corpus;
 use nym_testkit::emu::Emu;
 use nym_testkit::pty::PtySession;
 use serde_json::{Value, json};
 use support::{
-    HEALTH, IDLE_BAR, READY, REPLY, WAIT, after_the_shell_line, fresh_home, home, leave, serve,
-    start_connected,
+    HEALTH, IDLE_BAR, READY, REPLY, WAIT, after_the_shell_line, bodies, chat_messages, composer_of,
+    composer_text, fresh_home, home, leave, requests, serve, start_connected, wait_until,
 };
 
 const EXECUTE: &str = "/commands/execute";
@@ -31,19 +29,9 @@ const CHAT: &str = "/chat";
 const DOWN: &[u8] = b"\x1b[B";
 const UP: &[u8] = b"\x1b[A";
 
-fn read_json(path: PathBuf) -> Value {
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
-fn corpus(name: &str) -> Value {
-    read_json(corpus_commands_dir().join(name))
-}
-
 /// A recorded exchange's response body.
 fn exchange(id: &str) -> Value {
-    corpus("exchanges.json")
+    corpus::json("commands/exchanges.json")
         .as_array()
         .expect("a list")
         .iter()
@@ -54,12 +42,7 @@ fn exchange(id: &str) -> Value {
 
 /// A form fixture's command result.
 fn form_result(id: &str) -> Value {
-    read_json(
-        corpus_commands_dir()
-            .join("../forms/fixtures")
-            .join(format!("{id}.json")),
-    )["response"]
-        .clone()
+    corpus::json(format!("forms/fixtures/{id}.json"))["response"].clone()
 }
 
 fn reply(body: &Value) -> Reply {
@@ -73,23 +56,12 @@ fn said(text: &str) -> Value {
 /// The backend of `support::serve`, with the recorded admin catalog.
 fn serve_commands(backend: &MockBackend) -> LiveStream {
     let feed = serve(backend);
-    backend.respond("GET", "/commands", reply(&corpus("catalog-admin.json")));
+    backend.respond(
+        "GET",
+        "/commands",
+        reply(&corpus::json("commands/catalog-admin.json")),
+    );
     feed
-}
-
-fn requests(backend: &MockBackend, method: &str, path: &str) -> Vec<RecordedRequest> {
-    backend
-        .requests()
-        .into_iter()
-        .filter(|request| request.method == method && request.path == path)
-        .collect()
-}
-
-fn bodies(backend: &MockBackend, method: &str, path: &str) -> Vec<Value> {
-    requests(backend, method, path)
-        .iter()
-        .map(|request| serde_json::from_slice(&request.body).expect("a JSON body"))
-        .collect()
 }
 
 /// The lines the server was asked to run, in order.
@@ -98,47 +70,6 @@ fn executed(backend: &MockBackend) -> Vec<String> {
         .iter()
         .map(|body| body["command"].as_str().expect("a line").to_owned())
         .collect()
-}
-
-fn chat_messages(backend: &MockBackend) -> Vec<String> {
-    bodies(backend, "POST", CHAT)
-        .iter()
-        .map(|body| body["message"].as_str().expect("a message").to_owned())
-        .collect()
-}
-
-fn wait_until(what: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !ready() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(15));
-    }
-}
-
-/// The composer's rows: the ones between its two rules.
-fn composer_of(emu: &Emu) -> String {
-    let screen = emu.screen_text();
-    let is_rule = |row: &String| {
-        let row = row.trim_end();
-        row.chars().count() > 10 && row.chars().all(|c| c == '─')
-    };
-    let bottom = screen
-        .iter()
-        .rposition(is_rule)
-        .expect("the composer's bottom rule");
-    let top = screen[..bottom]
-        .iter()
-        .rposition(|row| row.starts_with('─'))
-        .expect("the composer's top rule");
-    screen[top + 1..bottom]
-        .iter()
-        .map(|row| row.trim_end().to_owned())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn composer_text(session: &PtySession) -> String {
-    composer_of(&session.emu())
 }
 
 /// Escape alone: then long enough that the next key is not its Alt form.
@@ -196,7 +127,6 @@ fn turn_on(thread: &str, content: &str) -> Reply {
 
 #[test]
 fn a_typed_command_reaches_the_server_as_typed_and_its_result_is_printed_once() {
-    // EB1, EB13, EB27.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     let quoted = exchange("quoted-spaces");
@@ -238,7 +168,7 @@ fn a_typed_command_reaches_the_server_as_typed_and_its_result_is_printed_once() 
 
 #[test]
 fn a_command_typed_during_a_reply_runs_at_once_and_lands_after_it() {
-    // EB7, and the bar while it is out.
+    // And the bar while it is out.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     let stream = LiveStream::new();
@@ -301,7 +231,6 @@ fn a_command_typed_during_a_reply_runs_at_once_and_lands_after_it() {
 
 #[test]
 fn chat_stream_commands_go_as_messages_and_so_does_a_line_the_server_sends_back() {
-    // EB3, EB4.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond_in_order(
@@ -330,7 +259,6 @@ fn chat_stream_commands_go_as_messages_and_so_does_a_line_the_server_sends_back(
 
 #[test]
 fn the_panel_opens_under_a_slash_and_tab_and_enter_run_its_row() {
-    // EB8, EB10.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond("POST", EXECUTE, reply(&said("THREAD-SHOWN")));
@@ -397,7 +325,6 @@ fn a_command_that_waits_for_input_keeps_its_row_while_the_input_is_typed() {
 
 #[test]
 fn escape_closes_the_panel_and_stops_no_turn() {
-    // EB11.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     let stream = LiveStream::new();
@@ -434,7 +361,6 @@ fn escape_closes_the_panel_and_stops_no_turn() {
 
 #[test]
 fn a_cached_catalog_opens_the_panel_before_the_backend_answers() {
-    // EB12.
     let backend = MockBackend::start();
     let _feed = serve(&backend);
     backend.respond(
@@ -442,7 +368,11 @@ fn a_cached_catalog_opens_the_panel_before_the_backend_answers() {
         "/health",
         Reply::json(200, HEALTH).delay(Duration::from_secs(3)),
     );
-    backend.respond("GET", "/commands", reply(&corpus("catalog-user.json")));
+    backend.respond(
+        "GET",
+        "/commands",
+        reply(&corpus::json("commands/catalog-user.json")),
+    );
     let test = "cmd-cache";
     let dir = fresh_home(test);
     let cached = json!({"version": 1, "catalogs": [{
@@ -450,7 +380,7 @@ fn a_cached_catalog_opens_the_panel_before_the_backend_answers() {
         "user": "default",
         "identity": "default",
         "backend_version": "0.2.0-beta.8",
-        "commands": corpus("catalog-admin.json"),
+        "commands": corpus::json("commands/catalog-admin.json"),
     }]});
     std::fs::write(dir.join("nym_catalog.json"), cached.to_string()).expect("the cache");
     let mut session = start_connected(test, &backend, "-r thread-1", 80, 30);
@@ -470,11 +400,12 @@ fn a_cached_catalog_opens_the_panel_before_the_backend_answers() {
     session.send(b"\x15");
     let session = leave(session);
     drop(session);
-    let saved = read_json(home(test).join("nym_catalog.json"));
+    let saved = std::fs::read_to_string(home(test).join("nym_catalog.json")).expect("the cache");
+    let saved: Value = serde_json::from_str(&saved).expect("JSON");
     let kept = &saved["catalogs"][0];
     assert_eq!(
         kept["commands"],
-        corpus("catalog-user.json"),
+        corpus::json("commands/catalog-user.json"),
         "the fetched one"
     );
     assert_eq!(
@@ -486,10 +417,9 @@ fn a_cached_catalog_opens_the_panel_before_the_backend_answers() {
 
 #[test]
 fn an_alias_made_in_the_session_is_offered_and_runs_at_once() {
-    // EB6.
     let backend = MockBackend::start();
     let _feed = serve(&backend);
-    let admin = corpus("catalog-admin.json");
+    let admin = corpus::json("commands/catalog-admin.json");
     let mut with_alias = admin.clone();
     for entry in with_alias.as_array_mut().expect("a list") {
         if entry["name"] == "thread show" {
@@ -531,7 +461,6 @@ fn an_alias_made_in_the_session_is_offered_and_runs_at_once() {
 
 #[test]
 fn an_error_result_and_a_failed_call_are_shown_and_the_session_goes_on() {
-    // EB15.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond_in_order(
@@ -562,7 +491,6 @@ fn an_error_result_and_a_failed_call_are_shown_and_the_session_goes_on() {
 
 #[test]
 fn a_form_filters_submits_its_line_and_closes_on_the_answer() {
-    // EB16, EB21.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond_in_order(
@@ -618,7 +546,6 @@ fn a_form_filters_submits_its_line_and_closes_on_the_answer() {
 
 #[test]
 fn secrets_typed_in_a_form_step_or_a_command_line_are_nowhere_on_screen_or_on_disk() {
-    // EB17, EB20, EB25.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond_in_order(
@@ -675,7 +602,6 @@ fn secrets_typed_in_a_form_step_or_a_command_line_are_nowhere_on_screen_or_on_di
 
 #[test]
 fn a_confirm_question_sends_the_line_with_yes() {
-    // EB18.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond_in_order(
@@ -697,7 +623,6 @@ fn a_confirm_question_sends_the_line_with_yes() {
 
 #[test]
 fn a_form_this_client_cannot_read_shows_the_markdown() {
-    // EB19.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond("POST", EXECUTE, reply(&form_result("unusable-version-2")));
@@ -711,13 +636,12 @@ fn a_form_this_client_cannot_read_shows_the_markdown() {
 
 #[test]
 fn a_switch_opens_the_other_thread_and_the_next_message_goes_there() {
-    // EB23.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond(
         "GET",
         "/threads/thread-2/history",
-        Reply::history_fixture(corpus_stream("resume-stopped")).expect("the history fixture"),
+        Reply::history_fixture(corpus::stream("resume-stopped")).expect("the history fixture"),
     );
     backend.respond(
         "GET",
@@ -755,7 +679,7 @@ fn serve_a_second_thread(backend: &MockBackend) {
     backend.respond(
         "GET",
         "/threads/thread-2/history",
-        Reply::history_fixture(corpus_stream("resume-stopped")).expect("the history fixture"),
+        Reply::history_fixture(corpus::stream("resume-stopped")).expect("the history fixture"),
     );
     backend.respond(
         "GET",
@@ -821,7 +745,6 @@ fn clear_then_a_switch_shows_the_new_threads_history() {
 
 #[test]
 fn help_lists_the_servers_commands_with_this_clients_own() {
-    // EB26.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     let index = "## Nymeria Slash Commands\n\n**Thread:** `/clear`, `/thread`\n\n\
@@ -842,7 +765,6 @@ fn help_lists_the_servers_commands_with_this_clients_own() {
 
 #[test]
 fn a_command_before_the_first_message_runs_on_the_thread_that_message_claims() {
-    // Lane brief item 4.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond("POST", "/threads/*/claim", Reply::json(200, "{}"));
@@ -900,7 +822,7 @@ fn a_command_that_changed_the_new_thread_leaves_a_resume_line_for_it() {
 
 #[test]
 fn an_idle_session_with_a_catalog_writes_nothing() {
-    // EB27: the catalog's fetch repaints nothing at rest.
+    // The catalog's fetch repaints nothing at rest.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     fresh_home("cmd-idle");
@@ -949,10 +871,8 @@ fn leaving_while_a_command_is_out_says_so() {
         "{lines:#?}"
     );
 }
-
 #[test]
 fn panels_in_a_short_window_never_reach_scrollback() {
-    // EB27.
     let backend = MockBackend::start();
     let _feed = serve_commands(&backend);
     backend.respond("POST", EXECUTE, reply(&form_result("model-picker")));

@@ -1,11 +1,8 @@
-//! The state of an open form, against the plan's expected behaviors for
-//! forms (EB16 to EB22, the logic side): the selection, the filter, the
-//! steps and their kept text, the secret step, the busy freeze, and the
-//! line a submit sends. The shared fixtures pin the same against the
-//! Python client (`form_fixtures.rs`); these tests name each behavior and
-//! add the cases no recording holds.
-
-use std::path::Path;
+//! The state of an open form: the selection, the filter, the steps and their
+//! kept text, the secret step, the busy freeze, and the line a submit sends.
+//! The shared fixtures pin the same against the Python client
+//! (`form_fixtures.rs`); these tests name each behavior and add the cases no
+//! recording holds.
 
 use nym_core::form::{Form, Input, Submit};
 use nym_core::text::is_unsafe_char;
@@ -15,11 +12,7 @@ use proptest::sample::select;
 use serde_json::{Value, json};
 
 fn recorded(id: &str) -> Form {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../conformance/cli/forms/fixtures")
-        .join(format!("{id}.json"));
-    let fixture: Value = serde_json::from_str(&std::fs::read_to_string(path).expect("readable"))
-        .expect("valid JSON");
+    let fixture = nym_testkit::corpus::json(format!("forms/fixtures/{id}.json"));
     Form::from_payload(&fixture["response"]["data"]["form"]).expect("a form")
 }
 

@@ -1,6 +1,6 @@
-//! EB19, row half: what a live session prints equals what rendering the
-//! same entries from data gives, at every width tested; and a thread
-//! resumed from its stored history renders the same rows, apart from
+//! `PLAN.md` behavior 19, row half: what a live session prints equals what
+//! rendering the same entries from data gives, at every width tested; and a
+//! thread resumed from its stored history renders the same rows, apart from
 //! exactly what the corpus README says history cannot give back.
 //!
 //! Every fixture of the shared corpus (`conformance/cli/streams/`) is
@@ -15,9 +15,8 @@ use nym_core::history::session_from_history;
 use nym_core::row::Row;
 use nym_core::state::{AssistantMessage, Entry, MessageStatus, Phase, Session, Step};
 use nym_render::{RenderCtx, TranscriptCtx, TranscriptOptions, TranscriptView, render_transcript};
-use transcript_support::{
-    ASCII, UNICODE, annotate, fixtures, replay, texts, theme, transcript_ctx,
-};
+use nym_testkit::corpus::{self, Fixture};
+use transcript_support::{ASCII, UNICODE, annotate, replay, texts, theme, transcript_ctx};
 
 const WIDTHS: [usize; 8] = [1, 9, 20, 40, 63, 80, 120, 200];
 
@@ -36,7 +35,7 @@ fn assert_rows(actual: &[Row], expected: &[Row], what: &str) {
 /// frame that printed rows plus the live region equal the data render of
 /// the entries at that moment.
 fn live_rows(
-    fixture: &transcript_support::Fixture,
+    fixture: &Fixture,
     width: usize,
     caps: nym_render::RenderCaps,
     options: &TranscriptOptions,
@@ -69,7 +68,7 @@ fn live_rows(
 
 #[test]
 fn every_frame_of_every_fixture_equals_the_render_from_data() {
-    for fixture in fixtures() {
+    for fixture in corpus::streams() {
         for width in WIDTHS {
             for caps in [UNICODE, ASCII] {
                 for verbose in [false, true] {
@@ -90,7 +89,7 @@ fn a_settled_transcript_leaves_nothing_in_the_live_region() {
     // scrollback and the live region is empty.
     let theme = theme();
     let options = TranscriptOptions::default();
-    for fixture in fixtures() {
+    for fixture in corpus::streams() {
         let mut view = TranscriptView::new();
         let mut last = None;
         let session = replay(&fixture, |session, now| {
@@ -111,21 +110,17 @@ fn a_settled_transcript_leaves_nothing_in_the_live_region() {
     }
 }
 
-fn history_rows(
-    fixture: &transcript_support::Fixture,
-    width: usize,
-    caps: nym_render::RenderCaps,
-) -> Vec<Row> {
+fn history_rows(fixture: &Fixture, width: usize, caps: nym_render::RenderCaps) -> Vec<Row> {
     let theme = theme();
     let options = TranscriptOptions::default();
     let history = fixture.history.as_ref().expect("a history");
-    let session = session_from_history(history, Some(&fixture.thread_id));
+    let session = session_from_history(history, Some(fixture.request("thread_id")));
     let ctx = transcript_ctx(width, &theme, caps, &options, None);
     render_transcript(&session.transcript, session.settled_len(), &ctx)
 }
 
-fn fixture(id: &str) -> transcript_support::Fixture {
-    fixtures()
+fn fixture(id: &str) -> Fixture {
+    corpus::streams()
         .into_iter()
         .find(|fixture| fixture.id == id)
         .unwrap_or_else(|| panic!("no fixture {id}"))
@@ -180,7 +175,7 @@ fn a_resumed_tool_turn_differs_only_in_the_stored_tool_duration() {
                 let live = without_summary(live, caps);
                 let theme = theme();
                 let history = fixture.history.as_ref().expect("a history");
-                let session = session_from_history(history, Some(&fixture.thread_id));
+                let session = session_from_history(history, Some(fixture.request("thread_id")));
                 let ctx = transcript_ctx(width, &theme, caps, &options, None);
                 let resumed = render_transcript(&session.transcript, session.settled_len(), &ctx);
                 let what = format!("resume-thinking-tool at width {width}, verbose {verbose}");
@@ -263,11 +258,11 @@ fn a_resumed_stopped_turn_lacks_only_the_partial_reply_and_the_stop() {
 fn a_resumed_history_is_committed_whole_in_its_first_frame() {
     let theme = theme();
     let options = TranscriptOptions::default();
-    for fixture in fixtures() {
+    for fixture in corpus::streams() {
         let Some(history) = fixture.history.as_ref() else {
             continue;
         };
-        let session = session_from_history(history, Some(&fixture.thread_id));
+        let session = session_from_history(history, Some(fixture.request("thread_id")));
         assert_eq!(session.settled_len(), session.transcript.len());
         for width in WIDTHS {
             let ctx = transcript_ctx(width, &theme, UNICODE, &options, None);

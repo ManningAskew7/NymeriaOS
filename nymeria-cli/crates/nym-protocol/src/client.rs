@@ -4,9 +4,10 @@
 //!
 //! Read-only calls never claim a thread. No endpoint takes a `claim`
 //! parameter: the backend's read GETs (history, overview, status, re-attach)
-//! check access with `claim=False` on their own. The one call that claims is
+//! check access with `claim=False` on their own. The calls that claim are
 //! [`Client::claim`], which the app makes right before the first message to
-//! a thread it just named, so a launch that sends nothing creates nothing.
+//! a thread it just named, so a launch that sends nothing creates nothing,
+//! and [`Client::claim_titled`], for the thread `/import` makes.
 //!
 //! Three requests answer with an event stream: a message ([`Client::chat`]),
 //! rejoining a turn whose stream was lost ([`Client::attach`]), and the
@@ -23,6 +24,7 @@ use reqwest::Url;
 use reqwest::header::{
     ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER,
 };
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::time::{Instant, timeout_at};
@@ -37,22 +39,22 @@ use crate::wire::{
 };
 
 /// Python's client allows 10 s to connect.
-pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a plain request waits for its answer to begin, and then for each
 /// further part of it (Python's read timeout).
-pub const DEFAULT_REQUEST_IDLE: Duration = Duration::from_secs(30);
+const DEFAULT_REQUEST_IDLE: Duration = Duration::from_secs(30);
 /// The most a plain request may take in all, however steadily its answer
 /// arrives.
-pub const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(120);
+const DEFAULT_REQUEST_DEADLINE: Duration = Duration::from_secs(120);
 /// How long `POST /chat` waits for its answer to begin. At capacity the
 /// server holds the answer while it waits for a turn slot
 /// (`interactive_admission_wait_seconds`, at most 120 s), then admits or
 /// sheds the message; this covers that ceiling with slack.
-pub const DEFAULT_CHAT_RESPONSE_WAIT: Duration = Duration::from_secs(150);
+const DEFAULT_CHAT_RESPONSE_WAIT: Duration = Duration::from_secs(150);
 /// Once a stream has begun, the server writes a keepalive comment after 25 s
 /// of silence (`api/sse.py`), so a minute without a byte means the connection
 /// is gone.
-pub const DEFAULT_STREAM_IDLE: Duration = Duration::from_secs(60);
+const DEFAULT_STREAM_IDLE: Duration = Duration::from_secs(60);
 
 /// `POST /commands/execute` runs any slash command, some of them long:
 /// Python gives it 300 s, to begin and in all.
@@ -438,14 +440,10 @@ impl Client {
     /// (404); [`Rejection::message`](crate::Rejection::message) is its own
     /// sentence for either.
     pub async fn rewind_to(&self, thread_id: &str, message_id: &str) -> Result<u64, Error> {
-        let url = self.url(&format!("{}/rewind", thread_path(thread_id)?), &[]);
-        let body = serde_json::to_vec(&serde_json::json!({ "to_message_id": message_id }))
-            .map_err(|error| Error::Invalid(error.to_string()))?;
-        let request = self
-            .http
-            .post(url)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body);
+        let request = self.post_json(
+            &format!("{}/rewind", thread_path(thread_id)?),
+            &serde_json::json!({ "to_message_id": message_id }),
+        )?;
         let rewound: Rewound = decode("POST rewind", &exchange(request, self.plain).await?)?;
         Ok(rewound.removed)
     }
@@ -479,13 +477,7 @@ impl Client {
     }
 
     async fn claim_with(&self, thread_id: &str, body: &Value) -> Result<(), Error> {
-        let url = self.url(&format!("{}/claim", thread_path(thread_id)?), &[]);
-        let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
-        let request = self
-            .http
-            .post(url)
-            .header(CONTENT_TYPE, "application/json")
-            .body(body);
+        let request = self.post_json(&format!("{}/claim", thread_path(thread_id)?), body)?;
         exchange(request, self.plain).await.map(drop)
     }
 
@@ -536,13 +528,7 @@ impl Client {
     /// Any [`Error`]; an account at its token limit is [`Error::Rejected`]
     /// with status 409.
     pub async fn issue_token(&self, label: &str) -> Result<IssuedToken, Error> {
-        let body = serde_json::to_vec(&serde_json::json!({"label": label}))
-            .map_err(|error| Error::Invalid(error.to_string()))?;
-        let request = self
-            .http
-            .post(self.url("/me/tokens", &[]))
-            .header(CONTENT_TYPE, "application/json")
-            .body(body);
+        let request = self.post_json("/me/tokens", &serde_json::json!({"label": label}))?;
         decode("POST /me/tokens", &exchange(request, self.plain).await?)
     }
 
@@ -647,20 +633,17 @@ impl Client {
         if let Some(thread_id) = thread_id {
             check_id("thread id", thread_id)?;
         }
-        let body = serde_json::to_vec(&CommandRequest {
-            command,
-            thread_id,
-            source: "cli",
-            actor: "user",
-            surface: "cli",
-            supports_forms,
-        })
-        .map_err(|error| Error::Invalid(error.to_string()))?;
-        let request = self
-            .http
-            .post(self.url("/commands/execute", &[]))
-            .header(CONTENT_TYPE, "application/json")
-            .body(body);
+        let request = self.post_json(
+            "/commands/execute",
+            &CommandRequest {
+                command,
+                thread_id,
+                source: "cli",
+                actor: "user",
+                surface: "cli",
+                supports_forms,
+            },
+        )?;
         let bounds = Bounds {
             wait: COMMAND_WAIT,
             total: COMMAND_WAIT,
@@ -707,18 +690,15 @@ impl Client {
         attachments: &[Attachment],
     ) -> Result<EventStream, Error> {
         check_id("thread id", thread_id)?;
-        let body = serde_json::to_vec(&ChatRequest {
-            message,
-            thread_id,
-            attachments,
-            supports_reclaim_offers: true,
-        })
-        .map_err(|error| Error::Invalid(error.to_string()))?;
-        let request = self
-            .http
-            .post(self.url("/chat", &[]))
-            .header(CONTENT_TYPE, "application/json")
-            .body(body);
+        let request = self.post_json(
+            "/chat",
+            &ChatRequest {
+                message,
+                thread_id,
+                attachments,
+                supports_reclaim_offers: true,
+            },
+        )?;
         self.open_stream(request, self.chat_response_wait).await
     }
 
@@ -788,13 +768,9 @@ impl Client {
     /// schema refuses is [`Error::Rejected`] with status 422.
     pub async fn cli_config_result(&self, command_id: &str, body: &Value) -> Result<(), Error> {
         let path = format!("/cli-config/{}/result", segment("command id", command_id)?);
-        let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
-        let request = self
-            .http
-            .post(self.url(&path, &[]))
-            .header(CONTENT_TYPE, "application/json")
-            .body(body);
-        exchange(request, self.plain).await.map(drop)
+        exchange(self.post_json(&path, body)?, self.plain)
+            .await
+            .map(drop)
     }
 
     /// `GET /threads/{id}/history?include_internal=false&include_hidden_anchors=true`:
@@ -909,13 +885,7 @@ impl Client {
     }
 
     async fn resolve(&self, path: &str, body: &Value) -> Result<Resolution, Error> {
-        let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
-        let request = self
-            .http
-            .post(self.url(path, &[]))
-            .header(CONTENT_TYPE, "application/json")
-            .body(body);
-        match exchange(request, self.plain).await {
+        match exchange(self.post_json(path, body)?, self.plain).await {
             // The answer's body (record id, decision) adds nothing.
             Ok(_) => Ok(Resolution::Resolved),
             Err(Error::Rejected(rejection)) if rejection.status == 404 => Ok(Resolution::Gone),
@@ -960,6 +930,20 @@ impl Client {
         let request = self.http.get(self.url(path, query));
         let body = exchange(request, self.plain).await?;
         decode(&format!("GET {path}"), &body)
+    }
+
+    /// The request that posts `body` as JSON to `path` (already escaped).
+    fn post_json(
+        &self,
+        path: &str,
+        body: &impl Serialize,
+    ) -> Result<reqwest::RequestBuilder, Error> {
+        let body = serde_json::to_vec(body).map_err(|error| Error::Invalid(error.to_string()))?;
+        Ok(self
+            .http
+            .post(self.url(path, &[]))
+            .header(CONTENT_TYPE, "application/json")
+            .body(body))
     }
 }
 
@@ -1293,7 +1277,8 @@ pub(crate) fn root_cause(error: reqwest::Error) -> String {
 #[expect(
     deprecated,
     reason = "rustls 0.23.48 deprecated ring for lacking post-quantum key exchange; \
-              ring is kept until the cross build can test aws-lc-rs (PLAN 4.8, milestone 6)"
+              ring is kept because aws-lc-rs adds a C and assembly build to every target \
+              (`deny.toml` bans it)"
 )]
 fn install_crypto_provider() {
     static INSTALL: Once = Once::new();

@@ -4,32 +4,6 @@
 use super::*;
 use crate::test_dir::TestDir;
 
-/// A fresh directory under the system temp dir, removed on drop.
-/// A scratch directory, removed when the test lets go of it.
-struct Scratch(TestDir);
-
-impl Scratch {
-    fn new(label: &str) -> Self {
-        Self(TestDir::new(&format!("files-{label}")))
-    }
-
-    /// The names in the directory, sorted.
-    fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(&self.0)
-            .expect("listed")
-            .map(|entry| {
-                entry
-                    .expect("an entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        names.sort();
-        names
-    }
-}
-
 #[test]
 fn a_server_name_becomes_one_safe_component() {
     let cases = [
@@ -74,8 +48,8 @@ fn a_server_name_becomes_one_safe_component() {
 
 #[test]
 fn the_destination_is_the_output_given_or_the_name_here() {
-    let scratch = Scratch::new("dest");
-    let home = scratch.0.join("home");
+    let scratch = TestDir::new("files-dest");
+    let home = scratch.join("home");
     std::fs::create_dir_all(&home).unwrap();
     assert_eq!(destination(None, "a.json", None), PathBuf::from("a.json"));
     assert_eq!(
@@ -86,10 +60,10 @@ fn the_destination_is_the_output_given_or_the_name_here() {
         destination(Some("~/notes.md"), "a.json", Some(&home)),
         home.join("notes.md")
     );
-    let directory = scratch.0.to_string_lossy().into_owned();
+    let directory = scratch.to_string_lossy().into_owned();
     assert_eq!(
         destination(Some(&directory), "a.json", None),
-        scratch.0.join("a.json"),
+        scratch.join("a.json"),
         "an existing directory takes the name inside it"
     );
     assert_eq!(
@@ -101,8 +75,8 @@ fn the_destination_is_the_output_given_or_the_name_here() {
 
 #[test]
 fn a_save_never_replaces_a_file_unasked_and_leaves_nothing_behind() {
-    let scratch = Scratch::new("save");
-    let dest = scratch.0.join("deep").join("er").join("out.json");
+    let scratch = TestDir::new("files-save");
+    let dest = scratch.join("deep").join("er").join("out.json");
     let placed = save(&dest, "first", false).expect("saved, parents made");
     assert_eq!(placed, dest);
     assert_eq!(std::fs::read_to_string(&dest).unwrap(), "first");
@@ -130,20 +104,20 @@ fn a_save_never_replaces_a_file_unasked_and_leaves_nothing_behind() {
 #[cfg(unix)]
 #[test]
 fn a_link_where_the_file_goes_is_never_followed() {
-    let scratch = Scratch::new("link");
-    let target = scratch.0.join("target.txt");
+    let scratch = TestDir::new("files-link");
+    let target = scratch.join("target.txt");
     std::fs::write(&target, "precious").unwrap();
-    let link = scratch.0.join("out.txt");
+    let link = scratch.join("out.txt");
     std::os::unix::fs::symlink(&target, &link).unwrap();
     assert!(matches!(save(&link, "x", false), Err(SaveError::Exists(_))));
     // A dangling link counts as something there.
-    let dangling = scratch.0.join("dangling.txt");
-    std::os::unix::fs::symlink(scratch.0.join("nowhere"), &dangling).unwrap();
+    let dangling = scratch.join("dangling.txt");
+    std::os::unix::fs::symlink(scratch.join("nowhere"), &dangling).unwrap();
     assert!(matches!(
         save(&dangling, "x", false),
         Err(SaveError::Exists(_))
     ));
-    assert!(!scratch.0.join("nowhere").exists());
+    assert!(!scratch.join("nowhere").exists());
     // Asked to replace, the link itself is replaced, not what it points at.
     save(&link, "new", true).unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
@@ -160,8 +134,8 @@ fn a_link_where_the_file_goes_is_never_followed() {
 fn placing_never_replaces_what_arrived_after_the_check_unless_forced() {
     // The pre-check passed, then something appeared where the file goes
     // (another program, a second save): placing refuses and keeps it.
-    let scratch = Scratch::new("place");
-    let dest = scratch.0.join("out.json");
+    let scratch = TestDir::new("files-place");
+    let dest = scratch.join("out.json");
     check_free(&dest, false).expect("free at first");
     let mut pending = Pending::create(&dest, 100).unwrap();
     pending.write(b"mine").unwrap();
@@ -183,21 +157,21 @@ fn placing_never_replaces_what_arrived_after_the_check_unless_forced() {
 fn the_pre_check_counts_a_link_as_there_without_following_it() {
     // A link to nothing is something there; a link to a file is not
     // judged by that file.
-    let scratch = Scratch::new("check");
-    let dangling = scratch.0.join("dangling");
-    std::os::unix::fs::symlink(scratch.0.join("nowhere"), &dangling).unwrap();
+    let scratch = TestDir::new("files-check");
+    let dangling = scratch.join("dangling");
+    std::os::unix::fs::symlink(scratch.join("nowhere"), &dangling).unwrap();
     assert!(matches!(
         check_free(&dangling, false),
         Err(SaveError::Exists(_))
     ));
     assert!(check_free(&dangling, true).is_ok(), "forced, it goes");
-    assert!(check_free(&scratch.0.join("free"), false).is_ok());
+    assert!(check_free(&scratch.join("free"), false).is_ok());
 }
 
 #[test]
 fn what_is_there_and_is_no_file_is_never_replaced() {
-    let scratch = Scratch::new("not-a-file");
-    let dest = scratch.0.join("out.json");
+    let scratch = TestDir::new("files-not-a-file");
+    let dest = scratch.join("out.json");
     std::fs::create_dir(&dest).unwrap();
     for force in [false, true] {
         let refused = check_free(&dest, force).unwrap_err();
@@ -217,8 +191,8 @@ fn what_is_there_and_is_no_file_is_never_replaced() {
 
 #[test]
 fn a_file_over_its_limit_is_refused_and_removed() {
-    let scratch = Scratch::new("limit");
-    let dest = scratch.0.join("big.bin");
+    let scratch = TestDir::new("files-limit");
+    let dest = scratch.join("big.bin");
     let mut pending = Pending::create(&dest, 10).unwrap();
     pending.write(b"12345").unwrap();
     assert_eq!(pending.size(), 5);
@@ -235,15 +209,15 @@ fn a_file_over_its_limit_is_refused_and_removed() {
 
 #[test]
 fn a_named_file_is_read_within_its_bound() {
-    let scratch = Scratch::new("read");
-    let path = scratch.0.join("thread.json");
+    let scratch = TestDir::new("files-read");
+    let path = scratch.join("thread.json");
     assert_eq!(
         read_text(&path, 100),
         Err(format!("There is no file at {}.", path.display()))
     );
     assert_eq!(
-        read_text(&scratch.0, 100),
-        Err(format!("There is no file at {}.", scratch.0.display())),
+        read_text(&scratch, 100),
+        Err(format!("There is no file at {}.", scratch.display())),
         "a directory is not a file"
     );
     std::fs::write(&path, "{\"messages\": []}").unwrap();
@@ -256,9 +230,9 @@ fn a_named_file_is_read_within_its_bound() {
 
 #[test]
 fn a_path_is_named_on_one_line_and_without_control_characters() {
-    let scratch = Scratch::new("named");
-    let path = scratch.0.join("a\nb\u{1b}[31mred.json");
-    let named = format!("{}/a bred.json", scratch.0.display());
+    let scratch = TestDir::new("files-named");
+    let path = scratch.join("a\nb\u{1b}[31mred.json");
+    let named = format!("{}/a bred.json", scratch.display());
     assert_eq!(shown(&path), named);
     assert_eq!(
         read_text(&path, 100),

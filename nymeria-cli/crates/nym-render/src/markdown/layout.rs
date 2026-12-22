@@ -16,6 +16,7 @@ use super::RenderCtx;
 use super::inline::{Atom, Look, atoms, first_opener, incomplete_end_limit, pull_back};
 use super::parse::{Block, Doc, Inlines, Kind, Leaf, LeafKind, line_start};
 use crate::highlight::LineHighlighter;
+use crate::plain::{expand_span_tabs, trim_end};
 
 /// Columns of indent in front of prose at the top level (the transcript
 /// gutter). Code blocks are flush-left (PLAN deviation D08).
@@ -204,14 +205,7 @@ fn finish(spans: Vec<Span>) -> Row {
             _ => merged.push(span),
         }
     }
-    while let Some(last) = merged.last_mut() {
-        let kept = last.text.trim_end().len();
-        if kept > 0 {
-            last.text.truncate(kept);
-            break;
-        }
-        merged.pop();
-    }
+    trim_end(&mut merged, |_| false);
     Row::from_spans(merged)
 }
 
@@ -305,34 +299,6 @@ fn pad(spans: &mut Vec<Span>, cells: usize) {
     if cells > 0 {
         spans.push(Span::plain(" ".repeat(cells)));
     }
-}
-
-/// Expands tabs to the next multiple of [`CODE_TAB`] columns.
-fn expand_tabs(spans: Vec<Span>) -> Vec<Span> {
-    if !spans.iter().any(|span| span.text.contains('\t')) {
-        return spans;
-    }
-    let mut column = 0;
-    spans
-        .into_iter()
-        .map(|span| {
-            let mut expanded = String::with_capacity(span.text.len());
-            for grapheme in text::graphemes(&span.text) {
-                if grapheme == "\t" {
-                    let stop = CODE_TAB - column % CODE_TAB;
-                    expanded.extend(std::iter::repeat_n(' ', stop));
-                    column += stop;
-                } else {
-                    expanded.push_str(grapheme);
-                    column += text::grapheme_width(grapheme);
-                }
-            }
-            Span {
-                text: expanded,
-                ..span
-            }
-        })
-        .collect()
 }
 
 impl Layout<'_, '_> {
@@ -705,7 +671,7 @@ impl Layout<'_, '_> {
             let settled = index < complete && lines_settle;
             // Trailing whitespace of a code line is invisible; dropping it
             // keeps the no-trailing-spaces rule (D07) for code too.
-            let spans = finish(expand_tabs(spans)).spans;
+            let spans = finish(expand_span_tabs(spans, CODE_TAB)).spans;
             for row in soft_wrap_line(&spans, self.ctx.width) {
                 self.push(row, leaf, index + 1, settled);
             }

@@ -5,36 +5,12 @@
 //! fixture says the Rust client differs on purpose, its `rust` value is the
 //! one held.
 
-use std::path::{Path, PathBuf};
-
 use nym_core::form::{Form, Input, Submit};
+use nym_testkit::corpus;
 use serde_json::{Value, json};
 
-fn forms_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../conformance/cli/forms")
-}
-
 fn fixtures() -> Vec<(String, Value)> {
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(forms_dir().join("fixtures"))
-        .expect("the fixtures directory")
-        .map(|entry| entry.expect("an entry").path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| {
-            let text = std::fs::read_to_string(&path).expect("readable");
-            let value: Value = serde_json::from_str(&text)
-                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-            let stem = path
-                .file_stem()
-                .expect("a name")
-                .to_string_lossy()
-                .into_owned();
-            (stem, value)
-        })
-        .collect()
+    corpus::json_files("forms/fixtures")
 }
 
 /// The value the Rust client is held to: the fixture's `rust` override for
@@ -210,7 +186,7 @@ fn every_session_passes_through_the_expected_states_and_sends_the_expected_line(
 
 #[test]
 fn every_rust_override_names_its_deviation_file() {
-    let deviations = forms_dir().join("../../../nymeria-cli/parity/deviations");
+    let deviations = corpus::path("../../nymeria-cli/parity/deviations");
     let files: Vec<String> = std::fs::read_dir(&deviations)
         .expect("the deviations directory")
         .map(|entry| {

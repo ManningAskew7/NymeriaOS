@@ -1,16 +1,18 @@
 //! Standard output and error for the non-interactive modes (`nym list`,
-//! `nym -m`) and for messages printed before or after the terminal engine
-//! owns the screen. Interactive output never comes through here: it goes
-//! through `nym-term`.
+//! `nym -m`, `nym --export`) and for messages printed before or after the
+//! terminal engine owns the screen. Interactive output never comes through
+//! here: it goes through `nym-term`.
 //!
 //! Text is written as given. Callers pass server text through
-//! `nym_core::text::sanitize` first; the one exception is the JSON one-shot
-//! format, whose lines report the server's values exactly.
+//! `nym_core::text::sanitize` first, with two exceptions, which report the
+//! server's values exactly: the JSON one-shot format (D53), and an export
+//! written to a pipe or a file (D194).
 
 use std::io::{self, Write as _};
 
 /// Writes to standard output and flushes, so a reader on a pipe sees each
-/// piece as it arrives. `Err` means the reader went away.
+/// piece as it arrives. `Err` is any failure of the write; whether the
+/// reader just went away is [`is_closed_pipe`]'s to say.
 pub fn out(text: &str) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     stdout.write_all(text.as_bytes())?;

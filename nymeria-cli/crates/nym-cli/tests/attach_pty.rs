@@ -1,20 +1,23 @@
-//! `@file` attachments, the `@path` menu, `/retry` and `/undo` with the
-//! real binary in a pseudo-terminal, against the mock backend (milestone 4
-//! lane C): a message with a file arrives with it and its echo counts it
-//! (A1), a path that names no file keeps the draft (A2), Tab completes a
-//! path from the disk (A6), `/retry` sends the last message again with its
-//! file (R1), and `/undo` asks, then rewinds (R3). The files are in the
-//! test's home, named through `~`.
+//! `@file` attachments, the `@path` menu, `/retry` and `/undo` with the real
+//! binary in a pseudo-terminal, against the mock backend: a message with a
+//! file arrives with it and its echo counts it (A1), a path that names no file
+//! keeps the draft (A2), Tab completes a path from the disk (A6), `/retry`
+//! sends the last message again with its file (R1), and `/undo` asks, then
+//! rewinds (R3). The files are in the test's home, named through `~`.
+
+#![cfg(unix)]
 
 mod support;
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use nym_testkit::backend::{EventScript, MockBackend, RecordedRequest, Reply};
+use nym_testkit::backend::{EventScript, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
 use serde_json::{Value, json};
-use support::{IDLE_BAR, READY, WAIT, fresh_home, serve, start_connected};
+use support::{
+    IDLE_BAR, READY, WAIT, composer_text, fresh_home, requests, serve, start_connected, wait_until,
+};
 
 const CHAT: &str = "/chat";
 const HISTORY: &str = "/threads/thread-1/history";
@@ -33,14 +36,6 @@ fn turn(content: &str) -> Reply {
     Reply::events(payloads.iter().fold(EventScript::new(), |script, payload| {
         script.payload(Duration::ZERO, payload.to_string())
     }))
-}
-
-fn requests(backend: &MockBackend, method: &str, path: &str) -> Vec<RecordedRequest> {
-    backend
-        .requests()
-        .into_iter()
-        .filter(|request| request.method == method && request.path == path)
-        .collect()
 }
 
 /// A file in a request: its type, name and length.
@@ -71,33 +66,6 @@ fn notes_file() -> Vec<File> {
         "notes.md".to_owned(),
         Some(NOTES.len()),
     )]
-}
-
-/// The composer's text: the rows between its two rules.
-fn composer_text(session: &PtySession) -> String {
-    let screen = session.emu().screen_text();
-    let is_rule = |row: &String| {
-        let row = row.trim_end();
-        row.chars().count() > 10 && row.chars().all(|c| c == '─')
-    };
-    let bottom = screen.iter().rposition(is_rule).expect("the bottom rule");
-    let top = screen[..bottom]
-        .iter()
-        .rposition(is_rule)
-        .expect("the top rule");
-    screen[top + 1..bottom]
-        .iter()
-        .map(|row| row.trim_end().to_owned())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn wait_until(what: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !ready() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(15));
-    }
 }
 
 /// A session on the fixture thread, its home holding `notes.md` and a
@@ -287,7 +255,6 @@ fn retry_after_a_background_turn_takes_nothing_back() {
     assert_eq!(chats(&backend).len(), 1, "nothing sent again");
     leave(session);
 }
-
 #[test]
 fn undo_asks_then_rewinds_and_says_what_it_removed() {
     // R3.

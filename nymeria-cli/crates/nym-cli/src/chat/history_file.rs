@@ -119,7 +119,7 @@ impl HistoryFile {
                 text.push('\n');
             }
         }
-        let _ = crate::config::write_private(&self.path, text.as_bytes());
+        let _ = crate::files::write_private(&self.path, text.as_bytes());
     }
 }
 
@@ -138,11 +138,7 @@ fn open(path: &Path) -> std::io::Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Removed when the test lets go of it, also when it fails.
-    fn scratch(name: &str) -> crate::test_dir::TestDir {
-        crate::test_dir::TestDir::new(&format!("history-test-{name}"))
-    }
+    use crate::test_dir::TestDir;
 
     fn history_in(directory: &Path) -> HistoryFile {
         HistoryFile::beside(Some(&directory.join("cli.json"))).expect("a location")
@@ -158,7 +154,7 @@ mod tests {
 
     #[test]
     fn entries_come_back_in_order_with_their_line_breaks() {
-        let directory = scratch("order");
+        let directory = TestDir::new("history-order");
         let file = history_in(&directory);
         assert_eq!(file.load(), Vec::<String>::new(), "no file yet");
         file.append("first");
@@ -181,7 +177,7 @@ mod tests {
     #[test]
     fn the_file_is_the_owners_alone() {
         use std::os::unix::fs::PermissionsExt as _;
-        let directory = scratch("mode");
+        let directory = TestDir::new("history-mode");
         let file = history_in(&directory);
         file.append("private");
         let mode = std::fs::metadata(&file.path)
@@ -193,7 +189,7 @@ mod tests {
 
     #[test]
     fn lines_that_do_not_parse_are_skipped() {
-        let directory = scratch("garbage");
+        let directory = TestDir::new("history-garbage");
         let file = history_in(&directory);
         std::fs::write(
             &file.path,
@@ -205,7 +201,7 @@ mod tests {
 
     #[test]
     fn a_long_file_is_cut_to_its_newest_entries_and_tidied() {
-        let directory = scratch("tidy");
+        let directory = TestDir::new("history-tidy");
         let file = history_in(&directory);
         let mut raw = String::new();
         for index in 0..TIDY_AT + 5 {
@@ -224,7 +220,7 @@ mod tests {
 
     #[test]
     fn a_line_that_is_not_text_or_is_too_long_hides_nothing_after_it() {
-        let directory = scratch("bad-bytes");
+        let directory = TestDir::new("history-bad-bytes");
         let file = history_in(&directory);
         let mut raw = b"\"before\"\n\"bad \xff byte\"\n\"between\"\n".to_vec();
         raw.push(b'"');
@@ -243,7 +239,7 @@ mod tests {
 
     #[test]
     fn an_entry_over_the_line_limit_is_neither_written_nor_read() {
-        let directory = scratch("limit");
+        let directory = TestDir::new("history-limit");
         let file = history_in(&directory);
         // As JSON lines: exactly the limit, and one byte over it.
         let at_limit = "x".repeat(MAX_LINE_BYTES - 2);
@@ -261,7 +257,7 @@ mod tests {
 
     #[test]
     fn a_tidy_keeps_the_newest_entries_whatever_came_before_them() {
-        let directory = scratch("tidy-bad");
+        let directory = TestDir::new("history-tidy-bad");
         let file = history_in(&directory);
         let mut raw = Vec::new();
         for index in 0..TIDY_AT {
@@ -284,7 +280,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_tidy_never_writes_through_a_file_that_was_already_there() {
-        let directory = scratch("tidy-symlink");
+        let directory = TestDir::new("history-tidy-symlink");
         let file = history_in(&directory);
         let mut raw = String::new();
         for index in 0..TIDY_AT {

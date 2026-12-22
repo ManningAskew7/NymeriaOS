@@ -3,8 +3,8 @@
 //! the fields of the server's `public_entry` and resolved events.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 
+use nym_testkit::corpus;
 use nym_testkit::payloads::{
     assistant, fallback_prompt, fallback_prompt_resolved, hidden, history, hook_approval,
     hook_approval_resolved, message_added, mirrored, status, task_completed, task_started, turn,
@@ -12,21 +12,11 @@ use nym_testkit::payloads::{
 };
 use serde_json::{Value, json};
 
-fn watch_dir(scenario: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../conformance/cli/watch")
-        .join(scenario)
-}
-
-fn read(scenario: &str, name: &str) -> String {
-    std::fs::read_to_string(watch_dir(scenario).join(name)).expect("a recorded file")
-}
-
 /// The payloads of a corpus JSONL file.
 fn recorded(scenario: &str, name: &str) -> Vec<Value> {
-    read(scenario, name)
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("a line")["data"].clone())
+    corpus::lines(format!("watch/{scenario}/{name}"))
+        .iter()
+        .map(|line| serde_json::from_str(&line.payload).expect("a payload"))
         .collect()
 }
 
@@ -94,7 +84,7 @@ fn feed_builders_have_the_recorded_shapes() {
 #[test]
 fn the_status_and_attach_frame_have_the_recorded_shapes() {
     for scenario in ["other-device-turn", "scheduled-task"] {
-        let live: Value = serde_json::from_str(&read(scenario, "status.json")).unwrap();
+        let live: Value = corpus::json(format!("watch/{scenario}/status.json"));
         let kind = live["turn"]["holder_kind"].as_str().unwrap();
         let built = status("t", Some(turn("turn-1", "m-1", kind, "label")));
         assert_eq!(keys(&built), keys(&live), "{scenario}");
@@ -116,7 +106,7 @@ fn the_status_and_attach_frame_have_the_recorded_shapes() {
 
 #[test]
 fn the_history_has_the_recorded_shape_with_positional_ids() {
-    let recorded: Value = serde_json::from_str(&read("scheduled-task", "history.json")).unwrap();
+    let recorded: Value = corpus::json("watch/scheduled-task/history.json");
     let messages = recorded["messages"].as_array().unwrap();
     // As recorded: two exchanges, then a task's hidden wakeup (its reply,
     // with tool steps, is past what the builders make).

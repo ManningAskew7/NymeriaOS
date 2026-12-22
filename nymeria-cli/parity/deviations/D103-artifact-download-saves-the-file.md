@@ -2,7 +2,7 @@
 
 - **Area:** Commands
 - **Status:** implemented
-- **State:** Milestone 3b, lane B. `nym-cli` `chat/model/inspect.rs` (`artifacts_open`, `artifact_named`), `chat/model/files.rs` (`artifacts_download`), `chat/file_io.rs` (`download`), `files.rs` (`safe_name`, `destination`, `Pending`); `nym-protocol` `client.rs` (`download`); `nym-core` `command/owned.rs` (usage). Tests: `chat/model/tests/lane.rs` (`an_artifact_is_named_by_index_name_or_path`), `chat/file_io/tests.rs`, `files/tests.rs`, `nym-protocol/tests/client.rs` (`a_download_arrives_in_parts_and_stops_at_its_limit`).
+- **State:** Milestone 3b, lane B. `nym-cli` `chat/model/inspect.rs` (`artifacts_open`, `artifact_named`), `chat/model/files.rs` (`artifacts_download`), `chat/file_io.rs` (`download`), `files.rs` (`safe_name`, `destination`, `Pending`); `nym-protocol` `client.rs` (`download`); `nym-core` `command/owned.rs` (usage). Tests: `chat/model/tests/link_and_files.rs` (`an_artifact_is_named_by_index_name_or_path`), `chat/file_io/tests.rs`, `files/tests.rs`, `nym-protocol/tests/client.rs` (`a_download_arrives_in_parts_and_stops_at_its_limit`).
 
 ## Python client
 

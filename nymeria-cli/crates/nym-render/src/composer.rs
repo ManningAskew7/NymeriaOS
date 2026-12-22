@@ -24,10 +24,9 @@
 
 use nym_core::composer::{Layout, SearchStatus};
 use nym_core::row::{Attrs, Row, Span, Style};
-use nym_core::text;
+use nym_core::text::{self, one_line, truncate};
 
 use crate::footer::{FooterCtx, clip};
-use crate::plain::{collapse, truncate};
 
 /// Columns the prompt glyph takes, and so the indent of every later row.
 const PROMPT_WIDTH: usize = 2;
@@ -164,7 +163,7 @@ pub fn composer_rows(
         PromptState::Form {
             field: Some(label), ..
         } => {
-            let label = collapse(label);
+            let label = one_line(label);
             let label = if label.is_empty() {
                 "Input".to_owned()
             } else {

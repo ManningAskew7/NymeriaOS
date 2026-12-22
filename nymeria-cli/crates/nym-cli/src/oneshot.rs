@@ -20,7 +20,7 @@
 use std::io;
 use std::time::Duration;
 
-use nym_core::event::{Event, JsonMap, Parsed, QueueKind};
+use nym_core::event::{Event, JsonMap, Parsed, QueueKind, code};
 use nym_core::oneshot::{self, OneShotJson, OneShotPlain};
 use nym_core::text::sentence;
 use nym_protocol::{Client, Error, StopOutcome, StopStatus, Withdrawal};
@@ -29,12 +29,10 @@ use tokio::time::{Instant, sleep_until};
 use crate::app::{self, CLOSED_PIPE, FAILED, Settings, Target};
 use crate::args::{Args, Format};
 use crate::files::io_reason;
-use crate::signals::Signals;
+use crate::signals::{INTERRUPT, Signals, exit_status};
 use crate::turn_io::{self, TurnRequest, TurnUpdate};
 use crate::{stdio, threads};
 
-/// The interrupt signal's number: the only one that stops the turn.
-const INTERRUPT: u8 = 2;
 /// How long an interrupted run waits for the backend to stop the turn and
 /// end the stream by itself.
 const STOP_WAIT: Duration = Duration::from_secs(5);
@@ -64,7 +62,7 @@ pub async fn run(settings: &Settings, args: &Args, message: &str) -> u8 {
         Ok::<_, String>((live.client, thread_id))
     };
     let (client, thread_id) = match app::unless_signalled(&mut signals, setup).await {
-        Err(number) => return 128 + number,
+        Err(number) => return exit_status(number),
         Ok(Err(reason)) => return app::fail(&reason),
         Ok(Ok(ready)) => ready,
     };
@@ -351,17 +349,42 @@ async fn turn(
     }
     match exit {
         Exit::Ended => {}
-        Exit::Died => output.event(&error_event(thread_id, DIED, "client_error"))?,
-        Exit::StoppedUnseen => output.event(&error_event(thread_id, INTERRUPTED, "cancelled"))?,
-        Exit::Withdrawn => output.event(&error_event(thread_id, WITHDRAWN, "cancelled"))?,
+        Exit::Died => output.event(&Parsed::error(
+            thread_id,
+            DIED,
+            "client_error",
+            JsonMap::new(),
+        ))?,
+        Exit::StoppedUnseen => output.event(&Parsed::error(
+            thread_id,
+            INTERRUPTED,
+            code::CANCELLED,
+            JsonMap::new(),
+        ))?,
+        Exit::Withdrawn => output.event(&Parsed::error(
+            thread_id,
+            WITHDRAWN,
+            code::CANCELLED,
+            JsonMap::new(),
+        ))?,
         Exit::Left if signalled == Some(INTERRUPT) => {
-            output.event(&error_event(thread_id, INTERRUPTED, "cancelled"))?;
+            output.event(&Parsed::error(
+                thread_id,
+                INTERRUPTED,
+                code::CANCELLED,
+                JsonMap::new(),
+            ))?;
         }
         // Another signal: the turn was not stopped, and the output must not
         // read as a finished reply.
-        Exit::Left => output.event(&error_event(thread_id, LEFT_RUNNING, "client_terminated"))?,
+        Exit::Left => output.event(&Parsed::error(
+            thread_id,
+            LEFT_RUNNING,
+            "client_terminated",
+            JsonMap::new(),
+        ))?,
     }
-    Ok(signalled.map(|number| 128 + number))
+    Ok(signalled.map(exit_status))
 }
 
 /// What an interrupted run reports when the server did not say it first.
@@ -425,18 +448,6 @@ async fn answered(stopping: &mut Option<Stopping>) -> Answered {
     match stopping.request.as_mut() {
         Some(request) => Answered::Stop(request.await.ok()),
         None => std::future::pending().await,
-    }
-}
-
-fn error_event(thread_id: &str, content: &str, code: &str) -> Parsed {
-    Parsed {
-        thread_id: Some(thread_id.to_owned()),
-        seq: None,
-        event: Event::Error {
-            content: content.to_owned(),
-            code: code.to_owned(),
-            details: JsonMap::new(),
-        },
     }
 }
 

@@ -1,4 +1,4 @@
-//! The status bar layout (m2 plan, Slice R item 3): the ref grammar and the
+//! The status bar layout (`PLAN.md` 4.7): the ref grammar and the
 //! `status_bar` section exactly as the Python client's `statusbar_config.py`
 //! reads and writes them, group refs expanded where the bar is drawn, and the
 //! agent-pushed `cli_config` commands as `repl_runtime.py` answers them,

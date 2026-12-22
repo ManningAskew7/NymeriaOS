@@ -1417,17 +1417,6 @@ fn a_key_the_app_maps_and_intercepts_still_ends_the_chord() {
 }
 
 #[test]
-fn clear_chord_forgets_a_pending_ctrl_x() {
-    let mut c = at("abc", 0);
-    press(&mut c, Key::ctrl('x'));
-    c.clear_chord();
-    assert_eq!(press(&mut c, Key::ctrl('e')), Outcome::None);
-    assert_eq!(state(&c), ("abc", 3));
-    press(&mut c, Key::ctrl('x'));
-    assert_eq!(press(&mut c, Key::ctrl('e')), Outcome::OpenEditor);
-}
-
-#[test]
 fn map_names_panel_keys_in_every_spelling() {
     let mut c = Composer::default();
     assert_eq!(c.map(key(KeyCode::Up)), Action::Up);

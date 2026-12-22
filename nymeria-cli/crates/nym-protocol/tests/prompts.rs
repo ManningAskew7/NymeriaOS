@@ -1,5 +1,5 @@
-//! The calls milestone 5 adds (plan-m5 decision 9, P1 to P3, W3): prompts
-//! listed and answered over REST, and the history with hidden anchors.
+//! Prompts listed and answered over REST (D131), and the history with
+//! hidden anchors, which a turn started elsewhere is placed by (D06).
 
 use nym_protocol::{Client, ClientConfig, Error, Resolution};
 use nym_testkit::backend::{MockBackend, Reply};

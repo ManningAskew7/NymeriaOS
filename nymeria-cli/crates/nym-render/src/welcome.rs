@@ -9,11 +9,12 @@
 //! width; the wolf shows only where it fits and the terminal draws Unicode.
 
 use nym_core::event::JsonMap;
+use nym_core::pytext::title_case;
 use nym_core::row::{Attrs, Color, Row, Span, Style};
-use nym_core::text;
+use nym_core::text::{self, one_line, short_id, truncate};
 
 use crate::overview::{adaptive_effort, first_number};
-use crate::plain::{collapse, fit_row, truncate, wrap};
+use crate::plain::{fit_row, wrap};
 use crate::status::Connection;
 use crate::theme::RenderCaps;
 
@@ -202,21 +203,21 @@ fn facts(info: &WelcomeInfo, caps: RenderCaps) -> Vec<(&'static str, String)> {
     let disconnected = info.connection == Connection::Disconnected;
     let mut out = Vec::new();
 
-    let short: String = collapse(&info.thread_id).chars().take(8).collect();
+    let short = short_id(&one_line(&info.thread_id));
     let callable = info.callable.as_ref().map(|callable| {
         let mut parts = vec!["callable".to_owned()];
-        parts.extend(Some(collapse(&callable.name)).filter(|name| !name.is_empty()));
+        parts.extend(Some(one_line(&callable.name)).filter(|name| !name.is_empty()));
         parts.extend(
-            Some(collapse(&callable.team))
+            Some(one_line(&callable.team))
                 .filter(|team| !team.is_empty())
                 .map(|team| format!("team {team}")),
         );
         parts.join(" ")
     });
     let mut thread = vec![
-        info.title.as_deref().map(collapse).unwrap_or_default(),
+        info.title.as_deref().map(one_line).unwrap_or_default(),
         short,
-        info.platform.as_deref().map(collapse).unwrap_or_default(),
+        info.platform.as_deref().map(one_line).unwrap_or_default(),
         if info.pinned {
             "pinned".to_owned()
         } else {
@@ -231,10 +232,10 @@ fn facts(info: &WelcomeInfo, caps: RenderCaps) -> Vec<(&'static str, String)> {
         out.push(("Provider", "not connected".to_owned()));
         out.push(("Model", "not connected".to_owned()));
     } else {
-        if let Some(provider) = info.provider.as_deref().map(collapse) {
+        if let Some(provider) = info.provider.as_deref().map(one_line) {
             out.push(("Provider", with_note(provider, info.api_mode.as_deref())));
         }
-        if let Some(model) = info.model.as_deref().map(collapse) {
+        if let Some(model) = info.model.as_deref().map(one_line) {
             let thinking = info.thinking.as_deref().map(thinking_label);
             out.push(("Model", with_note(model, thinking.as_deref())));
         }
@@ -272,7 +273,7 @@ fn facts(info: &WelcomeInfo, caps: RenderCaps) -> Vec<(&'static str, String)> {
     if let Some(team) = info
         .callable
         .as_ref()
-        .map(|callable| collapse(&callable.team))
+        .map(|callable| one_line(&callable.team))
         .filter(|team| !team.is_empty())
     {
         out.push(("Team", team));
@@ -280,10 +281,10 @@ fn facts(info: &WelcomeInfo, caps: RenderCaps) -> Vec<(&'static str, String)> {
     if let Some(user) = &info.user {
         out.push((
             "User",
-            joined(&[collapse(&user.name), collapse(&user.role)], dot),
+            joined(&[one_line(&user.name), one_line(&user.role)], dot),
         ));
     }
-    let url = collapse(&info.backend_url);
+    let url = one_line(&info.backend_url);
     let backend = if url.is_empty() {
         "local".to_owned()
     } else {
@@ -298,7 +299,7 @@ fn footers(info: &WelcomeInfo, width: usize, label_cols: usize) -> Vec<Row> {
     let flags: Vec<String> = info
         .flags
         .iter()
-        .map(|flag| collapse(flag))
+        .map(|flag| one_line(flag))
         .filter(|flag| !flag.is_empty())
         .collect();
     // Whole flags only: drop from the end until the rest fits, two columns
@@ -314,7 +315,7 @@ fn footers(info: &WelcomeInfo, width: usize, label_cols: usize) -> Vec<Row> {
     let failures: Vec<String> = info
         .failures
         .iter()
-        .map(|name| collapse(name))
+        .map(|name| one_line(name))
         .filter(|name| !name.is_empty())
         .collect();
     if !failures.is_empty() {
@@ -397,7 +398,7 @@ fn joined(parts: &[String], separator: &str) -> String {
 
 /// `value (note)`, or the value alone when the note is empty.
 fn with_note(value: String, note: Option<&str>) -> String {
-    match note.map(collapse).filter(|note| !note.is_empty()) {
+    match note.map(one_line).filter(|note| !note.is_empty()) {
         Some(note) => format!("{value} ({note})"),
         None => value,
     }
@@ -433,7 +434,7 @@ fn context_text(context: &WelcomeContext, dot: &str) -> String {
     }
 }
 
-/// `none`, `a, b, +3 more`, or `N active` when no labels came.
+/// `none`, or `a, b, +3 more`.
 fn label_summary(summary: &LabelCount) -> String {
     if summary.count <= 0 {
         return "none".to_owned();
@@ -442,14 +443,11 @@ fn label_summary(summary: &LabelCount) -> String {
         .labels
         .iter()
         .take(2)
-        .map(|label| collapse(label))
+        .map(|label| one_line(label))
         .collect();
     let remaining = summary.count - parts.len() as i64;
     if remaining > 0 {
         parts.push(format!("+{remaining} more"));
-    }
-    if parts.is_empty() {
-        parts.push(format!("{} active", summary.count));
     }
     parts.join(", ")
 }
@@ -457,7 +455,7 @@ fn label_summary(summary: &LabelCount) -> String {
 /// Python's `_thinking_label`: nothing for off, `XHigh`, `Adaptive High`,
 /// otherwise title case.
 fn thinking_label(raw: &str) -> String {
-    let value = collapse(raw);
+    let value = one_line(raw);
     let lower = value.to_lowercase();
     if value.is_empty() || lower == "off" {
         return String::new();
@@ -469,27 +467,6 @@ fn thinking_label(raw: &str) -> String {
         return "XHigh".to_owned();
     }
     title_case(&value)
-}
-
-/// Python's `str.title`: a letter after a non-letter is upper case, every
-/// other letter lower case.
-fn title_case(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut in_word = false;
-    for c in value.chars() {
-        if c.is_alphabetic() {
-            if in_word {
-                out.extend(c.to_lowercase());
-            } else {
-                out.extend(c.to_uppercase());
-            }
-            in_word = true;
-        } else {
-            out.push(c);
-            in_word = false;
-        }
-    }
-    out
 }
 
 /// Python's `int()` of a float: toward zero.

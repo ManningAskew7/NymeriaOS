@@ -1,8 +1,7 @@
-//! Milestone 6 lane PW in the session: keys faster than typing taken as
-//! one paste where the terminal sends no paste events (D139), held keys
-//! landing where they were typed whatever opens meanwhile, and a large
-//! paste kept in the composer as one element that leaves it in full by
-//! every way out (D29).
+//! Pastes in the session: keys faster than typing taken as one paste where the
+//! terminal sends no paste events (D139), held keys landing where they were
+//! typed whatever opens meanwhile, and a large paste kept in the composer as
+//! one element that leaves it in full by every way out (D29).
 
 use nym_core::composer::{KEY_GAP, PASTE_MAX_CHARS, PasteBursts, QUIET};
 

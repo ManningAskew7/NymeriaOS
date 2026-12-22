@@ -20,10 +20,10 @@
 
 use nym_core::row::{Attrs, Row, Span, Style};
 
-use nym_core::text::width;
+use nym_core::text::{one_line, truncate, width};
 
 use crate::footer::FooterCtx;
-use crate::plain::{collapse, fit_row, truncate};
+use crate::plain::fit_row;
 
 /// Messages listed at most; the rest are counted (`QUEUED_PANEL_MAX_ROWS`).
 pub const MAX_ROWS: usize = 3;
@@ -91,7 +91,7 @@ pub fn queued_panel_rows<S: AsRef<str>>(
             } else {
                 ""
             };
-            let text = truncate(&collapse(message.as_ref()), left - width(hint));
+            let text = truncate(&one_line(message.as_ref()), left - width(hint));
             fit_row(
                 [
                     Span::styled(label, Style::fg(theme.prompt_busy).attr(Attrs::BOLD)),

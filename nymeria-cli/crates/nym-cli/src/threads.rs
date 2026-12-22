@@ -11,7 +11,8 @@ use std::fmt;
 
 use nym_core::text::one_line;
 
-/// The title shown for a thread that has none.
+/// The title shown, and exported, for a thread that has none (Python's
+/// `UNTITLED_THREAD_TITLE`).
 pub const UNTITLED: &str = "New Chat";
 
 /// How many candidates an ambiguity message names.
@@ -30,6 +31,16 @@ pub struct ThreadRef {
 }
 
 impl ThreadRef {
+    /// A thread known by its id alone, as before any list names it.
+    pub const fn unlisted(id: String) -> Self {
+        Self {
+            id,
+            title: String::new(),
+            updated_at: String::new(),
+            created_at: String::new(),
+        }
+    }
+
     /// The title to show: the stored one, or the placeholder.
     pub fn display_title(&self) -> &str {
         match self.title.trim() {

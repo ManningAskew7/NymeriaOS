@@ -1,15 +1,15 @@
 //! Prompts a turn waits on: a hook holding a tool call for approval
-//! (`hook_approval`) and a model swap waiting for consent
-//! (`fallback_prompt`), answered from a form over REST (plan-m5 decision 9,
-//! behaviors P1, P2, P5, P7, P8).
+//! (`hook_approval`) and a model swap waiting for consent (`fallback_prompt`),
+//! answered from a form over REST (D131).
 //!
 //! Pure: what the form shows, what its rows answer, and the one line each
-//! outcome is said with. The words are the Python client's
-//! (`repl_runtime.py`, its `require_approval` and fallback consent
-//! handlers), with server text cleaned and folded onto one line (D54).
-//! Three differences: a swap row answers its hold in seconds, exactly
-//! (Python sends minutes, so a 0 s "this turn" hold became 60 s); holds the
-//! server would refuse are not offered; both hints use the `·` separator.
+//! outcome is said with. The words are the Python client's (`repl_runtime.py`,
+//! its `require_approval` and fallback consent handlers), with server text
+//! cleaned and folded onto one line (D54). The differences: a swap row answers
+//! its hold in seconds, exactly (Python sends minutes, so a 0 s "this turn"
+//! hold became 60 s); holds the server would refuse are not offered; both
+//! hints use the `·` separator (D135); a prompt on another thread is a line,
+//! not a form (D134); an approval's arguments are shown whole (D160).
 //!
 //! The feed's events and the pending lists (`GET /hooks/approvals`, `GET
 //! /llm/fallback-approvals`) carry the same fields, so one reading serves
@@ -17,10 +17,11 @@
 
 use serde_json::{Value, json};
 
-use crate::event::{Event, InteractiveKind, JsonMap, boolean, first, opt_int, text};
+use crate::event::{Event, InteractiveKind, JsonMap, boolean, first, opt_int};
 use crate::form::Form;
+use crate::pytext::{or, text};
 use crate::state::copy::hold_phrase;
-use crate::text::{one_line, prefix_fitting, width};
+use crate::text::{one_line, short_id, truncate};
 
 /// The widest arguments preview beside the approve row, in cells.
 pub const PREVIEW_CELLS: usize = 60;
@@ -205,7 +206,7 @@ impl Prompt {
     /// by, and leave the rest its room.
     #[must_use]
     pub fn elsewhere(&self) -> String {
-        let thread: String = one_line(self.thread_id()).chars().take(8).collect();
+        let thread = short_id(&one_line(self.thread_id()));
         format!(
             "{}: {} waits on thread {thread}.",
             self.command(),
@@ -252,7 +253,7 @@ impl Prompt {
                 "fields": [{"kind": "radio", "key": "decision", "options": rows}],
             }],
         });
-        Form::from_payload(&payload).unwrap_or_else(|| unreachable!("a valid version 1 form"))
+        Form::local(&payload)
     }
 
     /// What the form's row `row_id` answers; `None` for an id it does not
@@ -603,7 +604,7 @@ fn hook(payload: &JsonMap) -> Option<Prompt> {
         user_id: text(first(payload, &["user_id"])),
         tool_name: field(payload, "tool_name"),
         prompt: field(payload, "prompt"),
-        preview: cut(&arguments, PREVIEW_CELLS),
+        preview: truncate(&arguments, PREVIEW_CELLS),
         arguments: cut_chars(arguments, ARGUMENTS_CHARS),
     }))
 }
@@ -661,26 +662,12 @@ fn field(payload: &JsonMap, key: &str) -> String {
     one_line(&text(first(payload, &[key])))
 }
 
-/// `line` cut to `cells` with an ASCII ellipsis, as Python's
-/// `truncate_cell_width` cuts the arguments preview.
-fn cut(line: &str, cells: usize) -> String {
-    if width(line) <= cells {
-        return line.to_owned();
-    }
-    let (kept, _) = prefix_fitting(line, cells - 3);
-    format!("{}...", kept.trim_end())
-}
-
 /// `line` cut to `chars` characters, an ASCII ellipsis marking the cut.
 fn cut_chars(line: String, chars: usize) -> String {
     match line.char_indices().nth(chars) {
         Some((end, _)) => format!("{}...", &line[..end]),
         None => line,
     }
-}
-
-fn or<'a>(value: &'a str, default: &'a str) -> &'a str {
-    if value.is_empty() { default } else { value }
 }
 
 #[cfg(test)]

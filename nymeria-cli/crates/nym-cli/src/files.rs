@@ -7,6 +7,10 @@
 //! there (a dangling link included) and never follows a link, or, with
 //! `--force`, a rename, which replaces what is there (a link itself, not
 //! what it points at). A file never placed is removed.
+//!
+//! The client's own files (`cli.json`, the history, the kept catalog) are
+//! written the same way by [`write_private`], which always replaces and
+//! follows a link the user made of one.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
@@ -15,7 +19,8 @@ use std::path::{Path, PathBuf};
 use nym_core::text::{one_line, size};
 use nym_protocol::without_os_code;
 
-/// The most a saved or read file may hold (Python's cap on a download).
+/// The most a downloaded or imported file may hold (Python's cap on a
+/// download). An export has no cap.
 pub const FILE_LIMIT: u64 = 50 * 1024 * 1024;
 /// A name longer than this, in bytes, is cut (most file systems take 255).
 const NAME_LIMIT: usize = 200;
@@ -145,7 +150,8 @@ pub enum SaveError {
     /// What is there is no file: a pipe, a device, a directory. Never
     /// replaced, so `--force` is no advice.
     NotAFile(PathBuf),
-    /// More than the limit arrived.
+    /// More than the limit arrived. A second guard: a download's own limit
+    /// (`Client::download`) refuses it before it gets here.
     TooLarge(u64),
     Io(PathBuf, io::Error),
 }
@@ -189,6 +195,42 @@ pub fn check_free(dest: &Path, force: bool) -> Result<(), SaveError> {
     }
 }
 
+/// The directory `path` is in.
+fn parent_of(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// Creates a temporary file beside `dest`, readable by its owner alone from
+/// the start: `.<name>.<process>-<n>.<suffix>`. The name is one no other
+/// write has: another may be running in this directory, and a file a crash
+/// left behind is never taken over.
+fn temp_beside(dest: &Path, suffix: &str) -> io::Result<(File, PathBuf)> {
+    let name = dest
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    for attempt in 0..100_u32 {
+        let mut temp_name = std::ffi::OsString::from(".");
+        temp_name.push(name);
+        temp_name.push(format!(".{}-{attempt}.{suffix}", std::process::id()));
+        let temp = parent_of(dest).join(temp_name);
+        match options.open(&temp) {
+            Ok(file) => return Ok((file, temp)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free temporary name beside it",
+    ))
+}
+
 /// A file being written: a private temporary file beside its destination,
 /// removed unless [`Pending::place`] put it there.
 pub struct Pending {
@@ -204,45 +246,15 @@ impl Pending {
     /// directories) for at most `limit` bytes.
     pub fn create(dest: &Path, limit: u64) -> Result<Self, SaveError> {
         let fail = |error| SaveError::Io(dest.to_path_buf(), error);
-        let parent = dest
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::create_dir_all(parent).map_err(fail)?;
-        let name = dest.file_name().ok_or_else(|| {
-            fail(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a file path",
-            ))
-        })?;
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        // A unique name: another save into this directory may be running.
-        for attempt in 0..100_u32 {
-            let mut temp_name = std::ffi::OsString::from(".");
-            temp_name.push(name);
-            temp_name.push(format!(".{}-{attempt}.part", std::process::id()));
-            let temp = parent.join(temp_name);
-            match options.open(&temp) {
-                Ok(file) => {
-                    return Ok(Self {
-                        dest: dest.to_path_buf(),
-                        temp,
-                        file: Some(file),
-                        written: 0,
-                        limit,
-                    });
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(fail(error)),
-            }
-        }
-        Err(fail(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary name beside it",
-        )))
+        std::fs::create_dir_all(parent_of(dest)).map_err(fail)?;
+        let (file, temp) = temp_beside(dest, "part").map_err(fail)?;
+        Ok(Self {
+            dest: dest.to_path_buf(),
+            temp,
+            file: Some(file),
+            written: 0,
+            limit,
+        })
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), SaveError> {
@@ -308,6 +320,54 @@ pub fn save(dest: &Path, text: &str, force: bool) -> Result<PathBuf, SaveError> 
     let mut pending = Pending::create(dest, u64::MAX)?;
     pending.write(text.as_bytes())?;
     pending.place(force)
+}
+
+/// Writes `bytes` to `path` through a temporary file in the same
+/// directory, then renames it into place. The temporary file is created
+/// owner-only, so the token is never readable by others, not even briefly.
+/// A directory this call creates is owner-only too; an existing one keeps
+/// its permissions. A `path` that is a symbolic link stays one: the file it
+/// names is replaced, as the Python client's write in place changes it.
+pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let path = &link_target(path)?;
+    let parent = parent_of(path);
+    if !parent.exists() {
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        builder.create(parent)?;
+    }
+    let (mut file, temp) = temp_beside(path, "tmp")?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+/// The file `path` names once every symbolic link is followed; `path`
+/// itself when it is no link or does not exist.
+fn link_target(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    // The kernel's own limit on links in one lookup.
+    for _ in 0..40 {
+        match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let target = std::fs::read_link(&path)?;
+                path = match path.parent() {
+                    Some(parent) if target.is_relative() => parent.join(target),
+                    _ => target,
+                };
+            }
+            _ => return Ok(path),
+        }
+    }
+    Err(io::Error::other("too many levels of symbolic links"))
 }
 
 /// Reads the file at `path` (the one named, links followed as the user

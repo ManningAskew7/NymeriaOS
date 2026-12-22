@@ -21,10 +21,9 @@
 //! the bottom.
 
 use nym_core::row::{Row, Span, Style};
-use nym_core::text;
 
 use crate::composer::{ComposerRows, MAX_COMPOSER_ROWS};
-use crate::plain::fit_row;
+use crate::plain::{fit_row, fit_spans};
 use crate::theme::{RenderCaps, Theme};
 
 /// What the footer's rows render into.
@@ -186,22 +185,8 @@ pub(crate) fn clip(row: Row, width: usize) -> Row {
     if row.width() <= width {
         return row;
     }
-    let mut room = width;
-    let mut spans = Vec::new();
-    for span in row.spans {
-        let (fits, used) = text::prefix_fitting(&span.text, room);
-        let cut = fits.len() < span.text.len();
-        if !fits.is_empty() {
-            let fits = fits.to_owned();
-            spans.push(Span { text: fits, ..span });
-        }
-        room -= used;
-        if cut {
-            break;
-        }
-    }
     Row {
-        spans,
-        soft_wrap: row.soft_wrap,
+        spans: fit_spans(row.spans, width),
+        ..row
     }
 }

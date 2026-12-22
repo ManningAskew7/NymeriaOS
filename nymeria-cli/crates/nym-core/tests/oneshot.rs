@@ -1,4 +1,4 @@
-//! O1: what `nym -m` writes, in both formats, against what the Python
+//! What `nym -m` writes, in both formats, against what the Python
 //! client's `OneshotRenderer` writes for the same stream.
 //!
 //! The reference is in the corpus, beside each fixture's stream:
@@ -9,14 +9,11 @@
 //! for byte (it is cleaned, D53, and no fixture holds a character cleaning
 //! removes).
 
-mod common;
-
 use nym_core::event::{Parsed, parse};
 use nym_core::oneshot::{OneShotJson, OneShotPlain, PlainOutput, json_object, line};
 use nym_core::turn::{Ending, StreamEnd, TurnStream};
+use nym_testkit::corpus::{self, Fixture};
 use serde_json::{Value, json};
-
-use common::{FIXTURE_BASE_URL, fixtures, generated, request_text};
 
 /// Every event a request's stream yields, as the binary would see them:
 /// the turn protocol over the payloads, then its ending.
@@ -30,7 +27,7 @@ fn events(thread_id: &str, payloads: &[String]) -> Vec<Parsed> {
         Ending::Finished => {}
         Ending::LocalDone(done) => out.push(done),
         Ending::Recover { .. } => {
-            out.push(protocol.turn_lost(FIXTURE_BASE_URL, "ended without a terminal event"));
+            out.push(protocol.turn_lost(corpus::BASE_URL, "ended without a terminal event"));
         }
     }
     out
@@ -64,11 +61,21 @@ fn run_plain(thread_id: &str, payloads: &[String]) -> PlainOutput {
     out
 }
 
+/// A file the exporter generates beside a fixture's stream.
+fn generated(fixture: &Fixture, name: &str) -> String {
+    std::fs::read_to_string(fixture.dir.join(name)).unwrap_or_else(|error| {
+        panic!(
+            "{}/{name}: {error}; regenerate with python3 conformance/cli/tools/exporter.py --write {}",
+            fixture.id, fixture.id
+        )
+    })
+}
+
 fn is_done(line: &str) -> bool {
     serde_json::from_str::<Value>(line).is_ok_and(|object| object["type"] == "done")
 }
 
-fn fixture_payloads(fixture: &common::Fixture) -> Vec<String> {
+fn fixture_payloads(fixture: &Fixture) -> Vec<String> {
     fixture
         .lines
         .iter()
@@ -79,13 +86,10 @@ fn fixture_payloads(fixture: &common::Fixture) -> Vec<String> {
 #[test]
 fn every_fixture_prints_what_the_python_client_prints_then_a_done() {
     let mut problems = Vec::new();
-    for fixture in fixtures() {
+    for fixture in corpus::streams() {
         let text = generated(&fixture, "oneshot-json.jsonl");
         let python: Vec<&str> = text.lines().collect();
-        let rust = run(
-            &request_text(&fixture, "thread_id"),
-            &fixture_payloads(&fixture),
-        );
+        let rust = run(fixture.request("thread_id"), &fixture_payloads(&fixture));
         for (index, want) in python.iter().enumerate() {
             match rust.get(index) {
                 Some(got) if got == want => {}
@@ -113,13 +117,10 @@ fn every_fixture_prints_what_the_python_client_prints_then_a_done() {
 #[test]
 fn every_fixture_writes_what_the_python_client_writes_in_plain_format() {
     let mut problems = Vec::new();
-    for fixture in fixtures() {
+    for fixture in corpus::streams() {
         let python: Value =
             serde_json::from_str(&generated(&fixture, "oneshot-plain.json")).expect("JSON");
-        let rust = run_plain(
-            &request_text(&fixture, "thread_id"),
-            &fixture_payloads(&fixture),
-        );
+        let rust = run_plain(fixture.request("thread_id"), &fixture_payloads(&fixture));
         for (stream, got) in [("stdout", &rust.stdout), ("stderr", &rust.stderr)] {
             if python[stream].as_str() != Some(got.as_str()) {
                 problems.push(format!(

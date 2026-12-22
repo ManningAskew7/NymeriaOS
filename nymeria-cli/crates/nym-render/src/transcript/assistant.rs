@@ -14,12 +14,12 @@ use std::time::Duration;
 
 use nym_core::row::{Attrs, Row, Span, Style};
 use nym_core::state::{AssistantMessage, Step, ToolStatus, ToolStep, UPDATE_LABEL};
-use nym_core::text;
+use nym_core::text::{self, one_line, truncate};
 
 use super::tool_row::tool_row;
 use super::{Kind, Lead, Sink, Spacing, TranscriptCtx, tools_reloaded};
 use crate::markdown::{MarkdownStream, RenderCtx};
-use crate::plain::{collapse, fit_row, indented_block, truncate};
+use crate::plain::{fit_row, indented_block};
 
 /// How far one reply was handed out.
 #[derive(Default)]
@@ -372,7 +372,7 @@ fn dispatch(message: &AssistantMessage, open: bool, ctx: &TranscriptCtx<'_>) -> 
         return block;
     };
     let width = ctx.render.width.max(1);
-    let label = truncate(&collapse(&dispatch.label()), width.saturating_sub(2).max(1));
+    let label = truncate(&one_line(&dispatch.label()), width.saturating_sub(2).max(1));
     let style = Style::fg(ctx.render.theme.assistant_header).attr(Attrs::BOLD);
     let row = vec![fit_row(
         [Span::plain("  "), Span::styled(label, style)],
@@ -499,7 +499,7 @@ fn reasoning_row(row: Row, bar: &str, style: Style, width: usize) -> Row {
 fn thinking_preview(source: &str, closed: bool, ctx: &TranscriptCtx<'_>) -> Block {
     let width = ctx.render.width.max(1);
     let budget = thinking_width(ctx);
-    let folded = collapse(source);
+    let folded = one_line(source);
     let preview = if folded.is_empty() {
         "...".to_owned()
     } else if folded.ends_with("...") {

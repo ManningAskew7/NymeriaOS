@@ -1,5 +1,5 @@
-//! The composer as live rows (m2 plan, Slice R item 1): the Python client's
-//! look (rules in `input_border`, the bold `› ` glyph colored by the prompt
+//! The composer as live rows (`PLAN.md` 4.6): the Python client's look
+//! (rules in `input_border`, the bold `› ` glyph colored by the prompt
 //! state, continuation rows indented by the glyph), the ASCII fallback, the
 //! marks of text scrolled out of view, the reverse search label, and at
 //! every width from 1 to 200 rows that never overflow with the caret inside.

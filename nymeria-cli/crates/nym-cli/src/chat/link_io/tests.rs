@@ -8,10 +8,9 @@ use nym_testkit::backend::{MockBackend, Reply};
 use sha2::Digest as _;
 
 use super::*;
+use crate::test_backend::{HEALTH, ME};
 use crate::test_dir::TestDir;
 
-const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.8"}"#;
-const ME: &str = r#"{"id": "sam", "display_name": "Sam", "role": "admin"}"#;
 const TOKEN: &str = "nym_typed_secret";
 /// Lists no token matching: the exchange is skipped with a warning, which
 /// is all these tests need of it (its own tests are `login.rs`'s).
@@ -31,9 +30,7 @@ impl Scratch {
 }
 
 fn backend() -> MockBackend {
-    let backend = MockBackend::start();
-    backend.respond("GET", "/health", Reply::json(200, HEALTH));
-    backend.respond("GET", "/me", Reply::json(200, ME));
+    let backend = crate::test_backend::backend();
     backend.respond("GET", "/me/tokens", Reply::json(200, NO_TOKENS));
     backend
 }

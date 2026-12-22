@@ -6,10 +6,12 @@
 //! [`pty::PtySession`] runs the real binary on a pseudo terminal and mirrors
 //! its output into such an emulator. [`backend::MockBackend`] answers the
 //! client's requests; [`payloads`] builds what it sends for the feed, a
-//! thread's status and history, and a turn's attach stream.
+//! thread's status and history, and a turn's attach stream. [`corpus`] reads
+//! the recorded turns, catalogs and forms every client is held to.
 //! [`script::executable`] writes a stand-in for a program the client starts.
 
 pub mod backend;
+pub mod corpus;
 pub mod emu;
 pub mod payloads;
 pub mod pty;

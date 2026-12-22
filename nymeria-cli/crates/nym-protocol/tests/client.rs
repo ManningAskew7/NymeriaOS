@@ -1,6 +1,5 @@
-//! The API client against the mock backend, one group per expected
-//! behavior of milestone 1 (P1 to P9 in the milestone plan), then the calls
-//! milestone 2 adds (rejoining a turn, the feed, `cli_config` answers).
+//! The API client against the mock backend, one group per behavior (P1 to
+//! P9), then rejoining a turn, the feed and `cli_config` answers.
 
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -12,9 +11,8 @@ use nym_protocol::{
     MIN_BACKEND_VERSION, Payload, StopStatus, StreamItem, TurnState, VersionWarning, Withdrawal,
     client_id,
 };
-use nym_testkit::backend::{
-    EventScript, LiveStream, MockBackend, RecordedRequest, Reply, corpus_stream, corpus_streams_dir,
-};
+use nym_testkit::backend::{EventScript, LiveStream, MockBackend, RecordedRequest, Reply};
+use nym_testkit::corpus;
 use serde_json::Value;
 
 const OK: &str = r#"{"status": "ok", "version": "0.2.0-beta.8", "configured": true}"#;
@@ -60,16 +58,11 @@ fn texts(items: &[StreamItem]) -> Vec<&str> {
         .collect()
 }
 
-/// The payload texts of a fixture, cut from the file as the corpus README
-/// defines it (the bytes after `"data":` up to the line's final `}`).
+/// The payload texts of a fixture.
 fn fixture_payloads(id: &str) -> Vec<String> {
-    std::fs::read_to_string(corpus_stream(id).join("stream.jsonl"))
-        .unwrap()
-        .lines()
-        .map(|line| {
-            let start = line.find("\"data\":").unwrap() + "\"data\":".len();
-            line[start..].strip_suffix('}').unwrap().to_owned()
-        })
+    corpus::lines(corpus::stream(id).join("stream.jsonl"))
+        .into_iter()
+        .map(|line| line.payload)
         .collect()
 }
 
@@ -493,26 +486,21 @@ async fn a_refused_claim_is_the_servers_rejection() {
 async fn every_corpus_stream_arrives_payload_by_payload_byte_exactly_with_its_seq() {
     let backend = MockBackend::start();
     let client = client(&backend);
-    let mut ids: Vec<String> = std::fs::read_dir(corpus_streams_dir())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    ids.sort();
-    let recorded = ids
+    let fixtures = corpus::streams();
+    let ids: Vec<&String> = fixtures.iter().map(|fixture| &fixture.id).collect();
+    let recorded = fixtures
         .iter()
-        .filter(|id| {
-            let meta = std::fs::read_to_string(corpus_stream(id).join("meta.json")).unwrap();
-            meta.contains(r#""source": "recorded""#)
-        })
+        .filter(|fixture| fixture.meta["source"] == "recorded")
         .count();
     assert!(recorded >= 3, "at least three recorded fixtures: {ids:?}");
 
-    for id in &ids {
-        let script = EventScript::from_fixture(corpus_stream(id)).unwrap();
+    for fixture in &fixtures {
+        let id = &fixture.id;
+        let script = EventScript::from_fixture(&fixture.dir).unwrap();
         backend.respond("POST", "/chat", Reply::events(script));
         let (items, end) = drain(&mut client.chat("thread-1", "hi").await.unwrap()).await;
         assert!(end.is_ok(), "{id} ends cleanly: {end:?}");
-        let expected = fixture_payloads(id);
+        let expected: Vec<&str> = fixture.lines.iter().map(|line| &*line.payload).collect();
         assert!(
             texts(&items) == expected,
             "{id}: payload bytes differ from the file"
@@ -575,7 +563,7 @@ async fn seq_is_read_only_from_a_whole_number_seq_field_and_text_is_never_touche
 #[tokio::test]
 async fn a_stream_cut_mid_payload_is_a_transport_failure_and_the_fragment_is_never_handed_out() {
     let backend = MockBackend::start();
-    let script = EventScript::from_fixture(corpus_stream("tool-call"))
+    let script = EventScript::from_fixture(corpus::stream("tool-call"))
         .unwrap()
         .cut_after(3, 20);
     backend.respond("POST", "/chat", Reply::events(script));
@@ -603,7 +591,7 @@ async fn a_stream_cut_mid_payload_is_a_transport_failure_and_the_fragment_is_nev
 #[tokio::test]
 async fn a_connection_dropped_between_payloads_is_a_transport_failure() {
     let backend = MockBackend::start();
-    let script = EventScript::from_fixture(corpus_stream("plain-reply"))
+    let script = EventScript::from_fixture(corpus::stream("plain-reply"))
         .unwrap()
         .drop_after(2);
     backend.respond("POST", "/chat", Reply::events(script));
@@ -1041,7 +1029,7 @@ async fn health_returns_the_version_and_an_older_backend_gives_one_warning() {
 
 #[tokio::test]
 async fn history_hands_out_each_message_as_the_server_wrote_it() {
-    let dir = corpus_stream("resume-thinking-tool");
+    let dir = corpus::stream("resume-thinking-tool");
     let file = std::fs::read_to_string(dir.join("history.json")).unwrap();
     let expected: Value = serde_json::from_str(&file).unwrap();
     let backend = MockBackend::start();
@@ -1069,7 +1057,7 @@ async fn history_hands_out_each_message_as_the_server_wrote_it() {
     );
 }
 
-// Review round 1: the request lifecycle.
+// The request lifecycle.
 
 fn bounded_client(backend: &MockBackend, change: impl FnOnce(&mut ClientConfig)) -> Client {
     let mut config = config(backend.base_url());
@@ -1717,7 +1705,7 @@ fn each_process_has_its_own_client_id() {
     assert!(!ids.iter().any(|id| id == client_id()), "{ids:?}");
 }
 
-// Milestone 2: rejoining a turn, the account feed, `cli_config` answers.
+// Rejoining a turn, the account feed, `cli_config` answers.
 
 #[tokio::test]
 async fn attach_asks_for_the_turn_after_the_cursor_and_streams_it() {
@@ -1975,7 +1963,7 @@ async fn a_cli_config_answer_is_posted_as_given_to_the_commands_own_route() {
     assert_eq!(backend.requests().len(), 3, "nothing sent for a bad id");
 }
 
-// Milestone 3b: the calls of the client's own connection and file commands.
+// The calls of the client's own connection and file commands.
 
 #[tokio::test]
 async fn a_titled_claim_names_the_new_thread() {

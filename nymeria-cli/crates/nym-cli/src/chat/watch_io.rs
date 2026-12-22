@@ -2,9 +2,10 @@
 //! out off the loop: status reads after their wait, the streams of turns
 //! this client did not start (`turn_io::watch`, keyed by the watcher's
 //! ticket), history reads, the pending prompt lists, and answers over REST.
-//! Every answer comes back as a [`Heard`]; without a connection each one
-//! comes back at once as a failure, so nothing waits on a request never
-//! made.
+//! Every answer comes back as a [`Heard`], also without a connection, so
+//! nothing waits on a request never made: a status read answers after its
+//! wait that it found nothing, the prompt lists come back empty, and every
+//! other request fails at once.
 
 use nym_core::prompt::{Answer, Prompt, Sent};
 use nym_core::watch::{Status, Ticket, TurnView};
@@ -73,15 +74,7 @@ pub fn carry(
         (WatchEffect::Reopen { thread_id }, client) => {
             tokio::spawn(async move {
                 let answer = match client {
-                    Some(client) => {
-                        let thread = ThreadRef {
-                            id: thread_id,
-                            title: String::new(),
-                            updated_at: String::new(),
-                            created_at: String::new(),
-                        };
-                        loader::open(&client, thread).await
-                    }
+                    Some(client) => loader::open(&client, ThreadRef::unlisted(thread_id)).await,
                     None => Err(NOT_CONNECTED.to_owned()),
                 };
                 send(Heard::Reopened(Box::new(answer)));

@@ -1,6 +1,9 @@
-//! Milestone 3b lane B in the session: `/login`, `/logout`, `/reconnect`,
-//! `/account switch`, `/export`, `/import`, `/artifacts open|download`,
-//! `/doctor terminal|api`. The ids are the lane report's behaviors.
+//! The connection and file commands in the session: `/login`, `/logout`,
+//! `/reconnect`, `/account switch`, `/export`, `/import`, `/artifacts
+//! open|download`, `/doctor terminal|api`. The letters over the groups (L
+//! login, O logout, R reconnect, W account switch, E export, I import, A
+//! artifacts, D doctor) mark the same behaviors in the tests of the work
+//! itself (`chat/link_io/tests.rs`, `chat/file_io/tests.rs`).
 
 use nym_core::form::Form;
 use nym_core::state::{Artifact, CommandExchange, CommandLevel};
@@ -24,16 +27,6 @@ fn links(effects: &[Effect]) -> Vec<&Link> {
         .iter()
         .filter_map(|effect| match effect {
             Effect::Link(link) => Some(link),
-            _ => None,
-        })
-        .collect()
-}
-
-fn remembered(effects: &[Effect]) -> Vec<&str> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Remember(line) => Some(line.as_str()),
             _ => None,
         })
         .collect()

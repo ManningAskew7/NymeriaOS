@@ -1,4 +1,5 @@
-//! The reducer's invariants (S2 to S8, EB40), each on hand-built events.
+//! The reducer's invariants (S2 to S8, and EB40, behavior 40 of `PLAN.md`
+//! section 6), each on hand-built events.
 //!
 //! Assertions read the projection where it says what the user sees, and the
 //! session itself where the projection cannot (D14 keeps entries the
@@ -841,8 +842,8 @@ fn usage_saturates_instead_of_overflowing() {
     assert_eq!(usage(&session)["output"], json!(i64::MIN));
 }
 
-// Review round 1: each pins a behavior a source mutation could break
-// without any other test noticing.
+// Each pins a behavior a source mutation could break without any other test
+// noticing.
 
 #[test]
 fn reply_text_after_a_removed_duplicate_call_is_not_joined_to_an_error() {
@@ -1133,8 +1134,6 @@ fn output_after_an_error_stays_live_until_an_absorbed_message_closes_it() {
     assert_eq!(transcript(&session)[1]["status"], "complete");
     python_agrees(&session, "8b9562e09008ff23");
 }
-
-// Review round 1, second survey: each closes a mutant the first left alive.
 
 #[test]
 fn an_artifact_before_any_reply_opens_one_and_the_turn_streams() {

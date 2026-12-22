@@ -1,16 +1,15 @@
-//! T1: the mock backend serves corpus fixtures byte-exactly as SSE, honors
+//! The mock backend serves corpus fixtures byte-exactly as SSE, honors
 //! scaled delays, records every request, can drop the connection after N
 //! lines, and answers any route with a scripted status and body. Checked
 //! with a raw HTTP/1.1 client, so what is asserted is the bytes on the wire.
-//! Milestone 2 adds replies in order, the turn replay, and live streams.
+//! So are replies in order, the turn replay, and live streams.
 
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{
-    EventScript, LiveStream, MockBackend, OMITTED, Reply, corpus_stream, corpus_streams_dir,
-};
+use nym_testkit::backend::{EventScript, LiveStream, MockBackend, OMITTED, Reply};
+use nym_testkit::corpus;
 
 struct Connection {
     reader: BufReader<TcpStream>,
@@ -121,23 +120,22 @@ impl Connection {
 /// The frames a fixture must produce, taken from the file the way the corpus
 /// README defines it: the bytes after `"data":` up to the line's final `}`.
 fn expected_frames(id: &str) -> Vec<u8> {
-    let text = std::fs::read_to_string(corpus_stream(id).join("stream.jsonl")).unwrap();
-    let mut body = Vec::new();
-    for line in text.lines() {
-        let start = line.find("\"data\":").expect("a data key") + "\"data\":".len();
-        let payload = line[start..].strip_suffix('}').expect("a closing brace");
-        body.extend_from_slice(format!("data: {payload}\n\n").as_bytes());
-    }
-    body
+    corpus::lines(corpus::stream(id).join("stream.jsonl"))
+        .iter()
+        .flat_map(|line| format!("data: {}\n\n", line.payload).into_bytes())
+        .collect()
 }
 
 fn fixture_ids() -> Vec<String> {
-    let mut ids: Vec<String> = std::fs::read_dir(corpus_streams_dir())
-        .expect("the corpus directory")
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    ids.sort();
-    ids
+    corpus::entries("streams")
+        .iter()
+        .map(|dir| {
+            dir.file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
 }
 
 fn chat(backend: &MockBackend) -> (Response, Duration) {
@@ -154,7 +152,7 @@ fn every_corpus_fixture_is_served_byte_exactly_as_sse_frames() {
     assert!(ids.len() >= 14, "the corpus has its fixtures: {ids:?}");
     let backend = MockBackend::start();
     for id in ids {
-        let script = EventScript::from_fixture(corpus_stream(&id)).unwrap();
+        let script = EventScript::from_fixture(corpus::stream(&id)).unwrap();
         backend.respond("POST", "/chat", Reply::events(script));
         let (response, _) = chat(&backend);
         assert_eq!(response.status, 200, "{id}");
@@ -196,7 +194,7 @@ fn recorded_delays_are_multiplied_by_the_scale() {
         "three 200 ms gaps at scale 0.5: {halved:?}"
     );
 
-    let fixture = EventScript::from_fixture(corpus_stream("plain-reply")).unwrap();
+    let fixture = EventScript::from_fixture(corpus::stream("plain-reply")).unwrap();
     backend.respond("POST", "/chat", Reply::events(fixture.delay_scale(0.1)));
     let (_, scaled) = chat(&backend);
     // plain-reply records 1445 ms of gaps.
@@ -386,7 +384,7 @@ fn plain_replies_and_clean_streams_keep_the_connection_for_the_next_request() {
 #[test]
 fn drop_after_n_lines_closes_the_connection_without_the_last_chunk() {
     let backend = MockBackend::start();
-    let script = EventScript::from_fixture(corpus_stream("tool-call"))
+    let script = EventScript::from_fixture(corpus::stream("tool-call"))
         .unwrap()
         .drop_after(2);
     backend.respond("POST", "/chat", Reply::events(script));
@@ -496,7 +494,7 @@ fn a_held_stream_stays_open_until_the_backend_stops() {
 #[test]
 fn a_fixture_history_is_served_byte_exactly() {
     let backend = MockBackend::start();
-    let dir = corpus_stream("resume-plain-reply");
+    let dir = corpus::stream("resume-plain-reply");
     backend.respond(
         "GET",
         "/threads/thread-1/history",
@@ -516,7 +514,7 @@ fn a_fixture_history_is_served_byte_exactly() {
         response.body,
         std::fs::read(dir.join("history.json")).unwrap()
     );
-    assert!(Reply::history_fixture(corpus_stream("plain-reply")).is_err());
+    assert!(Reply::history_fixture(corpus::stream("plain-reply")).is_err());
 }
 
 fn split_frames(body: &[u8]) -> Vec<Vec<u8>> {

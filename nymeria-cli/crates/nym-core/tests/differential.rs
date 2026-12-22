@@ -18,10 +18,10 @@ use nym_core::state::{
     AssistantMessage, Entry, MessageStatus, Session, Step, ToolStatus, ToolStep, TurnStatus,
 };
 use nym_core::turn::{Ending, StreamEnd, TurnStream};
+use nym_testkit::corpus::BASE_URL;
 use serde_json::Value;
 
 const THREAD: &str = "thread-1";
-const BASE_URL: &str = "http://conformance.invalid";
 
 fn cases() -> Vec<Value> {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/differential/cases.json");

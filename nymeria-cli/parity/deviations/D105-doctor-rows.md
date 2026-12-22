@@ -2,7 +2,7 @@
 
 - **Area:** Commands
 - **Status:** implemented
-- **State:** Milestone 3b, lane B. `nym-cli` `chat/model/doctor.rs`, `chat/mod.rs` (`Effect::Health`, the timing); `nym-term` `caps.rs` (`program_name`). Tests: `chat/model/tests/lane.rs` (`doctor_terminal_says_what_was_detected_and_asks_nothing`, `doctor_api_times_health_and_never_shows_the_token`), `caps.rs` (`the_program_is_named_from_the_environment`), `tests/link_pty.rs`.
+- **State:** Milestone 3b, lane B. `nym-cli` `chat/model/doctor.rs`, `chat/mod.rs` (`Effect::Health`, the timing); `nym-term` `caps.rs` (`program_name`). Tests: `chat/model/tests/link_and_files.rs` (`doctor_terminal_says_what_was_detected_and_asks_nothing`, `doctor_api_times_health_and_never_shows_the_token`), `caps.rs` (`the_program_is_named_from_the_environment`), `tests/link_pty.rs`.
 
 ## Python client
 

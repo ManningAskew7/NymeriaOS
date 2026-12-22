@@ -1,30 +1,11 @@
-//! State hints (`data.state`) against the Python client's
-//! `apply_state_hints`: the shared form fixtures record the client actions
-//! Python dispatches for each response, and the hints read here must name
-//! the same actions in the same order (EB23 and EB24, the logic side).
-
-use std::path::{Path, PathBuf};
+//! State hints (`data.state`) against the Python client's `apply_state_hints`:
+//! the shared form fixtures record the client actions Python dispatches for
+//! each response, and the hints read here must name the same actions in the
+//! same order.
 
 use nym_core::hints::{self, Hint};
+use nym_testkit::corpus;
 use serde_json::{Value, json};
-
-fn fixtures() -> Vec<(String, Value)> {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../conformance/cli/forms/fixtures");
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-        .expect("the fixtures directory")
-        .map(|entry| entry.expect("an entry").path())
-        .collect();
-    paths.sort();
-    paths
-        .into_iter()
-        .map(|path| {
-            let value: Value =
-                serde_json::from_str(&std::fs::read_to_string(&path).expect("readable"))
-                    .expect("valid JSON");
-            (path.display().to_string(), value)
-        })
-        .collect()
-}
 
 /// A hint as the Python client's dispatch action.
 fn action(hint: &Hint) -> Value {
@@ -49,7 +30,7 @@ fn action(hint: &Hint) -> Value {
 #[test]
 fn every_response_gives_the_actions_the_python_client_dispatches() {
     let mut with_hints = 0;
-    for (name, fixture) in fixtures() {
+    for (name, fixture) in corpus::json_files("forms/fixtures") {
         let expected = &fixture["expected"];
         let held = expected
             .get("rust")

@@ -1,6 +1,6 @@
-//! The client's own look and session commands (milestone 3b, lane A):
-//! `/theme`, `/toolicon`, `/statusbar`, `/details`, `/copy`, `/transcript`.
-//! The ids (T1, S4, ...) are the expected behaviors of the lane's report.
+//! The client's own look and session commands: `/theme`, `/toolicon`,
+//! `/statusbar`, `/details`, `/copy`, `/transcript`. The ids over the tests
+//! (T1, S4, ...) only number each command's behaviors.
 
 use nym_core::row::Color;
 use nym_core::state::{
@@ -436,7 +436,6 @@ fn a_bad_status_bar_argument_changes_nothing() {
 
 #[test]
 fn a_typed_script_segment_is_saved_with_the_whole_rest_as_its_command() {
-    // Milestone 5, S1.
     let mut chat = session();
     let said = save(
         &mut chat,

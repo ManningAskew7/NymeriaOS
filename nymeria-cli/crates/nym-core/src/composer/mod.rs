@@ -6,8 +6,7 @@
 //! panel owns (slash panel and form list arrows, Tab, Enter on a panel row,
 //! form step crossing at the buffer's edges), passes the rest to
 //! [`Composer::apply`], and acts on the [`Outcome`]. Mapping every key, even
-//! the intercepted ones, is what ends a Ctrl+X chord prefix; an app that
-//! swallows a key without mapping it calls [`Composer::clear_chord`].
+//! the intercepted ones, is what ends a Ctrl+X chord prefix.
 //! [`Composer::browsing_history`], [`Composer::caret`] and [`Composer::text`]
 //! answer the conditions the panel bindings test. Each frame it draws
 //! [`layout`] of [`Composer::layout_request`] into the footer.
@@ -67,7 +66,7 @@ pub use paste::{MAX_CHARS as PASTE_MAX_CHARS, MAX_LINES as PASTE_MAX_LINES};
 
 use buffer::{Buffer, KillRing, WordKind};
 pub(crate) use clean::clean;
-use draft::restorable;
+use draft::{BETWEEN, restorable};
 use history::{Search, Walk};
 use keymap::Keymap;
 
@@ -347,7 +346,7 @@ impl Composer {
             return shown.clone();
         }
         let end = draft.text().len();
-        draft.replace_range(end..end, &format!("\n---\n{}", shown.full()));
+        draft.replace_range(end..end, &format!("{BETWEEN}{}", shown.full()));
         draft
     }
 
@@ -388,13 +387,13 @@ impl Composer {
         let draft = self.buffer.text();
         let end = draft.len();
         if draft.trim().is_empty() {
-            let text = texts.join("\n---\n");
+            let text = texts.join(BETWEEN);
             self.buffer.replace_all(&text, text.len());
         } else {
             // Added below the draft, which keeps its pastes whole; the
             // caret ends after it.
             self.buffer
-                .replace_range(end..end, &format!("\n---\n{}", texts.join("\n---\n")));
+                .replace_range(end..end, &format!("{BETWEEN}{}", texts.join(BETWEEN)));
         }
         texts.len()
     }
@@ -458,12 +457,6 @@ impl Composer {
     /// through here, intercepted or not: that is what ends a Ctrl+X prefix.
     pub fn map(&mut self, key: Key) -> Action {
         self.keymap.map(key)
-    }
-
-    /// Forgets a pending Ctrl+X prefix, for a key the app consumed without
-    /// calling [`Self::map`].
-    pub fn clear_chord(&mut self) {
-        self.keymap.clear();
     }
 
     /// Maps a key and applies it.

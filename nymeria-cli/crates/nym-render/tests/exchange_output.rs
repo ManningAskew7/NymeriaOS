@@ -1,9 +1,8 @@
-//! Command exchanges in the transcript (plan m3, expected behaviors 13 to 15
-//! and 27): the typed line echoed, the output in the command voice the
-//! Python client's `rendering/command_output.py` draws (deviation D90 for
-//! where it differs), the client's notes dim under it, one blank row
-//! between it and what follows; no server text reaching the terminal raw,
-//! and every row fitting at every width.
+//! Command exchanges in the transcript: the typed line echoed, the output in
+//! the command voice the Python client's `rendering/command_output.py` draws
+//! (deviation D90 for where it differs), the client's notes dim under it, one
+//! blank row between it and what follows; no server text reaching the terminal
+//! raw, and every row fitting at every width.
 //!
 //! The Python references below were taken by running the Python client's
 //! `RichConsoleCommandOutputSink` on the same text at width 40.

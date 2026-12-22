@@ -1,7 +1,7 @@
-//! The steering machine against the plan's expected behaviors (milestone 4,
-//! Q1 to Q9 and S1 to S6), one race or rule per test. The shared queue
-//! scripts (`conformance/cli/queues/`) pin the same rules against the
-//! Python client as well; these tests read the machine's own effects.
+//! The steering machine's rules for queued messages (Q1 to Q9) and stops
+//! (S1 to S6), one race or rule per test. The shared queue scripts
+//! (`conformance/cli/queues/`) pin the same rules against the Python client
+//! as well; these tests read the machine's own effects.
 
 use super::*;
 use crate::event::parse;
@@ -1179,8 +1179,8 @@ fn the_users_stop_is_out_until_answered_and_a_switch_ends_it() {
     assert!(machine.stop_answered(ticket, stopping(&[])).is_empty());
 }
 
-// Plan-m5 W11: a turn this client did not start, on screen, is steered and
-// stopped like an own one.
+// A turn this client did not start, on screen, is steered and stopped like
+// an own one (D136).
 
 /// A machine with a turn started elsewhere on screen.
 fn watching() -> Steering {

@@ -131,26 +131,13 @@ pub struct ThreadSummary {
     /// Empty when the thread has no title of its own.
     #[serde(deserialize_with = "lenient")]
     pub title: String,
-    /// How the title was set: `default`, `auto`, `user`, `callable`, ...
-    #[serde(deserialize_with = "lenient")]
-    pub title_source: String,
     #[serde(deserialize_with = "lenient")]
     pub pinned: bool,
-    #[serde(deserialize_with = "lenient")]
-    pub platform: String,
     /// ISO 8601 text as the server wrote it.
     #[serde(deserialize_with = "lenient")]
     pub created_at: Option<String>,
     #[serde(deserialize_with = "lenient")]
     pub updated_at: Option<String>,
-    #[serde(deserialize_with = "lenient")]
-    pub callable: bool,
-    /// A platform thread (Discord channel, Telegram group) the bots drive.
-    #[serde(deserialize_with = "lenient")]
-    pub shared: bool,
-    /// Found through leftover resources rather than ownership.
-    #[serde(deserialize_with = "lenient")]
-    pub recovered: bool,
 }
 
 #[derive(Deserialize)]
@@ -217,8 +204,6 @@ pub struct ThreadOverview {
     #[serde(deserialize_with = "lenient")]
     pub thread: Section,
     #[serde(deserialize_with = "lenient")]
-    pub status: Section,
-    #[serde(deserialize_with = "lenient")]
     pub context: Section,
     #[serde(deserialize_with = "lenient")]
     pub config_summary: Section,
@@ -229,15 +214,11 @@ pub struct ThreadOverview {
     #[serde(deserialize_with = "lenient")]
     pub tools: Section,
     #[serde(deserialize_with = "lenient")]
-    pub mcp: Section,
-    #[serde(deserialize_with = "lenient")]
     pub skills: Section,
     #[serde(deserialize_with = "lenient")]
     pub todos: Section,
     #[serde(deserialize_with = "lenient")]
     pub triggers: Section,
-    #[serde(deserialize_with = "lenient")]
-    pub chat_apps: Section,
     #[serde(deserialize_with = "lenient")]
     pub user: Section,
     /// Sections the server could not build, with its reason for each.
@@ -249,8 +230,6 @@ pub struct ThreadOverview {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ThreadStatus {
-    #[serde(deserialize_with = "lenient")]
-    pub thread_id: String,
     /// Opaque marker of the latest checkpoint.
     #[serde(deserialize_with = "lenient")]
     pub revision: Option<String>,
@@ -280,8 +259,6 @@ pub struct TurnStatus {
     pub holder_kind: String,
     #[serde(deserialize_with = "lenient")]
     pub source_label: Option<String>,
-    #[serde(deserialize_with = "lenient")]
-    pub user_message_internal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -319,16 +296,11 @@ impl From<String> for TurnState {
 pub struct StopOutcome {
     #[serde(deserialize_with = "lenient")]
     pub status: StopStatus,
-    /// Who held the thread when the stop arrived.
-    #[serde(deserialize_with = "lenient")]
-    pub holder: Option<String>,
     #[serde(deserialize_with = "lenient")]
     pub held_seconds: f64,
     /// Queued messages handed back instead of discarded, oldest first.
     #[serde(deserialize_with = "lenient_list")]
     pub restored_prompts: Vec<RestoredPrompt>,
-    #[serde(deserialize_with = "lenient")]
-    pub message: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -365,8 +337,6 @@ pub struct RestoredPrompt {
     pub text: String,
     #[serde(deserialize_with = "lenient")]
     pub prompt_id: Option<String>,
-    #[serde(deserialize_with = "lenient")]
-    pub source_label: Option<String>,
     /// The account that queued it: a stop hands back every user's queued
     /// messages, not only this client's.
     #[serde(deserialize_with = "lenient")]

@@ -163,18 +163,10 @@ impl TurnStream {
                 return Ending::Finished;
             }
             if let Some(dispatched_to) = &self.dispatched_to {
-                return Ending::LocalDone(Parsed {
-                    thread_id: Some(self.thread_id.clone()),
-                    seq: None,
-                    event: Event::Done {
-                        context_stats: JsonMap::new(),
-                        model: String::new(),
-                        title: String::new(),
-                        status: "complete".to_owned(),
-                        tool_call_count: None,
-                        dispatched_to: dispatched_to.clone(),
-                    },
-                });
+                return Ending::LocalDone(Parsed::local_done(
+                    &self.thread_id,
+                    dispatched_to.clone(),
+                ));
             }
         }
         // A clean end without a terminal on a turn this request held: the
@@ -200,19 +192,7 @@ impl TurnStream {
     }
 
     fn error(&self, content: &str, code: &str, details: JsonMap) -> Parsed {
-        error(&self.thread_id, content, code, details)
-    }
-}
-
-fn error(thread_id: &str, content: &str, code: &str, details: JsonMap) -> Parsed {
-    Parsed {
-        thread_id: Some(thread_id.to_owned()),
-        seq: None,
-        event: Event::Error {
-            content: content.to_owned(),
-            code: code.to_owned(),
-            details,
-        },
+        Parsed::error(&self.thread_id, content, code, details)
     }
 }
 
@@ -221,7 +201,7 @@ fn lost(thread_id: &str, content: &str, api_url: &str, cause: &str) -> Parsed {
     let mut details = JsonMap::new();
     details.insert("api_url".to_owned(), Value::String(api_url.to_owned()));
     details.insert("cause".to_owned(), Value::String(cause.to_owned()));
-    error(thread_id, content, "turn_lost", details)
+    Parsed::error(thread_id, content, event::code::TURN_LOST, details)
 }
 
 /// What `GET /threads/{id}/status` said, as far as rejoining reads it.

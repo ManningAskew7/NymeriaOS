@@ -24,7 +24,7 @@ use nym_core::state::CommandLevel;
 use nym_core::text;
 
 use crate::markdown::{MarkdownStream, RenderCtx};
-use crate::plain::{fit_row, wrap_ranges};
+use crate::plain::{TAB_STOP, expand_span_tabs, fit_row, wrap_ranges};
 use crate::theme::Theme;
 
 /// The output of a command, without the blank row that ends an exchange.
@@ -209,7 +209,7 @@ fn verbatim_rows(line: &str, ctx: &RenderCtx<'_>) -> Vec<Row> {
 /// blank row.
 fn gutter_rows(lead: Span, spans: Vec<Span>, width: usize) -> Vec<Row> {
     let width = width.max(1);
-    let spans = expand_span_tabs(spans);
+    let spans = expand_span_tabs(spans, TAB_STOP);
     let line: String = spans.iter().map(|span| span.text.as_str()).collect();
     let mut rows = Vec::new();
     for range in wrap_ranges(&line, width.saturating_sub(2).max(1)) {
@@ -237,32 +237,6 @@ fn gutter_rows(lead: Span, spans: Vec<Span>, width: usize) -> Vec<Row> {
         rows.push(fit_row([lead], width));
     }
     rows
-}
-
-/// Tabs to spaces up to the next stop of eight columns, counted across the
-/// spans from the start of the line.
-fn expand_span_tabs(spans: Vec<Span>) -> Vec<Span> {
-    if !spans.iter().any(|span| span.text.contains('\t')) {
-        return spans;
-    }
-    let mut column = 0;
-    spans
-        .into_iter()
-        .map(|span| {
-            let mut out = String::with_capacity(span.text.len());
-            for grapheme in text::graphemes(&span.text) {
-                if grapheme == "\t" {
-                    let pad = 8 - column % 8;
-                    out.extend(std::iter::repeat_n(' ', pad));
-                    column += pad;
-                } else {
-                    out.push_str(grapheme);
-                    column += text::width(grapheme);
-                }
-            }
-            Span { text: out, ..span }
-        })
-        .collect()
 }
 
 // ----- inline styling of one line ---------------------------------------- //

@@ -1,6 +1,6 @@
-//! Property tests: chunking independence (EB14), print-once, row hygiene
-//! and resume, over generated replies (the `grammar` module, ported from
-//! review round 1's differential search) and over the fixture replies.
+//! Property tests: chunking independence (EB14, behavior 14 of `PLAN.md`
+//! section 6), print-once, row hygiene and resume, over generated replies
+//! (the `grammar` module) and over the fixture replies.
 //!
 //! Failures are not persisted: a real regression becomes a named test in
 //! `regressions.rs`.

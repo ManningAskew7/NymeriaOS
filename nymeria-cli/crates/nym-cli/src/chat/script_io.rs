@@ -230,8 +230,7 @@ fn shell(command: &str) -> Option<Command> {
 }
 
 /// `cmd /C` with no window. It stops at the first line break, so a command
-/// of several lines shows nothing (Python runs one from a batch file;
-/// milestone 6).
+/// of several lines shows nothing (Python runs one from a batch file, D128).
 #[cfg(windows)]
 fn shell(command: &str) -> Option<Command> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -333,8 +332,8 @@ fn kill_group(id: u32) {
     }
 }
 
-/// Windows ends a command let go of (`kill_on_drop`); what the command
-/// started, and a panic, are milestone 6's.
+/// Windows ends a command let go of (`kill_on_drop`), not what the command
+/// started, and nothing after a panic (D128).
 #[cfg(not(unix))]
 fn kill_group(_: u32) {}
 

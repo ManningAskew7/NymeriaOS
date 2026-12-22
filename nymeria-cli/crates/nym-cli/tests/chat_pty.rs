@@ -1,5 +1,5 @@
 //! Chatting with the real binary in a pseudo-terminal, against the mock
-//! backend. The expected behaviors of the milestone 2 plan: the composer is
+//! backend (EBn is behavior n of `PLAN.md` section 6): the composer is
 //! there before the backend answers and what was typed early goes out in
 //! order (EB1, EB3); an idle session writes nothing (EB4); nothing is
 //! printed twice across commits, a replay and a resize (EB11, EB19); typing
@@ -8,26 +8,28 @@
 //! leaves (EB23); a paste is one edit (EB25); a dropped stream is rejoined
 //! (EB28) and a turn the backend lost is reported (EB29); the editor gets
 //! the whole terminal (EB43); every exit restores it (EB41, EB42); no
-//! alternate screen, no mouse (EB8). Milestone 4: a message sent during a
+//! alternate screen, no mouse (EB8). Then steering: a message sent during a
 //! turn goes into it and shows in the queued panel until the turn reads it
 //! (Q1, Q2), a stop or Down brings it back once (S1, S3), leaving during a
 //! turn asks and the answer can be kept (L1), a signal never asks (L2), and
 //! the leaving lines say what is still queued and what came back (L3).
 
+#![cfg(unix)]
+
 mod support;
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{
-    EventScript, Gate, LiveStream, MockBackend, QueuedStream, RecordedRequest, Reply,
-};
+use nym_testkit::backend::{EventScript, Gate, LiveStream, MockBackend, QueuedStream, Reply};
+use nym_testkit::corpus;
 use nym_testkit::pty::PtySession;
 use nym_testkit::script::executable;
 use serde_json::{Value, json};
 use support::{
-    IDLE_BAR, READY, WAIT, after_the_shell_line, assert_restored, fresh_home, home, leave, serve,
-    start_connected,
+    IDLE_BAR, READY, WAIT, after_the_shell_line, assert_restored, chat_messages, composer_text,
+    fresh_home, home, leave, requests, serve, start_connected, wait_until,
 };
 
 const CHAT: &str = "/chat";
@@ -56,55 +58,6 @@ fn turn(content: &str) -> Reply {
             .payload(Duration::ZERO, text(2, content))
             .payload(Duration::ZERO, done(3)),
     )
-}
-
-fn requests(backend: &MockBackend, method: &str, path: &str) -> Vec<RecordedRequest> {
-    backend
-        .requests()
-        .into_iter()
-        .filter(|request| request.method == method && request.path == path)
-        .collect()
-}
-
-/// The messages of the chat requests so far, in order.
-fn chat_messages(backend: &MockBackend) -> Vec<String> {
-    requests(backend, "POST", CHAT)
-        .iter()
-        .map(|request| {
-            let body: Value = serde_json::from_slice(&request.body).expect("a JSON body");
-            body["message"].as_str().expect("a message").to_owned()
-        })
-        .collect()
-}
-
-fn wait_until(what: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !ready() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(15));
-    }
-}
-
-/// The row the composer's text is on: the one between its two rules.
-fn composer_text(session: &PtySession) -> String {
-    let screen = session.emu().screen_text();
-    let is_rule = |row: &String| {
-        let row = row.trim_end();
-        row.chars().count() > 10 && row.chars().all(|c| c == '─')
-    };
-    let bottom = screen
-        .iter()
-        .rposition(is_rule)
-        .expect("the composer's bottom rule");
-    let top = screen[..bottom]
-        .iter()
-        .rposition(is_rule)
-        .expect("the composer's top rule");
-    screen[top + 1..bottom]
-        .iter()
-        .map(|row| row.trim_end().to_owned())
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// A session on the fixture thread, connected and at rest.
@@ -169,10 +122,7 @@ fn a_reply_is_printed_once_and_a_replay_prints_the_same_rows() {
     backend.respond(
         "POST",
         CHAT,
-        Reply::events(
-            EventScript::from_fixture(nym_testkit::backend::corpus_stream("tool-call"))
-                .expect("the fixture"),
-        ),
+        Reply::events(EventScript::from_fixture(corpus::stream("tool-call")).expect("the fixture")),
     );
     let mut session = open("once", &backend);
     session.send(b"run it\r");
@@ -1138,15 +1088,11 @@ fn sent_messages_and_commands_are_remembered_for_the_next_session() {
     let file = home("history").join("nym_history");
     let saved = std::fs::read_to_string(&file).expect("the history file");
     assert_eq!(saved, "\"remember this line\"\n\"/verbose on\"\n");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(&file)
-            .expect("the file")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
+    let mode = std::fs::metadata(&file)
+        .expect("the file")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
 
     // The next session recalls it with Up. (Not `open`: that would empty
     // the home.)
@@ -1418,7 +1364,6 @@ fn with_the_keep_policy_a_narrower_window_replays_nothing_and_up_follows_the_new
         1,
         "the keep policy printed nothing again"
     );
-
     // The draft wraps now: Up moves into its first row and does not recall
     // the history.
     session.send(b"\x1b[A");

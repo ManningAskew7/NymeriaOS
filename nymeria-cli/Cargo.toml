@@ -40,12 +40,17 @@ reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-n
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] } # ring, not aws-lc-rs (PLAN 4.8)
 sha2 = { version = "=0.11.3", default-features = false }
 # The data URLs of `POST /chat` attachments (nym-protocol) and their check in
-# the mock backend. Already in the build through reqwest and hyper-util, at
-# this version and these features, so it adds no crate.
+# the mock backend, and the clipboard sequence (nym-term). Already in the
+# build through reqwest and hyper-util, at this version and these features,
+# so it adds no crate.
 base64 = "=0.23.1"
 # NFKC for the command reading of the secret rule (nym-core `command`). Already
 # in the build through reqwest's URL parsing (idna), so it adds no crate.
 icu_normalizer = { version = "=2.4.0", default-features = false, features = ["compiled_data"] }
+# Unix system calls (each crate names the features it uses) and the Windows
+# console, both already in the build through crossterm.
+rustix = { version = "=1.1.6", default-features = false, features = ["std"] }
+crossterm_winapi = "=0.9.1"
 
 # Test only.
 alacritty_terminal = "=0.26.0"

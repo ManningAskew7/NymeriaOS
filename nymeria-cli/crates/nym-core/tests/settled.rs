@@ -6,8 +6,6 @@
 //! These read the whole transcript, including what the projection leaves
 //! out (the entries before a compaction notice, D14, and the turn summaries).
 
-mod common;
-
 use std::time::Duration;
 
 use nym_core::event::parse;
@@ -17,9 +15,8 @@ use nym_core::state::{
     TurnSummary,
 };
 use nym_core::turn::{Ending, StreamEnd, TurnStream};
+use nym_testkit::corpus::{self, Fixture};
 use serde_json::{Value, json};
-
-use common::{FIXTURE_BASE_URL, Fixture, fixtures, request_text};
 
 fn session(message: &str) -> Session {
     let mut session = Session::new(Some("thread-1".to_owned()));
@@ -60,15 +57,11 @@ fn live_part(entry: &Entry) -> Option<String> {
 /// Replays a fixture as `corpus.rs` does, calling `check` after the start,
 /// after every line and at the end.
 fn replay(fixture: &Fixture, mut check: impl FnMut(&Session, &str)) -> Session {
-    let thread_id = request_text(fixture, "thread_id");
-    let mut session = Session::new(Some(thread_id.clone()));
-    session.start_turn(
-        &request_text(fixture, "message"),
-        Vec::new(),
-        Duration::ZERO,
-    );
+    let thread_id = fixture.request("thread_id");
+    let mut session = Session::new(Some(thread_id.to_owned()));
+    session.start_turn(fixture.request("message"), Vec::new(), Duration::ZERO);
     check(&session, "start");
-    let mut protocol = TurnStream::new(&thread_id);
+    let mut protocol = TurnStream::new(thread_id);
     for (index, line) in fixture.lines.iter().enumerate() {
         if let Some(parsed) = protocol.accept(&line.payload) {
             session.apply(&parsed, Duration::ZERO);
@@ -79,7 +72,7 @@ fn replay(fixture: &Fixture, mut check: impl FnMut(&Session, &str)) -> Session {
         Ending::Finished => None,
         Ending::LocalDone(done) => Some(done),
         Ending::Recover { .. } => Some(protocol.turn_lost(
-            FIXTURE_BASE_URL,
+            corpus::BASE_URL,
             "chat stream ended without a terminal event",
         )),
     };
@@ -112,7 +105,7 @@ fn reply(session: &Session, index: usize) -> &nym_core::state::AssistantMessage 
 
 #[test]
 fn nothing_before_a_compaction_notice_stays_live_on_the_real_stream() {
-    let fixture = fixtures()
+    let fixture = corpus::streams()
         .into_iter()
         .find(|fixture| fixture.id == "compaction-auto-resume")
         .expect("the compaction fixture");
@@ -140,7 +133,7 @@ fn nothing_before_a_compaction_notice_stays_live_on_the_real_stream() {
 #[test]
 fn no_fixture_leaves_a_reply_streaming_once_its_turn_is_over() {
     let mut ended = 0;
-    for fixture in fixtures() {
+    for fixture in corpus::streams() {
         let session = replay(&fixture, |_, _| {});
         if !matches!(
             session.turn.status,
@@ -601,7 +594,7 @@ fn a_turn_joined_mid_way_has_an_outcome_and_no_duration() {
 
 #[test]
 fn an_errored_turn_summary_takes_the_figures_of_its_done() {
-    let fixture = fixtures()
+    let fixture = corpus::streams()
         .into_iter()
         .find(|fixture| fixture.id == "error-mid-turn")
         .expect("the error fixture");

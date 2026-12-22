@@ -13,13 +13,21 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep_until};
 
-/// The signals a terminal sends to everything in the foreground: while
-/// another program has the terminal they are that program's to act on.
-const INTERRUPT: u8 = 2;
+/// The signals listened for, by number.
+const HANGUP: u8 = 1;
+pub const INTERRUPT: u8 = 2;
 const QUIT: u8 = 3;
+#[cfg(unix)]
+const TERMINATE: u8 = 15;
 
-/// Whether `number` is one of the signals that go to whatever program has
-/// the terminal, by a key or by the terminal itself.
+/// The exit status of a process ended by a signal, as a shell gives it.
+pub const fn exit_status(number: u8) -> u8 {
+    128 + number
+}
+
+/// Whether `number` is one of the signals a terminal sends to everything in
+/// the foreground, by a key or by itself: while another program has the
+/// terminal they are that program's to act on.
 const fn is_the_terminals(number: u8) -> bool {
     matches!(number, INTERRUPT | QUIT)
 }
@@ -46,9 +54,7 @@ impl Guarded {
     /// it is ended from outside the session; it must not wait for anything.
     /// Not to be called on a runtime.
     pub fn install(clean_up: impl Fn() + Send + 'static) -> std::io::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = crate::app::runtime()?;
         let mut signals = {
             let _on = runtime.enter();
             Signals::install()?
@@ -68,7 +74,7 @@ impl Guarded {
                 nym_term::io::restore_or_give_up();
             }
             clean_up();
-            std::process::exit(128 + i32::from(number));
+            std::process::exit(i32::from(exit_status(number)));
         };
         std::thread::Builder::new()
             .name("signals".to_owned())
@@ -128,10 +134,10 @@ impl Signals {
     /// Resolves with the number of the signal that arrived.
     pub async fn next(&mut self) -> u8 {
         tokio::select! {
-            _ = self.terminate.recv() => 15,
-            _ = self.hangup.recv() => 1,
-            _ = self.interrupt.recv() => 2,
-            _ = self.quit.recv() => 3,
+            _ = self.terminate.recv() => TERMINATE,
+            _ = self.hangup.recv() => HANGUP,
+            _ = self.interrupt.recv() => INTERRUPT,
+            _ = self.quit.recv() => QUIT,
         }
     }
 }
@@ -186,14 +192,14 @@ enum Console {
 
 #[cfg(any(windows, test))]
 impl Console {
-    /// Ctrl+C is the interrupt (2) and Ctrl+Break the console's quit (3),
-    /// both of which a program the terminal was handed to receives too; a
-    /// closed window is a hangup (1).
+    /// Ctrl+C is the interrupt and Ctrl+Break the console's quit, both of
+    /// which a program the terminal was handed to receives too; a closed
+    /// window is a hangup.
     const fn number(self) -> u8 {
         match self {
-            Self::CtrlC => 2,
-            Self::CtrlBreak => 3,
-            Self::Close => 1,
+            Self::CtrlC => INTERRUPT,
+            Self::CtrlBreak => QUIT,
+            Self::Close => HANGUP,
         }
     }
 }

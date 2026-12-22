@@ -2,7 +2,7 @@
 
 - **Area:** Input
 - **Status:** implemented
-- **State:** Milestone 2; the interim lines about turns started elsewhere and queued messages went with milestones 5 (D06) and 4 (D122). `nym-cli` `chat/model.rs` (`Line::of`, `feed_event`), `chat/escape.rs` (`with_alt`). Tests: `chat/model/tests.rs` (`the_clients_own_commands`, `stop_at_rest_asks_the_backend_about_the_open_thread`, `an_error_on_the_feed_about_no_thread_is_said_once`, `alt_enter_that_arrives_in_two_pieces_is_a_new_line_not_a_submit`), `chat/escape.rs` tests.
+- **State:** Milestone 2; the interim lines about turns started elsewhere and queued messages went with milestones 5 (D06) and 4 (D122). `nym-cli` `chat/model/commands.rs` (`verbose`), `chat/model/feed.rs` (`feed_event`), `chat/escape.rs` (`with_alt`). Tests: `chat/model/tests.rs` (`the_clients_own_commands`, `stop_at_rest_asks_the_backend_about_the_open_thread`, `an_error_on_the_feed_about_no_thread_is_said_once`, `alt_enter_that_arrives_in_two_pieces_is_a_new_line_not_a_submit`), `chat/escape.rs` tests.
 
 ## Python client
 

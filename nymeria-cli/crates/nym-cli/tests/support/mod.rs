@@ -7,10 +7,14 @@
 #![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{LiveStream, MockBackend, RecordedRequest, Reply, corpus_stream};
+use nym_testkit::backend::{LiveStream, MockBackend, RecordedRequest, Reply};
+use nym_testkit::corpus;
+use nym_testkit::emu::Emu;
 use nym_testkit::pty::PtySession;
+use serde_json::Value;
 
 pub const NYM: &str = env!("CARGO_BIN_EXE_nym");
 pub const WAIT: Duration = Duration::from_secs(20);
@@ -45,7 +49,7 @@ pub fn serve(backend: &MockBackend) -> LiveStream {
     backend.respond(
         "GET",
         "/threads/thread-1/history",
-        Reply::history_fixture(corpus_stream("resume-plain-reply")).expect("the history fixture"),
+        Reply::history_fixture(corpus::stream("resume-plain-reply")).expect("the history fixture"),
     );
     backend.respond(
         "GET",
@@ -65,6 +69,23 @@ pub fn fresh_home(test: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create the test home");
     dir
+}
+
+/// What an empty home does not keep `nym` away from: the machine's own
+/// `nymeria` command, and a backend of its own on port 8000, which a hint or
+/// a failed start looks for (nothing can listen on port 1 here). Every
+/// launcher sets these, and a test that wants another value sets it after.
+pub const ISOLATION: [(&str, &str); 2] = [
+    ("NYMERIA_CLI_HELPER", "/nonexistent/nymeria"),
+    ("NYM_NEARBY_PORT", "1"),
+];
+
+/// `nym` outside any terminal, with `home` and [`ISOLATION`] for its whole
+/// environment.
+pub fn command(home: &Path) -> Command {
+    let mut command = Command::new(NYM);
+    command.env_clear().env("HOME", home).envs(ISOLATION);
+    command
 }
 
 /// The window title the shell has before the client starts.
@@ -113,11 +134,6 @@ pub fn start_line(
         ("NYMERIA_SERVICE_TOKEN", ""),
         ("NYMERIA_API_KEY", ""),
         ("API_PORT", ""),
-        // Never the machine's own `nymeria` command, nor a backend of its
-        // own on port 8000, which a hint would look for: nothing can listen
-        // on port 1 here.
-        ("NYMERIA_CLI_HELPER", "/nonexistent/nymeria"),
-        ("NYM_NEARBY_PORT", "1"),
         // Never the machine's clipboard: `/copy` goes through the terminal
         // only (on macOS `pbcopy` needs no display), and no display is
         // named. Nor the user's own settings.
@@ -127,6 +143,7 @@ pub fn start_line(
         ("STY", ""),
         ("NYM_PASTE_BURST", ""),
     ];
+    all.extend(ISOLATION);
     all.extend_from_slice(environment);
     let script = format!(
         "printf '\\033]0;{SHELL_TITLE}\\007before the client\\n'; {line}; echo \"exit=$?\"; stty -a"
@@ -167,7 +184,7 @@ pub fn wait_at_rest(session: &PtySession) {
 /// that opens it waits there for good.
 pub fn block(file: &Path) {
     let _ = std::fs::remove_file(file);
-    let made = std::process::Command::new("mkfifo")
+    let made = Command::new("mkfifo")
         .arg(file)
         .status()
         .expect("run mkfifo");
@@ -244,6 +261,68 @@ pub fn reply_rows(session: &PtySession) -> usize {
         .iter()
         .filter(|line| line.trim() == REPLY)
         .count()
+}
+
+/// Polls `ready` for [`WAIT`] at most.
+pub fn wait_until(what: &str, ready: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The composer's rows: the ones between its two rules. An open form's
+/// title stands on the upper one.
+pub fn composer_of(emu: &Emu) -> String {
+    let screen = emu.screen_text();
+    let is_rule = |row: &String| {
+        let row = row.trim_end();
+        row.chars().count() > 10 && row.chars().all(|c| c == '─')
+    };
+    let bottom = screen
+        .iter()
+        .rposition(is_rule)
+        .expect("the composer's bottom rule");
+    let top = screen[..bottom]
+        .iter()
+        .rposition(|row| row.starts_with('─'))
+        .expect("the composer's top rule");
+    screen[top + 1..bottom]
+        .iter()
+        .map(|row| row.trim_end().to_owned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// [`composer_of`] what the session shows now.
+pub fn composer_text(session: &PtySession) -> String {
+    composer_of(&session.emu())
+}
+
+/// The requests for `path` so far, in order.
+pub fn requests(backend: &MockBackend, method: &str, path: &str) -> Vec<RecordedRequest> {
+    backend
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == method && request.path == path)
+        .collect()
+}
+
+/// The JSON bodies of [`requests`].
+pub fn bodies(backend: &MockBackend, method: &str, path: &str) -> Vec<Value> {
+    requests(backend, method, path)
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).expect("a JSON body"))
+        .collect()
+}
+
+/// The messages of the chat requests so far, in order.
+pub fn chat_messages(backend: &MockBackend) -> Vec<String> {
+    bodies(backend, "POST", "/chat")
+        .iter()
+        .map(|body| body["message"].as_str().expect("a message").to_owned())
+        .collect()
 }
 
 pub fn writes(backend: &MockBackend) -> Vec<RecordedRequest> {

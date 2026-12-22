@@ -241,7 +241,7 @@ fn configured(line: &str, file: &Path) -> Command {
 #[cfg(all(test, unix))]
 mod tests {
     use std::sync::mpsc::{self, Sender};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
     use crate::test_dir::TestDir;
@@ -281,6 +281,16 @@ mod tests {
             let _ = asks.send(Ask::Kill);
             panic!("the pager did not end in time")
         })
+    }
+
+    /// Waits for `file`: a stand-in makes it once a signal would find it
+    /// ready for one.
+    fn made(file: &Path) {
+        let asked = Instant::now();
+        while !file.exists() {
+            assert!(asked.elapsed() < DEADLINE, "the pager never got going");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn run_to_end(pager: Pager, file: PathBuf) -> Ran {
@@ -419,13 +429,15 @@ mod tests {
     fn the_pager_is_the_process_waited_for_and_ends_when_asked() {
         // `exec` makes the shell become the pager: the pid is the pager's.
         let directory = TestDir::new("pager-end");
-        let marker = directory.join("ended");
+        let (ready, marker) = (directory.join("ready"), directory.join("ended"));
         let pager = Pager::Configured(format!(
-            "sh -c 'trap \"echo TERM > {}; exit 0\" TERM; while :; do sleep 0.05; done'",
-            marker.display()
+            "sh -c 'trap \"echo TERM > {}; exit 0\" TERM; echo > {}; \
+             while :; do sleep 0.05; done'",
+            marker.display(),
+            ready.display()
         ));
         let (asks, done) = start(pager, directory.join("file"));
-        std::thread::sleep(Duration::from_millis(200));
+        made(&ready);
         asks.send(Ask::End).expect("asked");
         let ran = ended(&asks, &done);
         assert_eq!(
@@ -446,10 +458,13 @@ mod tests {
     fn a_pager_that_ignores_the_ask_to_end_is_ended() {
         // It is then known to have left the terminal as it was.
         let directory = TestDir::new("pager-kill");
-        let pager =
-            Pager::Configured("sh -c 'trap \"\" TERM; while :; do sleep 0.05; done'".into());
+        let ready = directory.join("ready");
+        let pager = Pager::Configured(format!(
+            "sh -c 'trap \"\" TERM; echo > {}; while :; do sleep 0.05; done'",
+            ready.display()
+        ));
         let (asks, done) = start(pager, directory.join("file"));
-        std::thread::sleep(Duration::from_millis(200));
+        made(&ready);
         asks.send(Ask::End).expect("asked");
         assert!(
             done.recv_timeout(Duration::from_millis(500)).is_err(),

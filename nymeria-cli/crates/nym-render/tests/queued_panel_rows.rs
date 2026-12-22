@@ -1,8 +1,7 @@
-//! The queued panel (plan m4, lane A2; behavior Q9 on the drawing side), as
-//! the Python client's `rendering/queued_panel.py` draws it: up to three
-//! rows `queued N: text`, oldest first, each one line cut to the width,
-//! then `+K more queued`; the height the footer places it by; every row
-//! fits, carries no trailing space and no control text. With less room it
+//! The queued panel as the Python client's `rendering/queued_panel.py` draws
+//! it: up to three rows `queued N: text`, oldest first, each one line cut to
+//! the width, then `+K more queued`; the height the footer places it by; every
+//! row fits, carries no trailing space and no control text. With less room it
 //! lists fewer messages and keeps the count (D122).
 //!
 //! Failures are not persisted: a real regression becomes a named test.

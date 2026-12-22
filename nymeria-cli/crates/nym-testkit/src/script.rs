@@ -24,3 +24,14 @@ pub fn executable(path: &Path, text: &str) {
         .expect("run the shell");
     assert!(written.success(), "write {}", path.display());
 }
+
+/// Writes a stand-in for the install's own `nymeria` command at `path`: it
+/// keeps its arguments, one a line, in `<path>.args`, then runs `body`.
+///
+/// # Panics
+///
+/// Panics when it cannot be written.
+pub fn install_command(path: &Path, body: &str) {
+    let arguments = r#"printf '%s\n' "$@" > "$0.args""#;
+    executable(path, &format!("#!/bin/sh\n{arguments}\n{body}\n"));
+}

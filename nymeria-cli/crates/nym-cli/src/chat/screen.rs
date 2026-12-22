@@ -16,6 +16,7 @@ use nym_core::form::Input;
 use nym_core::row::Row;
 use nym_core::script::Snapshot;
 use nym_core::state::{CommandExchange, Entry, Notice, NoticeKind};
+use nym_core::text::{one_line, short_id};
 use nym_protocol::ThreadOverview;
 use nym_render::composer::{PromptState, composer_rows, composer_text_width};
 use nym_render::footer::{
@@ -26,7 +27,7 @@ use nym_render::queued_panel_rows;
 use nym_render::slash_panel::{slash_panel_rows, usage_hint_ghost};
 use nym_render::status::{Connection, Cwd, LastTurn, UsageFigures};
 use nym_render::{
-    BarCtx, OverviewSections, RenderCaps, RenderCtx, StatusInput, SyntectHighlighter,
+    BarCtx, OverviewSections, RenderCaps, RenderCtx, StatusInput, SyntectHighlighter, Theme,
     TranscriptCtx, TranscriptOptions, TranscriptView, WelcomeInfo, render_transcript, status_bar,
     welcome_panel,
 };
@@ -116,19 +117,6 @@ impl Screen {
         composer_text_width(self.width())
     }
 
-    fn transcript_ctx<'a>(&'a self, chat: &'a Chat) -> TranscriptCtx<'a> {
-        TranscriptCtx {
-            render: RenderCtx {
-                width: self.width(),
-                theme: &chat.theme,
-                caps: self.look.caps,
-                highlighter: &SyntectHighlighter,
-            },
-            options: &chat.options,
-            now: None,
-        }
-    }
-
     /// What the client says above the transcript: a line in the voice of a
     /// system notice, a command's answer as a command's output.
     fn note_rows(&self, chat: &Chat, note: &Note) -> Vec<Row> {
@@ -145,7 +133,14 @@ impl Screen {
                 ..CommandExchange::default()
             }),
         };
-        render_transcript(&[note], 1, &self.transcript_ctx(chat))
+        let ctx = transcript_ctx(
+            self.width(),
+            &chat.theme,
+            self.look.caps,
+            &chat.options,
+            None,
+        );
+        render_transcript(&[note], 1, &ctx)
     }
 
     fn welcome_rows(&self, chat: &Chat) -> Vec<Row> {
@@ -209,16 +204,13 @@ impl Screen {
         let hidden = self.hidden.min(chat.session.transcript.len());
         let entries = &chat.session.transcript[hidden..];
         let settled = chat.session.settled_len().saturating_sub(hidden);
-        let ctx = TranscriptCtx {
-            render: RenderCtx {
-                width: self.width(),
-                theme: &chat.theme,
-                caps: self.look.caps,
-                highlighter: &SyntectHighlighter,
-            },
-            options: &chat.options,
-            now: Some(now),
-        };
+        let ctx = transcript_ctx(
+            self.width(),
+            &chat.theme,
+            self.look.caps,
+            &chat.options,
+            Some(now),
+        );
         let frame = self.view.last_frame(entries, settled, &ctx);
         rows.extend(frame.committed);
         rows.extend(frame.live);
@@ -246,19 +238,11 @@ impl Screen {
             verbose: true,
             ..chat.options.clone()
         };
-        let ctx = TranscriptCtx {
-            render: RenderCtx {
-                width: self.width(),
-                theme: &chat.theme,
-                caps: RenderCaps {
-                    hyperlinks: false,
-                    ..self.look.caps
-                },
-                highlighter: &SyntectHighlighter,
-            },
-            options: &options,
-            now: None,
+        let caps = RenderCaps {
+            hyperlinks: false,
+            ..self.look.caps
         };
+        let ctx = transcript_ctx(self.width(), &chat.theme, caps, &options, None);
         let session = &chat.session;
         let info = TerminalInfo {
             hyperlinks: false,
@@ -391,17 +375,7 @@ impl Screen {
         let hidden = self.hidden.min(chat.session.transcript.len());
         let entries = &chat.session.transcript[hidden..];
         let settled = chat.session.settled_len().saturating_sub(hidden);
-        // Built here, field by field, so the view can be borrowed beside it.
-        let ctx = TranscriptCtx {
-            render: RenderCtx {
-                width,
-                theme: &theme,
-                caps: self.look.caps,
-                highlighter: &SyntectHighlighter,
-            },
-            options: &chat.options,
-            now: Some(now),
-        };
+        let ctx = transcript_ctx(width, &theme, self.look.caps, &chat.options, Some(now));
         let frame = self.view.frame_within(entries, settled, &ctx, budget);
 
         let region = live_region(
@@ -445,7 +419,7 @@ const APP_TITLE: &str = "Nymeria";
 pub fn window_title(chat: &Chat) -> String {
     let id = chat.thread.as_ref().map_or("", |thread| thread.id.as_str());
     thread_title(chat, overview_input(chat).thread)
-        .filter(|title| title != crate::threads::UNTITLED && title != id && *title != short(id))
+        .filter(|title| title != crate::threads::UNTITLED && title != id && *title != short_id(id))
         .unwrap_or_else(|| APP_TITLE.to_owned())
 }
 
@@ -465,13 +439,29 @@ fn thread_title(chat: &Chat, from_overview: Option<String>) -> Option<String> {
     [chat.title.clone(), from_overview, listed]
         .into_iter()
         .flatten()
-        .map(|title| nym_core::text::one_line(&title))
+        .map(|title| one_line(&title))
         .find(|title| !title.is_empty())
 }
 
-/// A thread's id as it is shown.
-fn short(id: &str) -> String {
-    id.chars().take(8).collect()
+/// How the transcript is drawn. It borrows nothing of the screen, whose view
+/// is borrowed beside it.
+fn transcript_ctx<'a>(
+    width: usize,
+    theme: &'a Theme,
+    caps: RenderCaps,
+    options: &'a TranscriptOptions,
+    now: Option<Duration>,
+) -> TranscriptCtx<'a> {
+    TranscriptCtx {
+        render: RenderCtx {
+            width,
+            theme,
+            caps,
+            highlighter: &SyntectHighlighter,
+        },
+        options,
+        now,
+    }
 }
 
 /// What the bars show: what the server said about the thread when it was
@@ -479,7 +469,7 @@ fn short(id: &str) -> String {
 fn status_input(chat: &Chat, cwd: Option<Cwd>, now: Duration) -> StatusInput {
     let mut input = overview_input(chat);
     input.thread = thread_title(chat, input.thread.take())
-        .or_else(|| chat.thread.as_ref().map(|thread| short(&thread.id)));
+        .or_else(|| chat.thread.as_ref().map(|thread| short_id(&thread.id)));
     if let Some(reasoning) = &chat.reasoning_hint {
         input.reasoning.clone_from(reasoning);
     }
@@ -576,6 +566,7 @@ mod tests {
     use nym_render::status::cli_config_command;
     use nym_term::caps::{Clipboard, TerminalInfo};
     use nym_term::engine::Size;
+    use nym_testkit::corpus;
     use nym_testkit::emu::Emu;
     use serde_json::json;
 
@@ -1214,18 +1205,12 @@ mod tests {
     }
 
     fn admin_catalog() -> nym_core::command::Catalog {
-        let path = nym_testkit::backend::corpus_commands_dir().join("catalog-admin.json");
-        let text = std::fs::read_to_string(path).expect("the recorded catalog");
-        let entries: Vec<serde_json::Value> = serde_json::from_str(&text).expect("a list");
-        nym_core::command::Catalog::new(&entries)
+        let entries = corpus::json("commands/catalog-admin.json");
+        nym_core::command::Catalog::new(entries.as_array().expect("a list"))
     }
 
     fn form_response(id: &str) -> nym_protocol::CommandOutcome {
-        let path = nym_testkit::backend::corpus_commands_dir()
-            .join("../forms/fixtures")
-            .join(format!("{id}.json"));
-        let text = std::fs::read_to_string(path).expect("the fixture");
-        let fixture: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        let fixture = corpus::json(format!("forms/fixtures/{id}.json"));
         serde_json::from_value(fixture["response"].clone()).expect("a command result")
     }
 

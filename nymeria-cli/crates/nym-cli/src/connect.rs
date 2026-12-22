@@ -11,7 +11,9 @@
 use nym_core::text::{one_line, sanitize, sentence};
 use nym_protocol::{Client, ClientConfig, Error, Health, Identity, VersionWarning};
 
-use crate::config::{CliConfig, Connection, Profile, Source, Sourced, save_active_profile};
+use crate::config::{
+    CliConfig, Connection, DEFAULT_USER, Profile, Source, Sourced, save_active_profile,
+};
 use crate::local_signin::{LocalSignIn, SignIn};
 use crate::login::{Place, Secret, may_not_act_as, no_answer, prove};
 use crate::nearby::same_place;
@@ -234,7 +236,7 @@ async fn saved_meanwhile(
     }
     let place = Place {
         api_url: saved.api_url.clone(),
-        user_id: acting_as(connection).unwrap_or("default").to_owned(),
+        user_id: acting_as(connection).unwrap_or(DEFAULT_USER).to_owned(),
     };
     let token = Sourced::new(Secret::new(saved.api_key.clone()), Source::Saved);
     let live = prove(&place, &token).await.ok()?;
@@ -277,7 +279,7 @@ fn not_signed_in(connection: &Connection) -> Problem {
 /// The user this connection acts as, when it is not the token's own.
 fn acting_as(connection: &Connection) -> Option<&str> {
     let user = &connection.user_id;
-    (user.source != Source::Default && user.value != "default").then_some(user.value.as_str())
+    (user.source != Source::Default && user.value != DEFAULT_USER).then_some(user.value.as_str())
 }
 
 fn client_for(connection: &Connection, token: Option<&str>) -> Result<Client, Problem> {
@@ -484,17 +486,7 @@ mod tests {
 
     use super::*;
     use crate::config::Sourced;
-
-    const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.8"}"#;
-    const ME: &str =
-        r#"{"id": "sam", "email": "sam@example.com", "display_name": "Sam", "role": "user"}"#;
-
-    fn backend() -> MockBackend {
-        let backend = MockBackend::start();
-        backend.respond("GET", "/health", Reply::json(200, HEALTH));
-        backend.respond("GET", "/me", Reply::json(200, ME));
-        backend
-    }
+    use crate::test_backend::{HEALTH, ME, backend};
 
     fn connection(url: &str, url_source: Source, token: Option<Source>) -> Connection {
         Connection {
@@ -1098,10 +1090,7 @@ mod tests {
         fn new(test: &str, body: &str) -> Self {
             let dir = crate::test_dir::TestDir::new(&format!("connect-{test}"));
             let script = dir.join("nymeria");
-            nym_testkit::script::executable(
-                &script,
-                &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\n{body}\n"),
-            );
+            nym_testkit::script::install_command(&script, body);
             Self {
                 sign_in: LocalSignIn {
                     command: script.into(),
@@ -1360,35 +1349,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_saved_token_its_own_backend_refuses_is_replaced_once_and_said() {
-        let backend = std::sync::Arc::new(backend());
-        backend.respond(
+        let backend = backend();
+        // The mock cannot tell one bearer from another: the first is refused.
+        backend.respond_in_order(
             "GET",
             "/me",
-            Reply::json(401, r#"{"detail": "Invalid API key"}"#),
+            vec![
+                Reply::json(401, r#"{"detail": "Invalid API key"}"#),
+                Reply::json(200, ME),
+            ],
         );
-        // The command takes a moment; meanwhile the backend starts accepting
-        // (the mock cannot tell one bearer from another).
-        let helper = Helper::new("replaced", &format!("sleep 0.4; {PRINT_TOKEN}"));
+        let helper = Helper::new("replaced", PRINT_TOKEN);
         // The login file still holds the token that is about to be refused:
         // it is not tried a second time.
         save_login(&helper, &backend.base_url(), "nym_secret_token");
-        let flip = {
-            let backend = std::sync::Arc::clone(&backend);
-            let ran = helper.dir.join("nymeria.args");
-            std::thread::spawn(move || {
-                while !ran.exists() {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                backend.respond("GET", "/me", Reply::json(200, ME));
-            })
-        };
         let live = connect(
             &connection(&backend.base_url(), Source::Saved, Some(Source::Saved)),
             Some(&helper.sign_in),
         )
         .await
         .expect("connected");
-        flip.join().expect("the watcher");
 
         let bearers: Vec<Option<String>> = backend
             .requests()

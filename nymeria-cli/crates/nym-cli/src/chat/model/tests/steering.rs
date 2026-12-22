@@ -1,13 +1,12 @@
-//! The session carrying out what the steering machine asks (milestone 4,
-//! lane B): a message typed while the turn on screen holds the thread goes
-//! into it on a request of its own (Q1), shows in the queued panel until a
-//! turn reads it (Q2), becomes a turn of its own when it comes too late
-//! (Q5), comes back once on a stop or a recall (S1, S3, S4, S6), is let go
-//! on a thread switch (D106); a stop while this client's own request only
-//! waits in the queue withdraws it (S5, D107); and leaving during a turn
-//! asks (L1, L3). The
-//! machine's own rules have their tests in `nym-core`; these read what the
-//! session does with them.
+//! The session carrying out what the steering machine asks: a message typed
+//! while the turn on screen holds the thread goes into it on a request of its
+//! own (Q1), shows in the queued panel until a turn reads it (Q2), becomes a
+//! turn of its own when it comes too late (Q5), comes back once on a stop or a
+//! recall (S1, S3, S4, S6), is let go on a thread switch (D106); a stop while
+//! this client's own request only waits in the queue withdraws it (S5, D107);
+//! and leaving during a turn asks (L1, L3). The machine's own rules have their
+//! tests in `nym-core`, under the same letters; these read what the session
+//! does with them.
 
 use nym_core::form::Form;
 use nym_core::state::Step;
@@ -109,16 +108,6 @@ fn idle() -> StopOutcome {
         status: StopStatus::Idle,
         ..StopOutcome::default()
     }
-}
-
-fn remembered(effects: &[Effect]) -> Vec<&str> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Remember(text) => Some(text.as_str()),
-            _ => None,
-        })
-        .collect()
 }
 
 pub(super) fn stopping_with(restored: &[(&str, &str)]) -> StopOutcome {

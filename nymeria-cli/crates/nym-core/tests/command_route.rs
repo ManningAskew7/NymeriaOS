@@ -1,18 +1,11 @@
-//! Routing a submitted line (PLAN 4.12, milestone 3 EB 2, 3 and 5) against
-//! the recorded catalogs in `conformance/cli/commands/`.
-
-use std::path::PathBuf;
+//! Routing a submitted line (`PLAN.md` 4.12) against the recorded catalogs
+//! in `conformance/cli/commands/`.
 
 use nym_core::command::{Catalog, OWNED, Owned, Route, route};
 use serde_json::Value;
 
 fn corpus(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../conformance/cli/commands")
-        .join(name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    nym_testkit::corpus::json(format!("commands/{name}"))
 }
 
 fn catalog(name: &str) -> Catalog {

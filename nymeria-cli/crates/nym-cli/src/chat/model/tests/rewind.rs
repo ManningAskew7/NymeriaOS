@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use nym_core::command::Owned;
 use nym_core::state::CommandLevel;
 use nym_protocol::{Error, Rejection};
+use nym_testkit::payloads::{assistant, user};
 
 use super::commands::{escape, exchanges, run};
 use super::watching::{answer_look, drawn_stream, live, scheduled, status, task_started};
@@ -95,21 +96,13 @@ fn answered_with_a_file() -> Chat {
     chat
 }
 
-fn user(text: &str, message_id: &str) -> Value {
-    json!({"role": "user", "content": text, "message_id": message_id})
-}
-
-fn reply_entry(text: &str) -> Value {
-    json!({"role": "assistant", "content": text})
-}
-
 /// The thread's history as the server keeps it after `hello` and its reply.
 pub(super) fn hello_history() -> Value {
     json!([
         user("earlier", "m-earlier"),
-        reply_entry("yes"),
+        assistant("yes"),
         user("hello", HELLO),
-        reply_entry("ok")
+        assistant("ok")
     ])
 }
 
@@ -297,7 +290,7 @@ fn a_turn_that_ran_after_the_last_message_stops_the_rewind() {
             history
                 .as_array_mut()
                 .expect("a list")
-                .extend([entry.clone(), reply_entry("something else")]);
+                .extend([entry.clone(), assistant("something else")]);
             let effects = chat.history_read(Ok(history), at(21));
             assert!(
                 rewinds(&effects).is_empty() && sends(&effects).is_empty(),
@@ -328,12 +321,12 @@ fn a_thread_that_ends_with_a_different_message_is_not_rewound() {
     // The texts differ, or the files do, or the thread has no user message
     // the client can name.
     let cases = [
-        json!([user("hello again", "m-x"), reply_entry("ok")]),
-        json!([user("oh hello", "m-x"), reply_entry("ok")]),
+        json!([user("hello again", "m-x"), assistant("ok")]),
+        json!([user("oh hello", "m-x"), assistant("ok")]),
         json!([{"role": "user", "content": "hello",
             "attachments": [{"name": "a.png", "type": "image"}], "message_id": "m-x"}]),
-        json!([{"role": "user", "content": "hello"}, reply_entry("ok")]),
-        json!([reply_entry("only a reply")]),
+        json!([{"role": "user", "content": "hello"}, assistant("ok")]),
+        json!([assistant("only a reply")]),
         json!({"messages": "not a list"}),
     ];
     for history in cases {
@@ -436,7 +429,7 @@ fn retry_sends_its_files_again_from_their_paths_checked_before_the_rewind() {
     assert_eq!(chat.composer.text(), "", "taken once checked");
     // The server keeps the text under its notes on the file.
     let history = json!([{"role": "user", "content": with_notes("see"), "message_id": "m-see",
-        "attachments": [{"name": "notes.md", "type": "document"}]}, reply_entry("ok")]);
+        "attachments": [{"name": "notes.md", "type": "document"}]}, assistant("ok")]);
     let effects = chat.history_read(Ok(history), at(22));
     assert_eq!(rewinds(&effects), [(THREAD, "m-see")]);
     let effects = chat.rewound(Ok(2), at(30));
@@ -515,7 +508,7 @@ fn retry_with_a_new_prompt_sends_it_exactly_as_typed() {
         at(41),
     );
     assert_eq!(reads(&effects), [THREAD]);
-    let history = json!([user("say it   twice", "m-2"), reply_entry("ok")]);
+    let history = json!([user("say it   twice", "m-2"), assistant("ok")]);
     let effects = chat.history_read(Ok(history), at(42));
     assert_eq!(rewinds(&effects), [(THREAD, "m-2")]);
     let effects = chat.rewound(Ok(2), at(43));
@@ -585,7 +578,7 @@ fn retry_and_undo_wait_while_a_turn_runs_messages_wait_or_files_are_checked() {
 fn a_retry_of_a_message_whose_files_this_session_did_not_send_is_refused() {
     let history = json!([{"role": "user", "content": "see", "message_id": "m-see",
         "attachments": [{"name": "notes.md", "mime_type": "text/markdown"}]},
-        reply_entry("ok")]);
+        assistant("ok")]);
     let mut opened = opened("A title");
     opened.history = history;
     let mut chat = super::chat();
@@ -664,7 +657,7 @@ fn a_turn_that_ran_while_undo_asked_stops_the_rewind() {
     let mut history = hello_history();
     history.as_array_mut().expect("a list").extend([
         json!({"role": "user", "hidden": true, "content": "", "message_id": "wake-9"}),
-        reply_entry("task done"),
+        assistant("task done"),
     ]);
     let effects = chat.history_read(Ok(history), at(23));
     assert!(rewinds(&effects).is_empty(), "{effects:?}");
@@ -683,7 +676,7 @@ fn a_turn_that_ran_while_undo_asked_stops_the_rewind() {
     history
         .as_array_mut()
         .expect("a list")
-        .extend([user("hello", "m-hello-2"), reply_entry("again")]);
+        .extend([user("hello", "m-hello-2"), assistant("again")]);
     let effects = chat.history_read(Ok(history), at(23));
     assert!(rewinds(&effects).is_empty(), "{effects:?}");
 }
@@ -695,7 +688,7 @@ fn undos_question_quotes_a_short_head_of_a_long_message() {
     submit(&mut chat, long, at(10));
     run_turn(&mut chat, at(11));
     read_for(&mut chat, "/undo", at(20));
-    let history = json!([user(long, "m-long"), reply_entry("ok")]);
+    let history = json!([user(long, "m-long"), assistant("ok")]);
     chat.history_read(Ok(history), at(21));
     let form = chat.form_view().expect("the question");
     let nym_render::form_panel::FormBody::Action { description } = &form.body else {
@@ -845,11 +838,11 @@ fn a_message_sent_into_the_turn_is_taken_back_by_its_queued_input() {
     complete_turn(&mut chat, at(13));
     assert_eq!(user_messages(&chat), ["first", "also this"]);
     read_for(&mut chat, "/undo --yes", at(20));
-    let history = json!([user("first", "m-first"), reply_entry("working"),
+    let history = json!([user("first", "m-first"), assistant("working"),
         {"role": "system", "kind": "queued_batch", "queued_batch": {"id": "b", "total": 1,
             "inputs": [{"text": "also this", "source": "user", "prompt_id": "p-9",
                         "message_id": "m-also"}]}},
-        reply_entry("ok")]);
+        assistant("ok")]);
     let effects = chat.history_read(Ok(history), at(21));
     assert_eq!(rewinds(&effects), [(THREAD, "m-also")]);
 }
@@ -912,10 +905,10 @@ fn after_another_devices_turn_retry_names_that_devices_message() {
     chat.watched_update(stream, ended(Delivery::Answered), at(15));
     read_for(&mut chat, "/retry", at(20));
     let mut history = hello_history();
-    history.as_array_mut().expect("a list").extend([
-        user("from the phone", "m-phone"),
-        reply_entry("phone answer"),
-    ]);
+    history
+        .as_array_mut()
+        .expect("a list")
+        .extend([user("from the phone", "m-phone"), assistant("phone answer")]);
     let effects = chat.history_read(Ok(history), at(21));
     assert_eq!(
         rewinds(&effects),

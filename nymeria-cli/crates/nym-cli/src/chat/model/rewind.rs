@@ -501,7 +501,7 @@ impl Chat {
             "a turn is running".to_owned()
         } else if self.steering.count() > 0 {
             "messages are waiting to be sent".to_owned()
-        } else if self.leaving.is_some() {
+        } else if self.left_turn.is_some() {
             "a message is being sent".to_owned()
         } else if self.steering.stop_out().is_some() {
             "a stop is on its way".to_owned()
@@ -565,12 +565,7 @@ pub fn rewind_failed(api_url: &str, error: &Error) -> String {
 /// The start of a message for `/undo`'s question: one line, at most
 /// [`HEAD_CELLS`] cells, so the question fits an 80-column row.
 fn head(message: &str) -> String {
-    let line = text::one_line(message);
-    if text::width(&line) <= HEAD_CELLS {
-        return line;
-    }
-    let (cut, _) = text::prefix_fitting(&line, HEAD_CELLS - 3);
-    format!("{}...", cut.trim_end())
+    text::truncate(&text::one_line(message), HEAD_CELLS)
 }
 
 const HEAD_CELLS: usize = 40;
@@ -594,5 +589,5 @@ fn undo_form(said: &str) -> Form {
             "submit": {"command": "undo --yes"},
         }],
     });
-    Form::from_payload(&payload).unwrap_or_else(|| unreachable!("a valid version 1 form"))
+    Form::local(&payload)
 }

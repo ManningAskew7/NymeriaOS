@@ -2,7 +2,7 @@
 
 - **Area:** Transport
 - **Status:** implemented
-- **State:** Milestone 2. `nym-cli` `turn_io.rs` (`TurnUpdate::Rejoining`, `Rejoined`), shown by `chat/model.rs` `turn`. Tests: `chat/model/tests.rs` (`a_lost_stream_shows_until_it_is_rejoined`), `tests/chat_pty.rs` (`a_dropped_stream_is_rejoined_with_nothing_lost_or_printed_twice`).
+- **State:** Milestone 2. `nym-cli` `turn_io.rs` (`TurnUpdate::Rejoining`, `Rejoined`), shown by `chat/model/turn.rs` `turn`. Tests: `chat/model/tests.rs` (`a_lost_stream_shows_until_it_is_rejoined`), `tests/chat_pty.rs` (`a_dropped_stream_is_rejoined_with_nothing_lost_or_printed_twice`).
 
 ## Python client
 

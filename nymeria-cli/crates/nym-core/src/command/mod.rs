@@ -28,7 +28,7 @@ pub use catalog::{
     Catalog, Command, ExecutionKind, ListedAlias, MAX_CATALOG_ENTRIES, OnEnter, Row, Tier,
 };
 pub use owned::{OWNED, Owned, OwnedCommand, OwnedSubcommand};
-pub use panel::{Enter, MAX_ROWS, PanelView, SlashPanel, usage_hint};
+pub use panel::{Enter, MAX_ROWS, PanelView, SlashPanel, usage_hint, window_start};
 pub use route::{Route, route};
 pub use secret::may_carry_secret;
 pub use words::split_words;

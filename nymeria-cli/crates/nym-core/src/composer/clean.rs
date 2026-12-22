@@ -2,16 +2,17 @@
 //! characters, pastes, history lines, the editor's result and file names.
 //!
 //! This is not `text::sanitize`, which is written for model and server
-//! output. Here the text is the user's own message, so the rule keeps what a
-//! writing system needs and removes only what cannot be meant as text:
+//! output and drops everything after a string sequence that never ends. Here
+//! the text is the user's own message, so an unterminated sequence costs its
+//! introducer alone, and the rule removes only what cannot be meant as text:
 //! - terminal escape sequences go whole (`ESC [ 31 m`, an OSC title, a DCS
 //!   string, `ESC 7`, and their C1 spellings), not just their ESC byte, so a
 //!   coloured paste does not leave `[31m` in the message;
 //! - CRLF, lone CR and the Unicode line and paragraph separators become LF;
 //! - other control characters go, except line feed and tab;
-//! - ZWJ, ZWNJ and the left-to-right and right-to-left marks stay: Persian
-//!   and several Indic scripts need ZWNJ, emoji need ZWJ, and mixed-direction
-//!   text needs the marks;
+//! - ZWJ, ZWNJ and the left-to-right and right-to-left marks stay, as
+//!   `sanitize` keeps them: Persian and several Indic scripts need ZWNJ,
+//!   emoji need ZWJ, and mixed-direction text needs the marks;
 //! - the bidi embeddings, overrides and isolates, and the other invisible
 //!   format characters `text::is_unsafe_char` lists (zero width space, word
 //!   joiner, byte order mark, tag characters), still go: they reorder or hide
@@ -29,8 +30,7 @@ const ST: char = '\u{9c}';
 /// True for a character the composer may hold, after line separators have
 /// been turned into line feeds.
 pub(crate) fn keeps(c: char) -> bool {
-    !matches!(c, '\u{FDD0}'..='\u{FDEF}')
-        && (matches!(c, '\u{200C}' | '\u{200E}' | '\u{200F}') || !text::is_unsafe_char(c))
+    !matches!(c, '\u{FDD0}'..='\u{FDEF}') && !text::is_unsafe_char(c)
 }
 
 /// A typed character as the composer stores it: a line or paragraph

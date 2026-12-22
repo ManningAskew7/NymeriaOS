@@ -43,6 +43,7 @@ use std::collections::{HashSet, VecDeque};
 use observer::{Observed, QueueObserver};
 
 use crate::event::{Event, Parsed, QueueKind, code};
+use crate::pytext;
 use crate::state::Outcome;
 
 /// Why a message comes back, as the notice ends: "Message returned to the
@@ -59,6 +60,10 @@ const TAKEN_BACK: &str = "it was taken back out of the queue.";
 /// It says nothing once the turn it stopped is over, so the session takes
 /// it down then.
 pub const STOP_REQUESTED: &str = "Stop requested.";
+/// The notice a recall shows while its withdrawals are out. The machine says
+/// nothing more when nothing came back and nothing is left queued, so the
+/// session takes it down then.
+pub const RECALLING: &str = "Taking queued messages back...";
 /// The request on screen left the queue before it could be withdrawn, and
 /// this client stops nothing for it.
 const PICKED_UP: &str = "Already picked up: its reply will be in the thread.";
@@ -100,9 +105,7 @@ impl Message {
     /// only, and not a leading `@` (the backend may dispatch it to another
     /// thread) or `/` (a command, which the session sends as its own turn).
     fn steerable(&self) -> bool {
-        let lead = self
-            .text
-            .trim_start_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
+        let lead = self.text.trim_start_matches(pytext::is_space);
         !self.attachments && !lead.starts_with('@') && !lead.starts_with('/')
     }
 }
@@ -420,7 +423,6 @@ pub struct Steering {
     /// Prompts a stop's answer returned that no message here has claimed:
     /// another client's, or one of ours whose receipt is still on the wire.
     unclaimed: Vec<Restored>,
-    stranded_reason: &'static str,
     /// The session cannot start a turn now (not connected, switching,
     /// signing in): what waits here stays.
     held: bool,
@@ -453,7 +455,6 @@ impl Steering {
             restored_ids: HashSet::new(),
             shown_ids: HashSet::new(),
             unclaimed: Vec::new(),
-            stranded_reason: TURN_ENDED,
             held: false,
             changed: false,
             effects: Vec::new(),
@@ -625,16 +626,15 @@ impl Steering {
         self.finish()
     }
 
-    /// A turn this client did not start is on screen on `thread_id`
-    /// (plan-m5 decision 7): it holds the thread, so a plain message is sent
-    /// into it and listed, a stop stops it, and what cannot go that way
-    /// waits for its end ([`Steering::watched_ended`]). While a turn is on
-    /// screen or being settled it changes nothing: what is typed then waits
-    /// and starts a turn of its own, which queues behind it. A turn on
-    /// another thread than the one messages go to changes nothing either:
-    /// the session names the thread first ([`Steering::thread_switched`],
-    /// [`Steering::thread_named`]), so nothing is ever sent or stopped on a
-    /// thread the screen does not show.
+    /// A turn this client did not start is on screen on `thread_id` (D136): it
+    /// holds the thread, so a plain message is sent into it and listed, a stop
+    /// stops it, and what cannot go that way waits for its end
+    /// ([`Steering::watched_ended`]). While a turn is on screen or being
+    /// settled it changes nothing: what is typed then waits and starts a turn
+    /// of its own, which queues behind it. A turn on another thread than the
+    /// one messages go to changes nothing either: the session names the thread
+    /// first ([`Steering::thread_switched`], [`Steering::thread_named`]), so
+    /// nothing is ever sent or stopped on a thread the screen does not show.
     pub fn watched(&mut self, thread_id: &str) -> Vec<Effect> {
         if thread_id == self.thread_id && !self.busy() {
             let mut screen = Screen::new(self.thread_id.clone(), String::new());
@@ -808,7 +808,7 @@ impl Steering {
         if !self.can_recall() {
             return self.finish();
         }
-        self.notice(Level::Info, "Taking queued messages back...");
+        self.notice(Level::Info, RECALLING);
         self.recall = Some(Recall {
             snapshot: self
                 .sent
@@ -964,7 +964,6 @@ impl Steering {
     fn turn_started(&mut self) {
         self.paused = false;
         self.failed_turn = false;
-        self.stranded_reason = TURN_ENDED;
         if self.listed().all(|s| s.answered) {
             // Every message sent so far knows its id: nothing left to
             // match. `restored_ids` stays: a late turn's stop can still be
@@ -1302,7 +1301,7 @@ impl Steering {
         };
         let item = &self.sent[index];
         match answer {
-            WithdrawAnswer::Withdrawn => self.hand_back(index, self.stranded_reason),
+            WithdrawAnswer::Withdrawn => self.hand_back(index, TURN_ENDED),
             // Its own stream settled it while the request was out.
             _ if item.absorbed || !item.listed => {}
             WithdrawAnswer::Unreached | WithdrawAnswer::Failed => {

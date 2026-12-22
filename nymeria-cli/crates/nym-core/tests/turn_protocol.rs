@@ -636,7 +636,7 @@ fn payloads_are_read_only_while_a_rejoin_stream_is_open() {
     assert!(feed(&mut rejoin, &[response(7)]).is_empty(), "closed again");
 }
 
-// Following a turn this client did not start (plan-m5 W3, W9).
+// Following a turn this client did not start (D06).
 
 fn watching() -> (Rejoin, Step) {
     Rejoin::watch("thread-1", "t1", "http://host:8000")

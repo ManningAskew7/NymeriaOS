@@ -13,6 +13,7 @@
 use serde_json::{Map, Value};
 
 use crate::pyjson;
+use crate::pytext::{self, text, truncated_int};
 
 pub type JsonMap = Map<String, Value>;
 
@@ -29,6 +30,39 @@ pub struct Parsed {
     pub event: Event,
 }
 
+impl Parsed {
+    /// An error this client reports in the thread's stream itself.
+    #[must_use]
+    pub fn error(thread_id: &str, content: &str, code: &str, details: JsonMap) -> Self {
+        Self {
+            thread_id: Some(thread_id.to_owned()),
+            seq: None,
+            event: Event::Error {
+                content: content.to_owned(),
+                code: code.to_owned(),
+                details,
+            },
+        }
+    }
+
+    /// The `done` this client makes for a turn the wire never ended.
+    #[must_use]
+    pub fn local_done(thread_id: &str, dispatched_to: JsonMap) -> Self {
+        Self {
+            thread_id: Some(thread_id.to_owned()),
+            seq: None,
+            event: Event::Done {
+                context_stats: JsonMap::new(),
+                model: String::new(),
+                title: String::new(),
+                status: "complete".to_owned(),
+                tool_call_count: None,
+                dispatched_to,
+            },
+        }
+    }
+}
+
 /// Which of the five sub-turn queue transitions a [`Event::PromptQueue`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum QueueKind {
@@ -40,8 +74,7 @@ pub enum QueueKind {
 }
 
 /// Events the reducer leaves alone because a runtime answers them with a
-/// form or an acknowledgement (milestones 2 and 5). The payload is kept
-/// whole for that runtime.
+/// form or an acknowledgement. The payload is kept whole for that runtime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InteractiveKind {
     HookApproval,
@@ -253,6 +286,9 @@ pub mod code {
     /// The client's own: a queued request's stream ended before the backend
     /// said what became of it (`transport/base.py` `QUEUE_OBSERVER_LOST`).
     pub const QUEUE_OBSERVER_LOST: &str = "queue_observer_lost";
+    /// The client's own: the rest of a turn cannot be drawn, because its
+    /// stream could not be rejoined or something else took the screen.
+    pub const TURN_LOST: &str = "turn_lost";
 }
 
 /// The occupancy keys a `context_usage` payload can carry: a subset of the
@@ -436,7 +472,6 @@ fn envelope_payload(outer: JsonMap) -> JsonMap {
     payload
 }
 
-#[allow(clippy::too_many_lines)] // One arm per wire type, as in events.py.
 fn event_from(event_type: &str, p: &JsonMap) -> Event {
     match event_type {
         "llm_call_started" => Event::LlmCallStarted {
@@ -682,7 +717,7 @@ fn event_from(event_type: &str, p: &JsonMap) -> Event {
 /// The one line a notice-style event shows ("" for none), word for word
 /// the Python client's `_stream_notice_text`.
 fn notice_text(event_type: &str, p: &JsonMap) -> String {
-    let field = |keys: &[&str]| py_strip(&text(first(p, keys))).to_owned();
+    let field = |keys: &[&str]| pytext::strip(&text(first(p, keys))).to_owned();
     let model = non_empty(field(&["model"]), "the model");
     match event_type {
         "output_truncated" => {
@@ -868,20 +903,6 @@ pub(crate) fn first<'a>(payload: &'a JsonMap, keys: &[&str]) -> Option<&'a Value
         .find_map(|key| payload.get(*key).filter(|value| !value.is_null()))
 }
 
-/// Text of a value: strings as they are, other scalars as Python's `str()`
-/// spells them (`True`, `5`, `4.8`), absent as "".
-pub(crate) fn text(value: Option<&Value>) -> String {
-    match value {
-        None | Some(Value::Null) => String::new(),
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Bool(flag)) => if *flag { "True" } else { "False" }.to_owned(),
-        Some(Value::Number(number)) => pyjson::dumps(&Value::Number(number.clone())),
-        // Python prints its repr of the container (`{'k': 'v'}`); this is
-        // its JSON (`{"k": "v"}`), deviation D55. No server sends one here.
-        Some(other) => pyjson::dumps(other),
-    }
-}
-
 fn text_or(value: Option<&Value>, default: &str) -> String {
     if value.is_none() {
         default.to_owned()
@@ -904,23 +925,15 @@ pub(crate) fn opt_int(value: Option<&Value>) -> Option<i64> {
                 .filter(|float| float.fract() == 0.0 && float.abs() < 9.2e18)
                 .map(|float| float as i64)
         }),
-        Value::String(text) => py_strip(text).parse().ok(),
+        Value::String(text) => pytext::strip(text).parse().ok(),
         _ => None,
     }
-}
-
-/// Python's `int(x)` for a numeric duration: floats truncate toward zero.
-fn truncated_int(value: &Value) -> Option<i64> {
-    let number = value.as_number()?;
-    number
-        .as_i64()
-        .or_else(|| number.as_f64().map(|float| float as i64))
 }
 
 fn opt_float(value: Option<&Value>) -> Option<f64> {
     match value? {
         Value::Number(number) => number.as_f64(),
-        Value::String(text) => py_strip(text)
+        Value::String(text) => pytext::strip(text)
             .parse::<f64>()
             .ok()
             .filter(|float| float.is_finite()),
@@ -934,7 +947,7 @@ pub(crate) fn boolean(value: Option<&Value>, default: bool) -> bool {
         None | Some(Value::Null) => default,
         Some(Value::Bool(flag)) => *flag,
         Some(Value::String(text)) => {
-            ["1", "true", "yes", "on"].contains(&py_strip(text).to_lowercase().as_str())
+            ["1", "true", "yes", "on"].contains(&pytext::strip(text).to_lowercase().as_str())
         }
         Some(Value::Number(number)) => number.as_f64().is_some_and(|float| float != 0.0),
         Some(Value::Array(items)) => !items.is_empty(),
@@ -958,12 +971,6 @@ fn text_list(value: Option<&Value>) -> Vec<String> {
         Some(Value::Object(map)) => map.keys().cloned().collect(),
         _ => Vec::new(),
     }
-}
-
-/// Python's `str.strip()`: Unicode whitespace plus the four C0 separators
-/// Python also counts as space.
-pub(crate) fn py_strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
 }
 
 fn non_empty(text: String, default: &str) -> String {

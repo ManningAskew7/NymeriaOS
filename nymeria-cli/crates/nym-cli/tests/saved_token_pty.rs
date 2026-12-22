@@ -9,11 +9,10 @@
 mod support;
 
 use std::path::Path;
-use std::process::Command;
 
 use nym_testkit::backend::{LiveStream, MockBackend, Reply};
 use serde_json::json;
-use support::{HEALTH, NYM, READY, WAIT, fresh_home, leave, serve, start};
+use support::{HEALTH, READY, WAIT, command, fresh_home, leave, serve, start};
 
 const SAVED: &str = "nym_saved_for_127_0_0_1";
 
@@ -105,14 +104,10 @@ fn a_launch_given_the_address_in_another_spelling_goes_where_the_login_was_saved
     let url = backend.base_url();
     let home = fresh_home("own-address-list");
     save_login(&home, &url);
-    let output = Command::new(NYM)
+    let output = command(&home)
         .args(["--api-url", &url.replace("127.0.0.1", "localhost"), "list"])
-        .env_clear()
-        .env("HOME", &home)
         .env("NYMERIA_PROJECT_ROOT", &home)
         .env("NYMERIA_CLI_CONFIG", home.join("cli.json"))
-        .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
-        .env("NYM_NEARBY_PORT", "1")
         .output()
         .expect("run nym");
     assert!(output.status.success(), "{output:?}");

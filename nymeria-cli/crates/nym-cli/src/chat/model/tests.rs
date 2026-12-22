@@ -1,14 +1,18 @@
-//! The session's decisions, one behavior of the milestone plan at a time.
-//! Everything here runs without a terminal or a backend: keys and updates
-//! go in, effects and state come out.
+//! The session's decisions, one behavior at a time. Everything here runs
+//! without a terminal or a backend: keys and updates go in, effects and state
+//! come out.
 
 use nym_core::composer::KeyCode;
 use nym_core::event;
-use nym_core::state::Outcome;
-use nym_protocol::{RestoredPrompt, StopOutcome, StopStatus};
+use nym_core::state::{CommandExchange, Entry, Outcome};
+use nym_core::watch::FeedEvent;
+use nym_protocol::{Delivery, RestoredPrompt, StopOutcome, StopStatus};
+use nym_render::status::{Activity, ActivityPhase, Connection as LinkState, NoticeLevel};
 use serde_json::json;
 
+use super::bar::NOTICE_TTL;
 use super::*;
+use crate::turn_io::{TurnEnd, TurnUpdate};
 
 const THREAD: &str = "thread-1";
 
@@ -104,6 +108,17 @@ fn acts(effects: Vec<Effect>) -> Vec<Effect> {
     effects
         .into_iter()
         .filter(|effect| !matches!(effect, Effect::Remember(_)))
+        .collect()
+}
+
+/// The lines kept in the history.
+fn remembered(effects: &[Effect]) -> Vec<&str> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Remember(line) => Some(line.as_str()),
+            _ => None,
+        })
         .collect()
 }
 
@@ -1525,10 +1540,10 @@ mod bar;
 mod commands;
 mod crossings;
 mod forms;
-mod lane;
+mod link_and_files;
+mod look_and_inspect;
 mod notices;
 mod offline;
-mod own;
 mod panel;
 mod pastes;
 mod prompts;

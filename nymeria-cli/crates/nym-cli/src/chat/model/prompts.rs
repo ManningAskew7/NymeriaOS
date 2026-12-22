@@ -1,7 +1,6 @@
-//! Prompts a turn waits on, answered from a form (plan-m5 decision 9,
-//! behaviors P1 to P8): a hook holding a tool call for approval, and a
-//! model swap waiting for consent (`nym_core::prompt` builds the form and
-//! words the lines).
+//! Prompts a turn waits on, answered from a form (D131 to D135): a hook
+//! holding a tool call for approval, and a model swap waiting for consent
+//! (`nym_core::prompt` builds the form and words the lines).
 //!
 //! - Only the signed-in account's prompts: the feed carries no other, but
 //!   an admin's waiting lists hold every account's.

@@ -1,5 +1,5 @@
-//! Expected behaviors 15, 16, 17 and 20 of PLAN section 6, plus copy
-//! fidelity for code and the highlighter wait.
+//! Behaviors 15, 16, 17 and 20 of `PLAN.md` section 6 (`eb15_` and so on),
+//! plus copy fidelity for code and the highlighter wait.
 
 mod support;
 

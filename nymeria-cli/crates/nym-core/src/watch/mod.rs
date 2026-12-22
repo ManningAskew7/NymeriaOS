@@ -1,6 +1,5 @@
 //! Watching the open thread for turns this client did not start: another
-//! device's message, a scheduled task, a trigger (plan-m5 decisions 1 to 6,
-//! behaviors W1 to W13).
+//! device's message, a scheduled task, a trigger (D06, D138).
 //!
 //! One machine per session, for the thread on screen. It decides whether
 //! such a turn is looked for, attached, drawn from the account feed, or
@@ -64,7 +63,7 @@ use serde_json::Value;
 
 use crate::anchor::Anchors;
 use crate::event::{self, Event, Parsed};
-use crate::form::truthy;
+use crate::pytext;
 pub use note::{Cut, Note, Why, cut, marker};
 
 /// The waits before each lookup of a turn that may not exist yet: at once,
@@ -136,7 +135,7 @@ impl FeedEvent {
             Ok(raw) => {
                 let task_id = raw.get("task_id").and_then(Value::as_str);
                 (
-                    truthy(raw.get("fanout")),
+                    raw.get("fanout").is_some_and(pytext::truthy),
                     task_id.unwrap_or_default().to_owned(),
                     event::typed(raw, None),
                 )
@@ -695,9 +694,9 @@ impl Watch {
                 payload,
                 ..
             } if source_type == "message_added" => {
-                let role = event::text(payload.get("role"));
+                let role = pytext::text(payload.get("role"));
                 if role.is_empty() || role == "user" {
-                    self.message_added(&event::text(payload.get("content")))
+                    self.message_added(&pytext::text(payload.get("content")))
                 } else {
                     Vec::new()
                 }

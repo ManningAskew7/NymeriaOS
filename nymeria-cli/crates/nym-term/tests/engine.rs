@@ -647,11 +647,11 @@ fn a_soft_wrapped_row_committed_last_still_ends_its_line() {
     // The renderer always ends a soft-wrapped run inside one frame. If it
     // ever does not, the live region must still start on its own line.
     let mut rig = Rig::new(8, 6);
-    rig.frame(
-        &[Row::plain("01234567").soft_wrapped()],
-        &rows(&["status", ">"]),
-        None,
-    );
+    let wrapped = Row {
+        soft_wrap: true,
+        ..Row::plain("01234567")
+    };
+    rig.frame(&[wrapped], &rows(&["status", ">"]), None);
     assert_eq!(rig.emu.all_text(), ["01234567", "status", ">"]);
     rig.frame(&rows(&["next"]), &rows(&["status", ">"]), None);
     assert_eq!(rig.emu.all_text(), ["01234567", "next", "status", ">"]);

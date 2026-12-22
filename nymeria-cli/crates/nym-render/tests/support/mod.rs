@@ -2,10 +2,13 @@
 #![allow(dead_code)]
 
 use std::cell::Cell;
-use std::fmt::Write as _;
 
-use nym_core::row::{Attrs, Color, Row, Span, Style};
+use nym_core::row::{Color, Row, Span, Style};
 use nym_render::{Highlighter, LineHighlighter, MarkdownStream, RenderCaps, RenderCtx, Theme};
+
+mod rows;
+
+pub use rows::texts;
 
 pub const FIXTURES: &[(&str, &str)] = &[
     ("paragraphs", include_str!("../fixtures/paragraphs.md")),
@@ -125,10 +128,6 @@ pub fn split_at<'s>(source: &'s str, cuts: &[usize]) -> Vec<&'s str> {
     chunks
 }
 
-pub fn texts(rows: &[Row]) -> Vec<String> {
-    rows.iter().map(Row::text).collect()
-}
-
 fn slot(color: Color, theme: &Theme) -> String {
     let named = [
         (theme.heading, "heading"),
@@ -148,44 +147,7 @@ fn slot(color: Color, theme: &Theme) -> String {
     }
 }
 
-fn style_tag(span: &Span, theme: &Theme) -> Option<String> {
-    let mut parts = Vec::new();
-    if span.style.fg != Color::Default {
-        parts.push(slot(span.style.fg, theme));
-    }
-    for (attr, name) in [
-        (Attrs::BOLD, "b"),
-        (Attrs::ITALIC, "i"),
-        (Attrs::STRIKE, "s"),
-        (Attrs::UNDERLINE, "u"),
-        (Attrs::DIM, "d"),
-    ] {
-        if span.style.attrs.contains(attr) {
-            parts.push(name.to_owned());
-        }
-    }
-    if let Some(link) = &span.link {
-        parts.push(format!("->{link}"));
-    }
-    (!parts.is_empty()).then(|| parts.join(","))
-}
-
-/// Rows as reviewable text: `|` starts a row that ends in a line break, `~`
-/// one that soft-wraps into the next. Styled runs show as `[style:text]`;
-/// whitespace-only runs are left plain.
+/// [`rows::annotate`] with the names of [`slot`].
 pub fn annotate(rows: &[Row], theme: &Theme) -> String {
-    let mut out = String::new();
-    for row in rows {
-        out.push(if row.soft_wrap { '~' } else { '|' });
-        for span in &row.spans {
-            match style_tag(span, theme) {
-                Some(tag) if !span.text.trim().is_empty() => {
-                    let _ = write!(out, "[{tag}:{}]", span.text);
-                }
-                _ => out.push_str(&span.text),
-            }
-        }
-        out.push('\n');
-    }
-    out
+    rows::annotate(rows, |color| slot(color, theme))
 }

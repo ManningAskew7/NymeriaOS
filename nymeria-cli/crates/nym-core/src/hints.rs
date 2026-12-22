@@ -8,7 +8,8 @@
 
 use serde_json::Value;
 
-use crate::form::{py_strip, text, truthy};
+use crate::form::text;
+use crate::pytext::{self, truthy};
 use crate::text::sanitize;
 
 /// One thing the session should update after a command.
@@ -51,34 +52,34 @@ pub fn from_state(state: &Value) -> Vec<Hint> {
         return hints;
     };
     let shown = |value: &str| sanitize(value).into_owned();
-    let model = py_strip(text(state.get("model")));
+    let model = pytext::strip(text(state.get("model")));
     if !model.is_empty() {
         hints.push(Hint::Model(shown(model)));
     }
     if let Some(reasoning) = state.get("reasoning").and_then(Value::as_object) {
         hints.push(Hint::Reasoning {
-            enabled: truthy(reasoning.get("enabled")),
+            enabled: reasoning.get("enabled").is_some_and(truthy),
             effort: shown(text(reasoning.get("effort"))),
         });
     }
     if let Some(switch) = state.get("switch_thread").and_then(Value::as_object) {
-        let thread_id = py_strip(text(switch.get("thread_id")));
+        let thread_id = pytext::strip(text(switch.get("thread_id")));
         if !thread_id.is_empty() {
-            let label = py_strip(text(switch.get("thread_label")));
+            let label = pytext::strip(text(switch.get("thread_label")));
             hints.push(Hint::SwitchThread {
                 thread_id: thread_id.to_owned(),
                 label: (!label.is_empty()).then(|| shown(label)),
             });
         }
     }
-    let label = py_strip(text(state.get("thread_label")));
+    let label = pytext::strip(text(state.get("thread_label")));
     if !label.is_empty() {
         hints.push(Hint::ThreadLabel(shown(label)));
     }
-    if truthy(state.get("thread_metadata_updated")) {
+    if state.get("thread_metadata_updated").is_some_and(truthy) {
         hints.push(Hint::ThreadMetadataUpdated);
     }
-    if truthy(state.get("thread_context_updated")) {
+    if state.get("thread_context_updated").is_some_and(truthy) {
         hints.push(Hint::ThreadContextUpdated);
     }
     hints

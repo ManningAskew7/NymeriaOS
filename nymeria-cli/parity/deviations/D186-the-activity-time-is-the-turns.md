@@ -2,7 +2,7 @@
 
 - **Area:** Status bar
 - **Status:** implemented
-- **State:** Milestone 2; recorded in milestone 7. `nym-cli` `chat/model.rs` (`activity`), `nym-render` `status.rs` (`Activity::Working`). Tests: `chat/model/tests.rs` (`a_message_left_queued_behind_another_turn_says_where_its_reply_will_be`, `a_turn_waiting_for_a_lock_nobody_is_named_for_says_only_that_it_waits`).
+- **State:** Milestone 2; recorded in milestone 7. `nym-cli` `chat/model/bar.rs` (`activity`), `nym-render` `status.rs` (`Activity::Working`). Tests: `chat/model/tests.rs` (`a_message_left_queued_behind_another_turn_says_where_its_reply_will_be`, `a_turn_waiting_for_a_lock_nobody_is_named_for_says_only_that_it_waits`).
 
 ## Python client
 

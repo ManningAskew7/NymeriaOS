@@ -9,7 +9,7 @@ use nym_core::text::{one_line, sanitize, sentence};
 use nym_protocol::{Client, ClientConfig, Error, IssuedToken, Rejection, TokenInfo};
 use sha2::{Digest, Sha256};
 
-use crate::config::Sourced;
+use crate::config::{DEFAULT_USER, Sourced};
 use crate::connect::{Live, version_warnings};
 use crate::utc::{self, Civil};
 
@@ -87,7 +87,7 @@ pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refus
     let unusable = |error| Refusal::Unreachable(sentence(&format!("Cannot use {url}: {error}")));
     let mut config = ClientConfig::new(place.api_url.clone());
     config.token = Some(token.value.expose().to_owned());
-    if place.user_id != "default" {
+    if place.user_id != DEFAULT_USER {
         config.act_as = Some(place.user_id.clone());
     }
     let stranger = Client::anonymous(config.clone()).map_err(unusable)?;
@@ -117,7 +117,7 @@ pub async fn prove(place: &Place, token: &Sourced<Secret>) -> Result<Live, Refus
             return Err(Refusal::Token {
                 status: rejection.status,
                 detail: sanitize(&rejection.message).into_owned(),
-                message: if rejection.status == 403 && place.user_id != "default" {
+                message: if rejection.status == 403 && place.user_id != DEFAULT_USER {
                     may_not_act_as(&url, &user, &rejection)
                 } else {
                     format!("{url} refused the token for {user}: {rejection}")
@@ -160,7 +160,9 @@ pub fn token_label() -> String {
     format!("{LABEL_PREFIX} {}", host_name())
 }
 
-/// This machine's name, as Python's `socket.gethostname` gives it.
+/// This machine's name: `HOSTNAME` or `COMPUTERNAME` where one is set, else
+/// what the system calls itself, which is what Python's `socket.gethostname`
+/// gives.
 fn host_name() -> String {
     let from_env = ["HOSTNAME", "COMPUTERNAME"]
         .iter()

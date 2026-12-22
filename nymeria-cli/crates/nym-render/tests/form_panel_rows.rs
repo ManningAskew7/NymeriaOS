@@ -1,5 +1,4 @@
-//! The form panel (plan m3, lane R item 2; the drawing side of expected
-//! behaviors 16 to 22) as the Python client's `rendering/form_panel.py`
+//! The form panel as the Python client's `rendering/form_panel.py`
 //! draws it: the title with the cursor's place, the step rail, the filter
 //! line, radio and checkbox rows with their marks, `current` and meta, a
 //! scroll window with counts above and below, the instruction row of a
@@ -102,10 +101,8 @@ fn text_step(typed_chars: usize, busy: bool, steps: usize) -> FormView {
         tabs: tabs(&["Start", "Callback", "Done"][..steps]),
         active_tab: steps - 1,
         body: FormBody::Text(FormText {
-            label: "Callback URL".to_owned(),
             placeholder: "http://localhost/cb?code=...".to_owned(),
             instruction: String::new(),
-            secret: false,
             typed_chars,
         }),
         footer_hint: String::new(),
@@ -716,18 +713,15 @@ fn any_view() -> impl Strategy<Value = FormView> {
                 cursor,
             })
         });
-    let words = (any_text(), any_text(), any_text());
-    let text = (words, any::<bool>(), prop_oneof![Just(0), 0usize..5000]).prop_map(
-        |((label, placeholder, instruction), secret, typed_chars)| {
+    let typed = prop_oneof![Just(0), 0usize..5000];
+    let text =
+        (any_text(), any_text(), typed).prop_map(|(placeholder, instruction, typed_chars)| {
             FormBody::Text(FormText {
-                label,
                 placeholder,
                 instruction,
-                secret,
                 typed_chars,
             })
-        },
-    );
+        });
     let run = any_text().prop_map(|description| FormBody::Action { description });
     (
         any_text(),

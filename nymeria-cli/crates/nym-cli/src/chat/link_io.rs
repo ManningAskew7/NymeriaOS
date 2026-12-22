@@ -1,8 +1,9 @@
 //! The work behind the connection commands, beside the session loop: a
-//! login proven and kept in `cli.json` (only once it is proven), the saved
-//! login or this machine's sign-in for `/reconnect`, acting as another
-//! user, the launch's thread for a first connection, and `/logout`'s write.
-//! The model decides what to ask for; this asks.
+//! login proven and kept in `cli.json` (only once it is proven), for
+//! `/reconnect` the session's own token proven again, else the saved login
+//! or this machine's sign-in (D101), acting as another user, the launch's
+//! thread for a first connection, and `/logout`'s write. The model decides
+//! what to ask for; this asks.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +13,7 @@ use nym_protocol::{Client, is_loopback_url, shown_address};
 use super::loader;
 use super::model::{Link, LinkOutcome, Linked, NOT_CONNECTED};
 use crate::args::Args;
-use crate::config::{self, CliConfig, Connection, Profile, Source, Sourced};
+use crate::config::{self, CliConfig, Connection, DEFAULT_USER, Profile, Source, Sourced};
 use crate::connect::{Backend, Live, connect};
 use crate::local_signin::LocalSignIn;
 use crate::login::{self, Place, Refusal, Said, Secret};
@@ -106,7 +107,7 @@ async fn login(asked: Place, token: Option<Secret>, first: bool, here: &Here) ->
             status: 403,
             message,
             ..
-        }) if place.user_id != "default" => {
+        }) if place.user_id != DEFAULT_USER => {
             let text = format!(
                 "{message} To use the token's own account, run /login {} --user-id default.",
                 one_line(&place.api_url)

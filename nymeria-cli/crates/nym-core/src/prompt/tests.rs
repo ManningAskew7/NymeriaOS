@@ -1,5 +1,7 @@
-//! Prompt forms, answers and outcome lines against plan-m5's P1, P2, P5,
-//! P7 and P8, worded as the Python client words them.
+//! Prompt forms, answers and outcome lines (D131 to D135), worded as the
+//! Python client words them. An id in a test's name (`p5_`) groups it with the
+//! session's tests of the same behavior (`nym-cli`
+//! `chat/model/tests/prompts.rs`).
 
 use serde_json::{Value, json};
 

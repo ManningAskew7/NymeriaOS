@@ -329,7 +329,7 @@ impl Dispatch {
             .into_iter()
             .find(|text| !text.is_empty())
             .unwrap_or("thread");
-        let short: String = self.thread_id.chars().take(8).collect();
+        let short = text::short_id(&self.thread_id);
         if short.is_empty() || short == title {
             format!("Response from {title}")
         } else {

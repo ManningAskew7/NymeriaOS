@@ -23,8 +23,9 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::Value;
 
-pub(crate) use adapt::{text, truthy};
-pub(crate) use quote::py_strip;
+use crate::pytext;
+
+pub(crate) use adapt::text;
 
 /// An open form: what the server asked for and what the user has done with
 /// it so far. Its `Debug` leaves out what was typed: a step may be secret.
@@ -189,6 +190,17 @@ impl Form {
     #[must_use]
     pub fn from_payload(payload: &Value) -> Option<Self> {
         adapt::form(payload)
+    }
+
+    /// A question of this client's own, written as the payload of a form it
+    /// can show.
+    ///
+    /// # Panics
+    ///
+    /// When `payload` is no such form: a mistake in this client.
+    #[must_use]
+    pub fn local(payload: &Value) -> Self {
+        Self::from_payload(payload).unwrap_or_else(|| unreachable!("a valid version 1 form"))
     }
 
     fn open(
@@ -389,7 +401,7 @@ impl Form {
         if self.busy {
             return;
         }
-        let typed = one_line(composer);
+        let typed = without_line_breaks(composer);
         if typed == self.input {
             return;
         }
@@ -469,7 +481,7 @@ impl Form {
         let step = delta.rem_euclid(count as isize).unsigned_abs();
         self.active = (self.active + step) % count;
         let incoming = self.drafts[self.active].clone();
-        self.input = one_line(&incoming);
+        self.input = without_line_breaks(&incoming);
         self.clamp();
         Some(incoming)
     }
@@ -503,7 +515,7 @@ impl Form {
             return Submit::Close;
         }
         let line = quote::substitute(template, &values);
-        let line = py_strip(&line);
+        let line = pytext::strip(&line);
         if line.is_empty() {
             return Submit::Close;
         }
@@ -536,7 +548,7 @@ impl Form {
         let Some((_, _, choices)) = self.list_field() else {
             return Vec::new();
         };
-        let needle = py_strip(&self.input).to_lowercase();
+        let needle = pytext::strip(&self.input).to_lowercase();
         if needle.is_empty() {
             return choices.iter().collect();
         }
@@ -627,6 +639,6 @@ impl Form {
     }
 }
 
-fn one_line(text: &str) -> String {
+fn without_line_breaks(text: &str) -> String {
     text.chars().filter(|c| !matches!(c, '\r' | '\n')).collect()
 }

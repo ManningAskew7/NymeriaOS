@@ -1,25 +1,23 @@
-//! The slash panel without I/O (milestone 3 EB 6 and 8 to 11) on the
-//! recorded catalogs. The row lists pinned here are the Python panel's
-//! (`rendering/slash_panel.py` `filter_commands` on the same catalog), with
-//! the differences the plan makes: `/transcript` is the client's own, and
-//! the Python client's endpoint wrappers (`/history`, `/model set`, ...) are
-//! not ported (D03).
+//! The slash panel without I/O on the recorded catalogs. The row lists pinned
+//! here are the Python panel's (`rendering/slash_panel.py` `filter_commands`
+//! on the same catalog), with the planned differences: `/transcript` is the
+//! client's own, and the Python client's endpoint wrappers (`/history`,
+//! `/model set`, ...) are not ported (D03).
 
-use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use nym_core::command::{Catalog, Enter, MAX_ROWS, OnEnter, PanelView, SlashPanel, usage_hint};
+use nym_core::command::{
+    Catalog, Enter, MAX_ROWS, OnEnter, PanelView, Row, SlashPanel, usage_hint, window_start,
+};
 use proptest::prelude::*;
 use proptest::test_runner::Config;
 use serde_json::Value;
 
 fn entries(name: &str) -> Vec<Value> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../conformance/cli/commands")
-        .join(format!("catalog-{name}.json"));
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    match nym_testkit::corpus::json(format!("commands/catalog-{name}.json")) {
+        Value::Array(entries) => entries,
+        other => panic!("catalog-{name}.json is not a list: {other}"),
+    }
 }
 
 static ADMIN: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&entries("admin")));
@@ -27,6 +25,37 @@ static USER: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&entries("user"))
 
 fn texts(view: &PanelView<'_>) -> Vec<String> {
     view.rows.iter().map(|row| row.text.clone()).collect()
+}
+
+/// The word the Python panel draws for what Enter on the row does.
+fn marker(row: &Row) -> &'static str {
+    row.on_enter.map_or("", |on_enter| match on_enter {
+        OnEnter::View => "shows",
+        OnEnter::Picker => "panel",
+        OnEnter::Menu => "menu",
+        OnEnter::Args => "input",
+        OnEnter::Acts => "runs",
+        OnEnter::Confirm => "asks",
+    })
+}
+
+/// The part of a view a renderer shows with room for every row.
+struct Window<'v, 'c> {
+    first: usize,
+    shown: &'v [&'c Row],
+    /// Matching rows that are not shown.
+    more: usize,
+}
+
+fn window<'v, 'c>(view: &'v PanelView<'c>) -> Window<'v, 'c> {
+    let total = view.rows.len();
+    let shown = total.min(MAX_ROWS);
+    let first = window_start(total, shown, view.selected);
+    Window {
+        first,
+        shown: &view.rows[first..first + shown],
+        more: total - shown,
+    }
 }
 
 /// The rows a fresh panel offers under `draft`.
@@ -51,9 +80,9 @@ fn a_bare_slash_opens_with_help_first_then_by_tier() {
     let tiers: Vec<_> = view.rows[1..].iter().map(|row| row.tier).collect();
     assert!(tiers.is_sorted(), "{tiers:?}");
     assert_eq!(view.rows.len(), 64);
-    assert_eq!((view.selected, view.first), (0, 0));
-    assert_eq!(view.shown().len(), MAX_ROWS);
-    assert_eq!(view.more(), 64 - MAX_ROWS);
+    assert_eq!((view.selected, window(&view).first), (0, 0));
+    assert_eq!(window(&view).shown.len(), MAX_ROWS);
+    assert_eq!(window(&view).more, 64 - MAX_ROWS);
     // Root rows only, and no alias that is not a menu row of its own.
     assert!(view.rows.iter().all(|row| !row.text.contains(' ')));
     assert!(!texts(&view).contains(&"/t".to_owned()));
@@ -146,7 +175,7 @@ fn while_arguments_are_typed_the_panel_keeps_the_commands_own_row() {
     let mut panel = SlashPanel::default();
     let view = panel.view("/thread rename My trip", &ADMIN).unwrap();
     assert_eq!(
-        (view.rows[0].hint.as_str(), view.rows[0].marker()),
+        (view.rows[0].hint.as_str(), marker(view.rows[0])),
         (" <title>", "input")
     );
     // Nothing matches a word no command starts with, nor a subcommand its
@@ -260,14 +289,14 @@ fn rows_carry_what_the_python_panel_draws() {
         (
             rename.hint.as_str(),
             rename.description.as_str(),
-            rename.marker()
+            marker(rename)
         ),
         (" <title>", "Rename the active thread", "input")
     );
     assert_eq!(rename.target, None);
     let view = panel.view("/ti", &ADMIN).unwrap();
     assert_eq!(view.rows[0].target.as_deref(), Some("/thread rename"));
-    for (draft, marker) in [
+    for (draft, word) in [
         ("/clear", "asks"),
         ("/thread", "menu"),
         ("/cls", "runs"),
@@ -275,10 +304,10 @@ fn rows_carry_what_the_python_panel_draws() {
         ("/model", "panel"),
     ] {
         let view = panel.view(draft, &ADMIN).unwrap();
-        assert_eq!(view.rows[0].marker(), marker, "{draft}");
+        assert_eq!(marker(view.rows[0]), word, "{draft}");
     }
     let clear = &panel.view("/clear", &ADMIN).unwrap().rows[0];
-    assert!(clear.on_enter.is_some_and(OnEnter::changes_state));
+    assert_eq!(clear.on_enter, Some(OnEnter::Confirm));
 }
 
 #[test]
@@ -393,19 +422,19 @@ fn up_and_down_wrap_and_the_window_follows_the_selection() {
     let mut panel = SlashPanel::default();
     assert!(panel.step("/", &ADMIN, -1));
     let view = panel.view("/", &ADMIN).unwrap();
-    assert_eq!((view.selected, view.first), (63, 54));
-    assert_eq!(view.shown().last().unwrap().text, view.rows[63].text);
-    assert_eq!(view.more(), 54);
+    assert_eq!((view.selected, window(&view).first), (63, 54));
+    assert_eq!(window(&view).shown.last().unwrap().text, view.rows[63].text);
+    assert_eq!(window(&view).more, 54);
     assert!(panel.step("/", &ADMIN, 1));
     assert_eq!(panel.view("/", &ADMIN).unwrap().selected, 0);
     for _ in 0..12 {
         panel.step("/", &ADMIN, 1);
     }
     let view = panel.view("/", &ADMIN).unwrap();
-    assert_eq!((view.selected, view.first), (12, 3));
+    assert_eq!((view.selected, window(&view).first), (12, 3));
     // A new draft puts the selection back on its first row.
     let view = panel.view("/c", &ADMIN).unwrap();
-    assert_eq!((view.selected, view.first), (0, 0));
+    assert_eq!((view.selected, window(&view).first), (0, 0));
     assert!(
         !panel.step("/zz", &ADMIN, 1),
         "no row: the arrow is the composer's"
@@ -455,7 +484,7 @@ fn a_user_alias_is_a_row_of_its_own_once_the_catalog_lists_it() {
             Some("/thread show")
         )
     );
-    assert_eq!(alias.marker(), "shows");
+    assert_eq!(marker(alias), "shows");
     assert!(rows("/", &ADMIN).contains(&"/nymcorpusshow".to_owned()));
     // The same catalog fetched before the alias existed has no such row.
     let mut before = entries("admin");
@@ -489,11 +518,12 @@ proptest! {
         for delta in moves {
             panel.step(&draft, &ADMIN, delta);
             let view = panel.view(&draft, &ADMIN).unwrap();
-            prop_assert!(view.shown().len() <= MAX_ROWS);
-            prop_assert_eq!(view.shown().len() + view.more(), view.rows.len());
+            prop_assert!(window(&view).shown.len() <= MAX_ROWS);
+            prop_assert_eq!(window(&view).shown.len() + window(&view).more, view.rows.len());
             if !view.rows.is_empty() {
                 prop_assert!(view.selected < view.rows.len());
-                prop_assert!(view.first <= view.selected && view.selected < view.first + MAX_ROWS);
+                let first = window(&view).first;
+                prop_assert!(first <= view.selected && view.selected < first + MAX_ROWS);
             }
         }
     }

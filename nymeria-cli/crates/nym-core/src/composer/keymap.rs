@@ -234,11 +234,6 @@ pub(crate) struct Keymap {
 }
 
 impl Keymap {
-    /// Forgets a pending Ctrl+X.
-    pub(crate) fn clear(&mut self) {
-        self.after_ctrl_x = false;
-    }
-
     /// Maps a key to the action it stands for.
     ///
     /// Ctrl+X starts a chord: Ctrl+X Ctrl+E opens the external editor and

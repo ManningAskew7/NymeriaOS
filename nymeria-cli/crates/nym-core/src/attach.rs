@@ -28,6 +28,7 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use crate::pytext;
 use crate::text;
 
 /// The largest image sent, in bytes (`MAX_IMAGE_BYTES`).
@@ -158,7 +159,7 @@ pub fn check(declared: Option<&str>, file_name: &str, size: u64) -> Result<Accep
 fn infer_mime_type(declared: Option<&str>, file_name: Option<&str>) -> Option<String> {
     let declared = declared.filter(|declared| !declared.is_empty());
     if let Some(declared) = declared {
-        let bare = py_strip(declared.split(';').next().unwrap_or_default()).to_lowercase();
+        let bare = pytext::strip(declared.split(';').next().unwrap_or_default()).to_lowercase();
         if !bare.is_empty() && !GENERIC_TYPES.contains(&bare.as_str()) {
             return Some(bare);
         }
@@ -352,7 +353,7 @@ pub fn parse(
     home: Option<&Path>,
     mut on_disk: impl FnMut(&Path) -> OnDisk,
 ) -> Parsed {
-    let stripped = py_strip(text);
+    let stripped = pytext::strip(text);
     if stripped.starts_with('/') {
         return Parsed {
             message: stripped.to_owned(),
@@ -404,14 +405,14 @@ pub fn parse(
 /// it needs the disk.
 #[must_use]
 pub fn may_name_files(text: &str) -> bool {
-    !py_strip(text).starts_with('/') && !tokens(text).is_empty()
+    !pytext::strip(text).starts_with('/') && !tokens(text).is_empty()
 }
 
 /// The message once the file tokens at `removed` are taken out (Python's
 /// `_remove_attachment_tokens`), or the placeholder when nothing is left.
 fn message_without(text: &str, removed: &[Range<usize>]) -> String {
     let left = fold_spaces(&without(text, removed));
-    match py_strip(&left) {
+    match pytext::strip(&left) {
         "" if removed.len() == 1 => "[attachment]".to_owned(),
         "" => "[attachments]".to_owned(),
         left => left.to_owned(),
@@ -423,7 +424,7 @@ fn message_without(text: &str, removed: &[Range<usize>]) -> String {
 /// prompt after it (`core/mention.py` `_parse_mention_prefix`).
 fn alone(text: &str, found: &[Token<'_>]) -> bool {
     matches!(found, [token] if Some(token.span.start) == mention_start(text)
-        && text[token.span.end..].chars().all(is_py_space))
+        && text[token.span.end..].chars().all(pytext::is_space))
 }
 
 /// `path` as typed after `@`, made absolute: `~` and `~/...` under `home`
@@ -466,7 +467,7 @@ fn tokens(text: &str) -> Vec<Token<'_>> {
     let mut at = 0;
     while let Some(c) = text[at..].chars().next() {
         if c == '@'
-            && previous.is_none_or(is_py_space)
+            && previous.is_none_or(pytext::is_space)
             && let Some(token) = token_at(text, at)
         {
             at = token.span.end;
@@ -506,7 +507,7 @@ fn token_at(text: &str, at: usize) -> Option<Token<'_>> {
         }
     }
     let end = text[after..]
-        .find(is_py_space)
+        .find(pytext::is_space)
         .map_or(text.len(), |offset| after + offset);
     (end > after).then(|| Token {
         span: at..end,
@@ -518,7 +519,7 @@ fn token_at(text: &str, at: usize) -> Option<Token<'_>> {
 /// Where the message's leading mention starts: the first character after
 /// leading white space, when it is an `@` with something after it.
 fn mention_start(text: &str) -> Option<usize> {
-    let rest = text.trim_start_matches(is_py_space);
+    let rest = text.trim_start_matches(pytext::is_space);
     (rest.starts_with('@') && rest.len() > 1).then(|| text.len() - rest.len())
 }
 
@@ -569,17 +570,6 @@ fn flush_run(folded: &mut String, run: &mut String) {
         folded.push_str(run);
     }
     run.clear();
-}
-
-/// Python's `str.isspace` for one character: Unicode white space plus the
-/// four separators U+001C to U+001F, which Python counts and Rust does not.
-fn is_py_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// Python's `str.strip()` with no argument.
-fn py_strip(text: &str) -> &str {
-    text.trim_matches(is_py_space)
 }
 
 #[cfg(test)]

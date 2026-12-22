@@ -1,27 +1,28 @@
-//! Script status segments with the real binary in a pseudo-terminal,
-//! against the mock backend (milestone 5, lane C; the plan's S1, S3, S5,
-//! S6): a segment typed with `/statusbar set` or already in `cli.json`
-//! shows its command's first line, the command reads the session on its
-//! input, one that hangs is killed with what it started while the session
-//! goes on, and every way out (quit, Ctrl+D, a signal) kills the commands
-//! still running and restores the terminal. The summary line of a turn shows
-//! what a command gave when the turn ended, also when it is drawn again
-//! (SB33). A panic is the runner's own
-//! test (`chat/script_io.rs`): this binary cannot be made to panic.
+//! Script status segments with the real binary in a pseudo-terminal, against
+//! the mock backend (D128): a segment typed with `/statusbar set` or already
+//! in `cli.json` shows its command's first line, the command reads the session
+//! on its input, one that hangs is killed with what it started while the
+//! session goes on, and every way out (quit, Ctrl+D, a signal) kills the
+//! commands still running and restores the terminal. The summary line of a
+//! turn shows what a command gave when the turn ended, also when it is drawn
+//! again (SB33). A panic is the runner's own test (`chat/script_io.rs`): this
+//! binary cannot be made to panic.
 
 #![cfg(unix)]
 
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nym_testkit::backend::{EventScript, LiveStream, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
 use nym_testkit::script::executable;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
-use support::{IDLE_BAR, READY, TOKEN, WAIT, assert_restored, fresh_home, get_stuck, serve, start};
+use support::{
+    IDLE_BAR, READY, TOKEN, WAIT, assert_restored, fresh_home, get_stuck, serve, start, wait_until,
+};
 
 /// A command that hangs with a child of its own, and writes the two ids to
 /// `$HOME/groups`, a line a run. Both are deaf to the hangup the
@@ -90,18 +91,9 @@ fn alive(pid: i32) -> bool {
     !zombie && Pid::from_raw(pid).is_some_and(|pid| test_kill_process(pid).is_ok())
 }
 
-/// Polls `ready` for [`WAIT`] at most.
-fn until(what: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !ready() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// The shell and child of a run of [`HANGS`] going now.
 fn a_run(home: &Path) -> Vec<i32> {
-    until("a run of the command", || {
+    wait_until("a run of the command", || {
         recorded(home)
             .last()
             .is_some_and(|ids| ids.len() == 2 && ids.iter().all(|pid| alive(*pid)))
@@ -196,7 +188,7 @@ fn a_script_segment_an_agent_pushes_is_refused_and_never_runs() {
             .into_iter()
             .find(|request| request.method == "POST" && request.path == "/cli-config/cmd-1/result")
     };
-    until("the refusal", || answer().is_some());
+    wait_until("the refusal", || answer().is_some());
     let body: Value = serde_json::from_slice(&answer().expect("the answer").body).expect("JSON");
     assert_eq!(body["ok"], json!(false), "{body}");
     // The bars' commands run top bar first: once this one shows, a pushed
@@ -250,7 +242,7 @@ fn a_turns_summary_line_keeps_what_the_command_gave_when_the_turn_ended() {
     // On hand once the bar under the composer shows it.
     session.wait_for_text("VALUE-ONE", WAIT);
     session.send(b"first\r");
-    until("the first summary line", || {
+    wait_until("the first summary line", || {
         summary_lines(&session).len() == 1
     });
     assert_eq!(summary_lines(&session), ["❋ VALUE-ONE"]);
@@ -258,7 +250,7 @@ fn a_turns_summary_line_keeps_what_the_command_gave_when_the_turn_ended() {
     std::fs::write(&value, "VALUE-TWO\n").expect("write");
     session.wait_for_text("VALUE-TWO", WAIT);
     session.send(b"second\r");
-    until("the second summary line", || {
+    wait_until("the second summary line", || {
         summary_lines(&session).len() == 2
     });
     assert_eq!(summary_lines(&session), ["❋ VALUE-ONE", "❋ VALUE-TWO"]);
@@ -327,7 +319,7 @@ fn a_turn_that_ends_while_an_editor_is_open_keeps_what_the_command_gave_then() {
     // The second run from here on starts once the first gave its line.
     let ran = || std::fs::read_to_string(&runs).map_or(0, |runs| runs.lines().count());
     let before = ran();
-    until("two more runs of the command", || ran() >= before + 2);
+    wait_until("two more runs of the command", || ran() >= before + 2);
     turn.send(
         json!({"type": "done", "thread_id": "thread-1", "model": "model-x", "seq": 3}).to_string(),
     );
@@ -336,7 +328,7 @@ fn a_turn_that_ends_while_an_editor_is_open_keeps_what_the_command_gave_then() {
     // soon, the turn only ends after the editor, which is right as well.
     std::thread::sleep(Duration::from_millis(500));
     std::fs::write(home.join("close"), "").expect("write");
-    until("the summary line", || summary_lines(&session).len() == 1);
+    wait_until("the summary line", || summary_lines(&session).len() == 1);
     assert_eq!(summary_lines(&session), ["❋ VALUE-TWO"]);
     session.send(b"\x04");
     session.wait_for_text("exit=0", WAIT);
@@ -350,7 +342,7 @@ fn a_command_that_hangs_is_killed_with_its_child_and_the_session_goes_on() {
     let _feed = serve(&backend);
     let mut session = open("script-hangs", &backend);
     let ids = a_run(&home);
-    until("the hung run and its child gone", || {
+    wait_until("the hung run and its child gone", || {
         ids.iter().all(|pid| !alive(*pid))
     });
     assert_eq!(session.emu().count("exit="), 0, "the session goes on");
@@ -358,7 +350,7 @@ fn a_command_that_hangs_is_killed_with_its_child_and_the_session_goes_on() {
     session.wait_for_text("exit=0", WAIT);
     assert_restored(&session);
     let all: Vec<i32> = recorded(&home).into_iter().flatten().collect();
-    until("every run gone", || all.iter().all(|pid| !alive(*pid)));
+    wait_until("every run gone", || all.iter().all(|pid| !alive(*pid)));
 }
 
 #[test]
@@ -384,7 +376,7 @@ fn every_way_out_kills_the_running_commands_and_restores_the_terminal() {
         }
         session.wait_for_text(status, WAIT);
         assert_restored(&session);
-        until(&format!("{way}: the command and its child gone"), || {
+        wait_until(&format!("{way}: the command and its child gone"), || {
             ids.iter().all(|pid| !alive(*pid))
         });
     }
@@ -403,7 +395,7 @@ fn a_stuck_session_ended_by_a_signal_leaves_no_command_running() {
     session.signal_children("TERM");
     session.wait_for_text("exit=143", WAIT);
     assert_restored(&session);
-    until("the command and its child gone", || {
+    wait_until("the command and its child gone", || {
         ids.iter().all(|pid| !alive(*pid))
     });
 }

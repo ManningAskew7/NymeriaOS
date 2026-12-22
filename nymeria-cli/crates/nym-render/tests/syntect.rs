@@ -1,6 +1,5 @@
 //! The syntect-backed highlighter (its own test binary: the syntax set is
 //! loaded once per process, so "not ready yet" is only observable here).
-#![cfg(feature = "syntect")]
 
 mod support;
 

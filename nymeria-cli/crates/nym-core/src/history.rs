@@ -2,9 +2,9 @@
 //! a resumed client starts from.
 //!
 //! The entries are the ones the reducer builds when it reduces the same
-//! turns live, so a resumed thread renders as it streamed (EB19). The
-//! history holds less than the stream did; what it cannot give back is
-//! listed in the slice report and on [`session_from_history`].
+//! turns live, so a resumed thread renders as it streamed (`PLAN.md`
+//! behavior 19). The history holds less than the stream did; what it cannot
+//! give back is listed on [`session_from_history`].
 //!
 //! Where the Python client's `history.py` builds something the live path
 //! never would, this follows the live path (deviation D50): adjacent steps
@@ -15,8 +15,8 @@
 
 use serde_json::Value;
 
-use crate::event::{JsonMap, opt_int, text};
-use crate::state::copy::truthy_text;
+use crate::event::{JsonMap, opt_int};
+use crate::pytext::{self, text, truncated_int, truthy_text};
 use crate::state::{
     Artifact, AssistantMessage, Attachment, Compaction, Entry, MessageStatus, Notice, NoticeKind,
     Phase, Session, Step, ToolReload, ToolStatus, ToolStep, UserMessage, absorbed_entry, clean,
@@ -43,7 +43,7 @@ pub fn session_from_history(history: &Value, thread_id: Option<&str>) -> Session
         _ => None,
     };
     for message in messages.into_iter().flatten().filter_map(Value::as_object) {
-        let role = text(truthy(message, &["role", "type"])).to_lowercase();
+        let role = text(first_truthy(message, &["role", "type"])).to_lowercase();
         match role.as_str() {
             "human" | "user" if message.get("hidden") != Some(&Value::Bool(true)) => {
                 session.transcript.push(Entry::User(user(message)));
@@ -81,7 +81,10 @@ pub(crate) fn user(message: &JsonMap) -> UserMessage {
         attachments: objects(message.get("attachments"))
             .map(|attachment| Attachment {
                 name: clean(&truthy_text(attachment.get("name"))),
-                mime_type: clean(&truthy_text(truthy(attachment, &["mime_type", "mimeType"]))),
+                mime_type: clean(&truthy_text(first_truthy(
+                    attachment,
+                    &["mime_type", "mimeType"],
+                ))),
                 path: None,
             })
             .collect(),
@@ -112,7 +115,7 @@ fn assistant(message: &JsonMap) -> AssistantMessage {
     if reply.steps.is_empty() {
         let legacy = ["tool_calls", "toolCalls", "toolcalls"]
             .into_iter()
-            .find_map(|key| message.get(key).filter(|value| !is_falsy(value)));
+            .find_map(|key| message.get(key).filter(|value| pytext::truthy(value)));
         for (index, call) in objects(legacy).enumerate() {
             reply
                 .steps
@@ -148,7 +151,7 @@ fn assistant(message: &JsonMap) -> AssistantMessage {
 
 fn tool_step(step: &JsonMap, index: usize) -> ToolStep {
     let function = step.get("function").and_then(Value::as_object);
-    let id = Some(truthy_text(truthy(step, &["id", "tool_call_id"])))
+    let id = Some(truthy_text(first_truthy(step, &["id", "tool_call_id"])))
         .filter(|id| !id.is_empty())
         .unwrap_or_else(|| format!("tool-{index}"));
     let name = Some(truthy_text(step.get("name")))
@@ -171,12 +174,7 @@ fn tool_step(step: &JsonMap, index: usize) -> ToolStep {
         result: clean_json(step.get("result").unwrap_or(&Value::String(String::new()))),
         status: ToolStatus::from_wire(&status.to_lowercase()),
         artifacts: objects(step.get("artifacts")).map(artifact).collect(),
-        duration_ms: match step.get("duration_ms") {
-            Some(Value::Number(number)) => number
-                .as_i64()
-                .or_else(|| number.as_f64().map(|float| float as i64)),
-            _ => None,
-        },
+        duration_ms: step.get("duration_ms").and_then(truncated_int),
         started: None,
         ended: None,
     }
@@ -213,7 +211,10 @@ fn artifact(value: &JsonMap) -> Artifact {
     Artifact {
         path: clean(&path),
         name: clean(&name),
-        mime_type: clean(&truthy_text(truthy(value, &["mime_type", "mimeType"]))),
+        mime_type: clean(&truthy_text(first_truthy(
+            value,
+            &["mime_type", "mimeType"],
+        ))),
         size_bytes: opt_int(size),
     }
 }
@@ -225,9 +226,7 @@ fn system(message: &JsonMap, transcript: &mut Vec<Entry>) {
             kind: NoticeKind::Compaction(Compaction {
                 summary: clean(&truthy_text(message.get("context_summary"))),
                 messages_removed: opt_int(message.get("messages_removed")).unwrap_or(0),
-                auto_resumed: message
-                    .get("auto_resumed")
-                    .is_some_and(|flag| !is_falsy(flag)),
+                auto_resumed: message.get("auto_resumed").is_some_and(pytext::truthy),
             }),
             text: clean(if content.is_empty() {
                 "Context compacted"
@@ -261,12 +260,14 @@ fn content_text(content: Option<&Value>) -> String {
     match content {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(text)) => text.clone(),
-        Some(Value::Object(block)) => truthy_text(truthy(block, &["text", "content"])),
+        Some(Value::Object(block)) => truthy_text(first_truthy(block, &["text", "content"])),
         Some(Value::Array(blocks)) => blocks
             .iter()
             .filter_map(|block| match block {
-                Value::Object(block) => Some(truthy_text(truthy(block, &["text", "content"])))
-                    .filter(|text| !text.is_empty()),
+                Value::Object(block) => {
+                    Some(truthy_text(first_truthy(block, &["text", "content"])))
+                        .filter(|text| !text.is_empty())
+                }
                 Value::Null => None,
                 other => Some(text(Some(other))),
             })
@@ -284,14 +285,9 @@ fn objects(value: Option<&Value>) -> impl Iterator<Item = &JsonMap> {
         .filter_map(Value::as_object)
 }
 
-/// Python's falsiness for a JSON value.
-fn is_falsy(value: &Value) -> bool {
-    truthy_text(Some(value)).is_empty()
-}
-
 /// Python's `a.get(k1) or a.get(k2)`: the first of `keys` holding a truthy
 /// value.
-fn truthy<'a>(map: &'a JsonMap, keys: &[&str]) -> Option<&'a Value> {
+fn first_truthy<'a>(map: &'a JsonMap, keys: &[&str]) -> Option<&'a Value> {
     keys.iter()
-        .find_map(|key| map.get(*key).filter(|value| !is_falsy(value)))
+        .find_map(|key| map.get(*key).filter(|value| pytext::truthy(value)))
 }

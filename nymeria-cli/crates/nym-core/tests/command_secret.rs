@@ -1,7 +1,6 @@
-//! The history rule (milestone 3 EB 25): which submitted lines may carry a
-//! secret, against the shared vectors in `conformance/cli/commands/`.
+//! The history rule: which submitted lines may carry a secret, against the
+//! shared vectors in `conformance/cli/commands/`.
 
-use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use nym_core::command::{Catalog, may_carry_secret};
@@ -10,12 +9,7 @@ use proptest::test_runner::Config;
 use serde_json::Value;
 
 fn corpus(name: &str) -> Value {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../conformance/cli/commands")
-        .join(name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    nym_testkit::corpus::json(format!("commands/{name}"))
 }
 
 fn catalog(name: &str) -> Catalog {

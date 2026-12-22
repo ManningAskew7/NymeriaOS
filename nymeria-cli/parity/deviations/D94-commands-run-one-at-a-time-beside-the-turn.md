@@ -2,7 +2,7 @@
 
 - **Area:** Commands
 - **Status:** implemented
-- **State:** Milestone 3, session lane. `nym-cli` `chat/model/commands.rs` (`forward`, `next_command`, `command_done`, `CommandLine`), `chat/model.rs` (`notice`, `outcome`), `chat/mod.rs` (`Effect::Execute`, the exit lines). Tests: `chat/model/tests/commands.rs` (`commands_run_one_at_a_time_in_the_order_typed_and_the_bar_names_the_one_out`, `escape_or_ctrl_c_with_only_a_command_out_says_it_cannot_be_stopped`, `a_command_whose_call_failed_is_an_error_entry_and_the_next_one_runs`, `a_command_typed_during_a_turn_runs_at_once_and_lands_after_the_reply`), `tests/commands_pty.rs` (`a_command_typed_during_a_reply_runs_at_once_and_lands_after_it`, `leaving_while_a_command_is_out_says_so`).
+- **State:** Milestone 3, session lane. `nym-cli` `chat/model/commands.rs` (`forward`, `next_command`, `command_done`, `CommandLine`), `chat/model/bar.rs` (`notice`), `chat/model.rs` (`outcome`), `chat/mod.rs` (`Effect::Execute`, the exit lines). Tests: `chat/model/tests/commands.rs` (`commands_run_one_at_a_time_in_the_order_typed_and_the_bar_names_the_one_out`, `escape_or_ctrl_c_with_only_a_command_out_says_it_cannot_be_stopped`, `a_command_whose_call_failed_is_an_error_entry_and_the_next_one_runs`, `a_command_typed_during_a_turn_runs_at_once_and_lands_after_the_reply`), `tests/commands_pty.rs` (`a_command_typed_during_a_reply_runs_at_once_and_lands_after_it`, `leaving_while_a_command_is_out_says_so`).
 
 ## Python client
 

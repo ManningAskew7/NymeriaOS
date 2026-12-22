@@ -1,9 +1,8 @@
-//! The command exchange entry (m3 plan, lane R item 4; expected behaviors
-//! 7, 13 and 27): final when added, never changed, held behind a reply that
-//! is still open (D66) so that what is printed live is what a replay draws,
-//! cleaned on its way in, kept by a rewind when it was never printed, and
-//! left out of the corpus projection (the property test in `properties.rs`
-//! covers the projection over arbitrary streams).
+//! The command exchange entry: final when added, never changed, held behind a
+//! reply that is still open (D66) so that what is printed live is what a
+//! replay draws, cleaned on its way in, kept by a rewind when it was never
+//! printed, and left out of the corpus projection (the property test in
+//! `properties.rs` covers the projection over arbitrary streams).
 
 use std::time::Duration;
 

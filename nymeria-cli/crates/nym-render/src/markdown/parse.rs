@@ -1,7 +1,7 @@
 //! Markdown text to a small block tree.
 //!
 //! pulldown-cmark does the CommonMark work (containers, fences, emphasis).
-//! Three of its behaviors would let a later line change rows that were
+//! Four of its behaviors would let a later line change rows that were
 //! already final, so they are neutralized here, the same way for live and
 //! replayed rendering:
 //!
@@ -307,7 +307,8 @@ fn neutralizing_edits(text: &str) -> Vec<(usize, &'static str)> {
     edits
 }
 
-fn escaped(bytes: &[u8], at: usize) -> bool {
+/// Whether the byte at `at` has an odd run of backslashes before it.
+pub(super) fn escaped(bytes: &[u8], at: usize) -> bool {
     bytes[..at]
         .iter()
         .rev()

@@ -2,7 +2,7 @@
 
 - **Area:** Launch
 - **Status:** implemented
-- **State:** Milestone 7. `nym-cli` `export_mode.rs`, `args.rs` (`checked`), `app.rs` (`named`), `export.rs` (`Format::of_file`, `ExportArgs::to_stdout`), `chat/file_io.rs` (`export`, `export_text`), `files.rs` (`check_free`, `SaveError::NotAFile`). Tests: `tests/export_flag.rs`, `files/tests.rs` (`what_is_there_and_is_no_file_is_never_replaced`), `chat/model/tests/lane.rs` (`an_export_needs_a_thread_and_runs_one_at_a_time`), `args.rs` (`an_export_takes_a_thread_a_file_and_the_formats_a_file_has`, `an_export_is_a_mode_of_its_own_and_its_flags_mean_nothing_without_it`, `a_format_without_a_message_or_an_export_is_refused`).
+- **State:** Milestone 7. `nym-cli` `export_mode.rs`, `args.rs` (`checked`), `app.rs` (`named`), `export.rs` (`Format::of_file`, `ExportArgs::to_stdout`), `chat/file_io.rs` (`export`, `export_text`), `files.rs` (`check_free`, `SaveError::NotAFile`). Tests: `tests/export_flag.rs`, `files/tests.rs` (`what_is_there_and_is_no_file_is_never_replaced`), `chat/model/tests/link_and_files.rs` (`an_export_needs_a_thread_and_runs_one_at_a_time`), `args.rs` (`an_export_takes_a_thread_a_file_and_the_formats_a_file_has`, `an_export_is_a_mode_of_its_own_and_its_flags_mean_nothing_without_it`, `a_format_without_a_message_or_an_export_is_refused`).
 
 ## Python client
 

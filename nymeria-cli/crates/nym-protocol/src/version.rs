@@ -3,7 +3,6 @@
 //! only compare that string with the oldest version it was built against.
 
 use std::cmp::Ordering;
-use std::fmt;
 
 /// The oldest backend this client is built for: the version the shared
 /// conformance corpus was recorded against. Older backends lack parts of the
@@ -22,30 +21,14 @@ pub enum VersionWarning {
     Unreadable { reported: Option<String> },
 }
 
-impl fmt::Display for VersionWarning {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Older { backend, minimum } => write!(
-                f,
-                "the backend is version {backend}; nym expects {minimum} or later"
-            ),
-            Self::Unreadable {
-                reported: Some(text),
-            } => {
-                write!(f, "the backend reports a version nym cannot read: {text}")
-            }
-            Self::Unreadable { reported: None } => {
-                f.write_str("the backend does not report its version")
-            }
-        }
-    }
-}
-
 /// Compares a reported backend version with `minimum` (semantic versioning
 /// order: `0.2.0-beta.8` is older than `0.2.0-beta.10`, which is older than
 /// `0.2.0`; build metadata after `+` is ignored).
 #[must_use]
-pub fn version_warning(reported: Option<&str>, minimum: &'static str) -> Option<VersionWarning> {
+pub(crate) fn version_warning(
+    reported: Option<&str>,
+    minimum: &'static str,
+) -> Option<VersionWarning> {
     let Some(backend) = reported.and_then(Version::parse) else {
         return Some(VersionWarning::Unreadable {
             reported: reported.map(str::to_owned),

@@ -310,7 +310,7 @@ fn a_turn_left_before_it_reached_the_server_is_let_go_once_it_does() {
     assert_eq!(open_thread(&chat), Some(SWITCHED));
     let entries = chat.session.transcript.len();
     let left = chat
-        .leaving
+        .left_turn
         .as_ref()
         .map(|left| left.id)
         .expect("the turn left");

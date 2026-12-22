@@ -2,7 +2,7 @@
 
 - **Area:** Commands
 - **Status:** implemented
-- **State:** Milestone 3b, lane B. `nym-cli` `config.rs` (`sign_out`), `chat/link_io.rs` (`logout`), `chat/model/link.rs` (`logout`, `signed_out`). Tests: `config.rs` (`sign_out_removes_the_active_login_and_local_sign_in_and_keeps_the_rest`), `chat/link_io/tests.rs`, `chat/model/tests/lane.rs` (`a_logout_disconnects_after_the_write_and_nothing_can_be_sent_until_a_login`, `a_logout_that_could_not_write_leaves_the_session_connected`), `tests/link_pty.rs`.
+- **State:** Milestone 3b, lane B. `nym-cli` `config.rs` (`sign_out`), `chat/link_io.rs` (`logout`), `chat/model/link.rs` (`logout`, `signed_out`). Tests: `config.rs` (`sign_out_removes_the_active_login_and_local_sign_in_and_keeps_the_rest`), `chat/link_io/tests.rs`, `chat/model/tests/link_and_files.rs` (`a_logout_disconnects_after_the_write_and_nothing_can_be_sent_until_a_login`, `a_logout_that_could_not_write_leaves_the_session_connected`), `tests/link_pty.rs`.
 
 ## Python client
 

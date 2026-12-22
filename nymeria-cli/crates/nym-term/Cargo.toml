@@ -12,16 +12,16 @@ workspace = true
 
 [dependencies]
 nym-core.workspace = true
+base64.workspace = true
 crossterm.workspace = true
 futures-core.workspace = true
 
-# The terminal settings at launch, put back after a handed-out program
-# (already in the build through crossterm).
+# The terminal settings at launch, put back after a handed-out program.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.6", default-features = false, features = ["std", "termios"] }
+rustix = { workspace = true, features = ["termios"] }
 
 [target.'cfg(windows)'.dependencies]
-crossterm_winapi = "=0.9.1"
+crossterm_winapi.workspace = true
 
 [dev-dependencies]
 nym-testkit.workspace = true

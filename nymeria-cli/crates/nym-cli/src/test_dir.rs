@@ -18,6 +18,19 @@ impl TestDir {
         std::fs::create_dir_all(&path).expect("a test directory");
         Self(path)
     }
+
+    /// The names in the directory, sorted.
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(&self.0)
+            .expect("listed")
+            .map(|entry| {
+                let name = entry.expect("an entry").file_name();
+                name.to_string_lossy().into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
 }
 
 impl Deref for TestDir {

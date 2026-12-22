@@ -7,7 +7,7 @@
 //! that became final since the last one, which never change afterwards, and
 //! every row still provisional. A fresh view's first frame is the data
 //! render, so rows printed live equal rows rendered later from the same
-//! entries at the same width and options (EB19), with one registered
+//! entries at the same width and options (`PLAN.md` behavior 19), with one
 //! exception: a tool row committed early because the live region ran out of
 //! room ([`TranscriptView::frame_within`]). Replay at a new width is a new
 //! view.
@@ -40,7 +40,7 @@
 //! The renderer cleans the text it draws again (a no-op on the clean text
 //! `nym-core`'s reducer and history loader hold), so no control or
 //! bidirectional override character reaches a row whatever builds the
-//! entries (EB20).
+//! entries (`PLAN.md` behavior 20).
 
 mod assistant;
 mod tool_row;
@@ -51,12 +51,12 @@ use nym_core::row::{Attrs, Row, Span, Style};
 use nym_core::state::{
     CommandExchange, Entry, Notice, NoticeKind, TurnSummary, UserMessage, continued,
 };
-use nym_core::text;
+use nym_core::text::{self, one_line, truncate};
 use serde_json::Value;
 
 use crate::command_output::output_rows;
 use crate::markdown::RenderCtx;
-use crate::plain::{collapse, expand_tabs, fit_row, indented_block, truncate, wrap};
+use crate::plain::{expand_tabs, fit_row, indented_block, wrap};
 use crate::status::{BarCtx, SegmentRef, turn_summary};
 use crate::theme::{RenderCaps, Theme};
 use assistant::AssistantCursor;
@@ -621,7 +621,7 @@ fn exchange_rows(exchange: &CommandExchange, ctx: &TranscriptCtx<'_>) -> Vec<Row
     rows.extend(output_rows(&exchange.output, exchange.level, &render));
     let dim = Style::default().attr(Attrs::DIM);
     for note in &exchange.notes {
-        let note = collapse(note);
+        let note = one_line(note);
         if !note.is_empty() {
             for piece in wrap(&note, render.width.saturating_sub(2).max(1)) {
                 rows.push(fit_row(
@@ -672,7 +672,7 @@ fn notice_rows(notice: &Notice, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
     let theme = ctx.render.theme;
     let unicode = ctx.render.caps.unicode;
     let marker = if unicode {
-        collapse(&ctx.options.tool_icon)
+        one_line(&ctx.options.tool_icon)
     } else {
         "-".to_owned()
     };
@@ -681,7 +681,7 @@ fn notice_rows(notice: &Notice, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
     match &notice.kind {
         NoticeKind::Autonomous => {
             let mut parts = vec!["Nymeria".to_owned(), "autonomous".to_owned()];
-            let source = collapse(&detail_text(notice, "source"));
+            let source = one_line(&detail_text(notice, "source"));
             if !source.is_empty() {
                 parts.push(source);
             }
@@ -693,14 +693,14 @@ fn notice_rows(notice: &Notice, ctx: &TranscriptCtx<'_>) -> Vec<Row> {
                 )],
                 width,
             )];
-            if !collapse(&notice.text).is_empty() {
+            if !one_line(&notice.text).is_empty() {
                 rows.extend(indented_block(&notice.text, system, width));
             }
             rows
         }
         NoticeKind::QueuedInput | NoticeKind::TurnStopped => vec![fit_row(
             [Span::styled(
-                truncate(&format!("{marker} {}", collapse(&notice.text)), width),
+                truncate(&format!("{marker} {}", one_line(&notice.text)), width),
                 marker_style,
             )],
             width,
@@ -774,7 +774,7 @@ fn system_text(notice: &Notice, kind: &NoticeKind) -> String {
 fn tools_reloaded(names: &[String]) -> String {
     let names = names
         .iter()
-        .map(|name| collapse(name))
+        .map(|name| one_line(name))
         .collect::<Vec<_>>()
         .join(", ");
     if names.is_empty() {

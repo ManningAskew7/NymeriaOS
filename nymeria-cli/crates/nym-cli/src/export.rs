@@ -6,13 +6,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nym_core::pyjson;
+use nym_core::pytext::{title_case, truthy};
+use nym_core::text::short_id;
 use serde_json::{Map, Value};
 
+use crate::threads::UNTITLED;
 use crate::utc::Civil;
 
-/// What a thread with no title is exported as (Python's
-/// `UNTITLED_THREAD_TITLE`).
-const UNTITLED: &str = "New Chat";
 /// A tool message's text longer than this, in characters, is replaced by
 /// `--sanitize`.
 const SANITIZE_OVER: usize = 200;
@@ -122,9 +122,9 @@ pub fn export_args(words: &[String]) -> Result<ExportArgs, String> {
 /// `nymeria-export-<first 8 of the id>-<YYYYmmdd-HHMMSS UTC>.<ext>`.
 pub fn default_name(thread_id: &str, format: Format, now: SystemTime) -> String {
     let at = Civil::of(now);
-    let short: String = thread_id.chars().take(8).collect();
     format!(
-        "nymeria-export-{short}-{}-{:02}{:02}{:02}.{}",
+        "nymeria-export-{}-{}-{:02}{:02}{:02}.{}",
+        short_id(thread_id),
         at.date(""),
         at.hour,
         at.minute,
@@ -292,27 +292,6 @@ fn role_label(role: &str) -> String {
     }
 }
 
-/// Python's `str.title`: each run of letters starts upper case, the rest
-/// lower.
-fn title_case(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut in_word = false;
-    for character in text.chars() {
-        if character.is_alphabetic() {
-            if in_word {
-                out.extend(character.to_lowercase());
-            } else {
-                out.extend(character.to_uppercase());
-            }
-            in_word = true;
-        } else {
-            out.push(character);
-            in_word = false;
-        }
-    }
-    out
-}
-
 /// A message's content as text: a string as it is, a list's blocks (their
 /// `text`, else `content`) joined by spaces.
 fn content_text(content: Option<&Value>) -> String {
@@ -332,18 +311,6 @@ fn content_text(content: Option<&Value>) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         Some(other) => py_str(other),
-    }
-}
-
-/// Python's truth of a JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
     }
 }
 

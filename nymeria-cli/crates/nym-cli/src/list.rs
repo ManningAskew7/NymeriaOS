@@ -9,7 +9,7 @@ use nym_core::text::{sanitize, sentence};
 
 use crate::app::{self, CLOSED_PIPE, FAILED, Settings};
 use crate::files::io_reason;
-use crate::signals::Signals;
+use crate::signals::{Signals, exit_status};
 use crate::stdio;
 
 /// The command the thread list is.
@@ -28,7 +28,7 @@ pub async fn run(settings: &Settings) -> u8 {
             .map_err(|error| sentence(&format!("Could not list the threads: {error}")))
     };
     let outcome = match app::unless_signalled(&mut signals, work).await {
-        Err(number) => return 128 + number,
+        Err(number) => return exit_status(number),
         Ok(Err(reason)) => return app::fail(&reason),
         Ok(Ok(outcome)) => outcome,
     };
@@ -38,7 +38,7 @@ pub async fn run(settings: &Settings) -> u8 {
         return FAILED;
     }
     match app::unless_signalled(&mut signals, stdio::out_beside(text)).await {
-        Err(number) => 128 + number,
+        Err(number) => exit_status(number),
         Ok(Ok(())) => 0,
         Ok(Err(error)) if stdio::is_closed_pipe(&error) => CLOSED_PIPE,
         Ok(Err(error)) => app::fail(&format!("Could not print the list: {}.", io_reason(&error))),

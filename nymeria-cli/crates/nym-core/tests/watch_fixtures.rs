@@ -1,12 +1,9 @@
-//! The watch fixtures at the repo root (`conformance/cli/watch/`, the
-//! README's Watch section): turns recorded on a dev stack by a client that
-//! did not start them. Each is opened mid-turn through the watch machine,
-//! drawn from its history cut at the anchor, and its attach stream reduced
-//! through `turn::Rejoin::watch` and the reducer, to the projection the
-//! Python reducer gives (plan-m5 W1 to W3, W8). New scenarios are picked up
-//! without touching this file.
-
-mod common;
+//! The watch fixtures at the repo root (`conformance/cli/watch/`, the README's
+//! Watch section): turns recorded on a dev stack by a client that did not
+//! start them. Each is opened mid-turn through the watch machine, drawn from
+//! its history cut at the anchor, and its attach stream reduced through
+//! `turn::Rejoin::watch` and the reducer, to the projection the Python reducer
+//! gives (D06). New scenarios are picked up without touching this file.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,9 +15,8 @@ use nym_core::projection::{digest, project};
 use nym_core::state::Session;
 use nym_core::turn::{AttachEnd, Rejoin, Step};
 use nym_core::watch::{Effect, FeedEvent, StandIn, Status, TurnView, Watch};
+use nym_testkit::corpus;
 use serde_json::Value;
-
-use common::{read_json, stream_line};
 
 const THREAD: &str = "thread-1";
 
@@ -33,38 +29,30 @@ struct Scenario {
     expected: Value,
 }
 
-fn watch_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../conformance/cli/watch")
-}
-
-fn lines(path: &Path) -> Vec<String> {
-    std::fs::read_to_string(path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-        .split('\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| stream_line(line).payload)
+fn payloads(file: &Path) -> Vec<String> {
+    corpus::lines(file)
+        .into_iter()
+        .map(|line| line.payload)
         .collect()
 }
 
 fn scenarios() -> Vec<Scenario> {
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(watch_dir())
-        .expect("the corpus at conformance/cli/watch")
-        .map(|entry| entry.expect("a directory entry").path())
+    let dirs: Vec<PathBuf> = corpus::entries("watch")
+        .into_iter()
         .filter(|path| path.join("meta.json").is_file())
         .collect();
-    dirs.sort();
     assert!(dirs.len() >= 2, "both recorded scenarios: {dirs:?}");
     dirs.iter()
         .map(|dir| Scenario {
-            id: read_json(&dir.join("meta.json"))["id"]
+            id: corpus::json(dir.join("meta.json"))["id"]
                 .as_str()
                 .expect("an id")
                 .to_owned(),
-            status: read_json(&dir.join("status.json")),
-            history: read_json(&dir.join("history.json")),
-            feed: lines(&dir.join("feed.jsonl")),
-            attach: lines(&dir.join("attach.jsonl")),
-            expected: read_json(&dir.join("expected.json")),
+            status: corpus::json(dir.join("status.json")),
+            history: corpus::json(dir.join("history.json")),
+            feed: payloads(&dir.join("feed.jsonl")),
+            attach: payloads(&dir.join("attach.jsonl")),
+            expected: corpus::json(dir.join("expected.json")),
         })
         .collect()
 }
@@ -181,7 +169,7 @@ fn a_thread_opened_mid_turn_reduces_its_attach_stream_to_the_expected_projection
             first_difference(&expected["start"], &start)
         );
 
-        let (mut rejoin, first) = Rejoin::watch(THREAD, turn_id, "http://conformance.invalid");
+        let (mut rejoin, first) = Rejoin::watch(THREAD, turn_id, corpus::BASE_URL);
         assert_eq!(
             first,
             Step::Attach {

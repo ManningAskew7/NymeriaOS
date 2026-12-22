@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 
 use crate::event::{Event, JsonMap, Parsed, code as error_code};
 use crate::pyjson;
+use crate::pytext::truthy_text;
 use crate::state::UPDATE_LABEL;
-use crate::state::copy::truthy_text;
 use crate::text::sanitize;
 
 /// The object an event prints as, if it prints at all.

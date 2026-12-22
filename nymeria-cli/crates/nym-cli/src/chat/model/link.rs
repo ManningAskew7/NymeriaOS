@@ -19,8 +19,9 @@ use nym_core::text::sanitize;
 use nym_protocol::{check_base_url, is_loopback_url};
 use serde_json::json;
 
+use super::launch::shown;
 use super::panels::Local;
-use super::{Chat, Connected, Effect, NOT_CONNECTED, Phase, Running, STILL_TRYING, shown};
+use super::{Chat, Connected, Effect, NOT_CONNECTED, Phase, Running, STILL_TRYING};
 use crate::login::{Place, Said, Secret, saved_token_cancel_note, saved_token_refused};
 use crate::nearby::same_place;
 
@@ -37,7 +38,8 @@ pub enum Link {
         token: Option<Secret>,
         first: bool,
     },
-    /// `/reconnect`: the saved login, else this machine's own sign-in.
+    /// `/reconnect`: the session's own token, else the saved login, else
+    /// this machine's own sign-in (D101).
     Reconnect { first: bool },
     /// `/account switch`: the same backend and token, acting as `user_id`.
     Switch { user_id: String },
@@ -352,7 +354,7 @@ impl Chat {
     fn link_refused(&mut self, command: Owned, now: Duration) -> bool {
         let what = if self.busy.is_some() || self.steering.busy() {
             "a turn is running".to_owned()
-        } else if self.leaving.is_some() {
+        } else if self.left_turn.is_some() {
             "a message is being sent".to_owned()
         } else if self.steering.stop_out().is_some() {
             "a stop is on its way".to_owned()
@@ -599,5 +601,5 @@ fn local_form(label: &str, keys: &str, secret: bool) -> Form {
             }],
         }],
     });
-    Form::from_payload(&payload).unwrap_or_else(|| unreachable!("a valid version 1 form"))
+    Form::local(&payload)
 }

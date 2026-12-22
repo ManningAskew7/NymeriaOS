@@ -2,7 +2,7 @@
 
 - **Area:** Lifecycle
 - **Status:** implemented
-- **State:** Milestone 2. `nym-cli` `chat/model.rs` (`submit`, `connected`, `stuck`). Tests: `chat/model/tests.rs` (`messages_typed_before_the_connection_go_out_in_order_one_turn_at_a_time`, `the_launch_says_where_it_stands`), `tests/chat_pty.rs` (`the_composer_is_there_before_the_backend_answers_and_early_messages_go_out_in_order`). The thread's facts waited on by nothing: `tests/session_pty.rs` (`an_overview_that_cannot_be_read_is_a_warning_not_the_end`).
+- **State:** Milestone 2. `nym-cli` `chat/model/commands.rs` (`submit`), `chat/model/launch.rs` (`connected`, `stuck`). Tests: `chat/model/tests.rs` (`messages_typed_before_the_connection_go_out_in_order_one_turn_at_a_time`, `the_launch_says_where_it_stands`), `tests/chat_pty.rs` (`the_composer_is_there_before_the_backend_answers_and_early_messages_go_out_in_order`). The thread's facts waited on by nothing: `tests/session_pty.rs` (`an_overview_that_cannot_be_read_is_a_warning_not_the_end`).
 
 ## Python client
 

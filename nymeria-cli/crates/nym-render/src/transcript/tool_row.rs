@@ -11,11 +11,11 @@ use std::time::Duration;
 use nym_core::pyjson;
 use nym_core::row::{Attrs, Row, Span, Style};
 use nym_core::state::{Artifact, ToolStatus, ToolStep};
-use nym_core::text;
+use nym_core::text::{self, one_line, truncate};
 use serde_json::Value;
 
 use super::TranscriptCtx;
-use crate::plain::{collapse, fit_row, truncate};
+use crate::plain::fit_row;
 
 const ARGS_LIMIT: usize = 80;
 const ARG_VALUE_LIMIT: usize = 40;
@@ -50,7 +50,7 @@ fn segments(
     ctx: &TranscriptCtx<'_>,
     now: Option<Duration>,
 ) -> Vec<(Part, String)> {
-    let name = collapse(&tool.name);
+    let name = one_line(&tool.name);
     let name = truncate(
         if name.is_empty() { "tool" } else { &name },
         (width / 4).max(8),
@@ -154,7 +154,7 @@ fn marker(status: ToolStatus, ctx: &TranscriptCtx<'_>) -> String {
         ToolStatus::Cancelled => "!".to_owned(),
         ToolStatus::Running | ToolStatus::Pending => "✧".to_owned(),
         _ => {
-            let icon = collapse(&ctx.options.tool_icon);
+            let icon = one_line(&ctx.options.tool_icon);
             if icon.is_empty() {
                 "❖".to_owned()
             } else {
@@ -197,7 +197,7 @@ fn args_preview(args: &nym_core::event::JsonMap) -> String {
         .map(|(key, value)| {
             format!(
                 "{}={}",
-                collapse(key),
+                one_line(key),
                 truncate(&argument(value), ARG_VALUE_LIMIT)
             )
         })
@@ -212,7 +212,7 @@ fn args_preview(args: &nym_core::event::JsonMap) -> String {
 fn argument(value: &Value) -> String {
     match value {
         Value::String(raw) => {
-            let folded = collapse(raw);
+            let folded = one_line(raw);
             let plain = !folded.is_empty()
                 && folded
                     .chars()
@@ -240,26 +240,8 @@ fn result_preview(result: &Value) -> String {
 /// cleaning makes of a separator read as a space.
 fn stringify(value: &Value) -> String {
     match value {
-        Value::String(raw) => collapse(raw),
-        other => text::sanitize(&pyjson::dumps(&sorted(other))).replace(['\n', '\t'], " "),
-    }
-}
-
-/// `value` with every object's keys in code point order (`sort_keys`).
-fn sorted(value: &Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
-            entries.sort_by_key(|(key, _)| *key);
-            Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key.clone(), sorted(value)))
-                    .collect(),
-            )
-        }
-        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
-        other => other.clone(),
+        Value::String(raw) => one_line(raw),
+        other => text::sanitize(&pyjson::dumps(&pyjson::sorted(other))).replace(['\n', '\t'], " "),
     }
 }
 
@@ -267,7 +249,7 @@ fn artifacts_preview(artifacts: &[Artifact]) -> Option<String> {
     let first = artifacts.first()?;
     let label = [first.name.as_str(), first.path.as_str()]
         .into_iter()
-        .map(collapse)
+        .map(one_line)
         .find(|label| !label.is_empty())
         .unwrap_or_else(|| "artifact".to_owned());
     Some(match artifacts.len() {

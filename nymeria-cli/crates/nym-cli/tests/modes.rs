@@ -1,26 +1,24 @@
 //! The non-interactive modes of the real binary against the mock backend:
 //! `nym list` (L1) and the one-shot `nym -m` in both formats (M1, M2), with
 //! their exit statuses, what goes to which stream, and what the backend is
-//! asked. Expected behaviors: plan-m1 L1, M1, M2, EB7, and D18 (a thread is
-//! claimed on its first send); since milestone 2 the one-shot rejoins a
-//! lost stream (EB28, EB29, D67).
+//! asked. An explicit token that is refused ends the run (EB7), a thread is
+//! claimed on its first send (D18), and the one-shot rejoins a lost stream
+//! (EB28, EB29, D67). EBn is behavior n of `PLAN.md` section 6.
+
+#![cfg(unix)]
+
+mod support;
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{
-    EventScript, LiveStream, MockBackend, RecordedRequest, Reply, corpus_streams_dir,
-};
-use nym_testkit::script::executable;
+use nym_testkit::backend::{EventScript, LiveStream, MockBackend, RecordedRequest, Reply};
+use nym_testkit::corpus::{self, Fixture};
+use nym_testkit::script::install_command;
 use serde_json::{Value, json};
-
-const NYM: &str = env!("CARGO_BIN_EXE_nym");
-const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.8", "configured": true}"#;
-const ME: &str =
-    r#"{"id": "default", "email": "owner@localhost", "display_name": "Owner", "role": "admin"}"#;
-const TOKEN: &str = "nym_test_token";
+use support::{HEALTH, ME, TOKEN, requests};
 
 /// A backend that is up and accepts the token.
 fn backend() -> MockBackend {
@@ -102,15 +100,9 @@ fn start_with(
     arguments: &[&str],
     stdin: Option<&str>,
 ) -> Running {
-    let mut command = Command::new(NYM);
+    let mut command = support::command(&home(test));
     command
         .args(arguments)
-        .env_clear()
-        .env("HOME", home(test))
-        // Never the machine's own `nymeria` command, nor a backend of its
-        // own on port 8000, which a failed start would look for.
-        .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
-        .env("NYM_NEARBY_PORT", "1")
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -146,32 +138,18 @@ fn run(test: &str, backend: &MockBackend, arguments: &[&str]) -> Run {
     start(test, backend, arguments, None).finish()
 }
 
-fn sent(backend: &MockBackend, method: &str, path: &str) -> Vec<RecordedRequest> {
-    backend
-        .requests()
-        .into_iter()
-        .filter(|request| request.method == method && request.path == path)
-        .collect()
-}
-
 fn body(request: &RecordedRequest) -> Value {
     serde_json::from_slice(&request.body).expect("a JSON body")
 }
 
 /// Waits until the backend has seen `method path`.
 fn wait_for_request(backend: &MockBackend, method: &str, path_end: &str) {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !backend
-        .requests()
-        .iter()
-        .any(|request| request.method == method && request.path.ends_with(path_end))
-    {
-        assert!(
-            Instant::now() < deadline,
-            "no {method} ...{path_end} arrived"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    support::wait_until(&format!("{method} ...{path_end}"), || {
+        backend
+            .requests()
+            .iter()
+            .any(|request| request.method == method && request.path.ends_with(path_end))
+    });
 }
 
 fn payload(value: &Value) -> String {
@@ -201,7 +179,7 @@ fn list_prints_the_servers_layout_and_exits_zero() {
     );
     assert_eq!((run.status, run.stderr.as_str()), (0, ""));
 
-    let commands = sent(&backend, "POST", "/commands/execute");
+    let commands = requests(&backend, "POST", "/commands/execute");
     assert_eq!(commands.len(), 1);
     assert_eq!(body(&commands[0])["command"], "/thread list");
     assert_eq!(
@@ -230,12 +208,8 @@ fn a_reader_that_went_away_ends_list_quietly_with_the_shell_status_for_it() {
         )
         .delay(Duration::from_millis(400)),
     );
-    let mut child = Command::new(NYM)
+    let mut child = support::command(&home("closed-pipe"))
         .arg("list")
-        .env_clear()
-        .env("HOME", home("closed-pipe"))
-        .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
-        .env("NYM_NEARBY_PORT", "1")
         .env("NYMERIA_API_URL", backend.base_url())
         .env("NYMERIA_CLI_API_KEY", TOKEN)
         .stdin(Stdio::null())
@@ -251,7 +225,6 @@ fn a_reader_that_went_away_ends_list_quietly_with_the_shell_status_for_it() {
 }
 
 /// `nym list | less`, not scrolled, with more output than the pipe holds.
-#[cfg(unix)]
 #[test]
 fn a_signal_ends_list_while_its_reader_has_stopped_reading() {
     let backend = backend();
@@ -262,14 +235,10 @@ fn a_signal_ends_list_while_its_reader_has_stopped_reading() {
         Reply::json(200, listing.to_string()),
     );
     for (signal, status) in [("TERM", 143), ("HUP", 129), ("INT", 130)] {
-        let mut child = Command::new(NYM)
+        let mut child = support::command(&home("stuck-reader"))
             .arg("list")
-            .env_clear()
-            .env("HOME", home("stuck-reader"))
             .env("NYMERIA_API_URL", backend.base_url())
             .env("NYMERIA_CLI_API_KEY", TOKEN)
-            .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
-            .env("NYM_NEARBY_PORT", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
@@ -336,10 +305,7 @@ fn an_address_or_a_path_with_a_line_break_is_written_on_one_line() {
     let backend = backend();
     let home = home("path-line-break");
     let helper = home.join("nymeria");
-    executable(
-        &helper,
-        "#!/bin/sh\necho nym_from_this_install_0123456789\n",
-    );
+    install_command(&helper, "echo nym_from_this_install_0123456789");
     let blocked = home.join("a\n\u{1b}[31mfile");
     std::fs::write(&blocked, "").expect("written");
     backend.respond(
@@ -400,7 +366,7 @@ fn list_with_a_rejected_token_exits_one_with_the_servers_reason() {
         !run.stderr.contains("nym_wrong"),
         "the token is never shown"
     );
-    assert!(sent(&backend, "POST", "/commands/execute").is_empty());
+    assert!(requests(&backend, "POST", "/commands/execute").is_empty());
 }
 
 /// The ways to run the client that end when they cannot connect.
@@ -590,33 +556,8 @@ fn an_old_backend_is_served_with_one_warning_on_stderr() {
 
 // ------------------------------------------------------------- nym -m TEXT
 
-struct Fixture {
-    id: String,
-    thread_id: String,
-    dir: PathBuf,
-}
-
 fn fixtures() -> Vec<Fixture> {
-    let mut all: Vec<Fixture> = std::fs::read_dir(corpus_streams_dir())
-        .expect("the corpus")
-        .map(|entry| entry.expect("a corpus entry").path())
-        .filter(|dir| dir.join("stream.jsonl").is_file())
-        .map(|dir| {
-            let meta: Value = serde_json::from_str(
-                &std::fs::read_to_string(dir.join("meta.json")).expect("meta.json"),
-            )
-            .expect("meta.json is JSON");
-            Fixture {
-                id: meta["id"].as_str().expect("id").to_owned(),
-                thread_id: meta["request"]["body"]["thread_id"]
-                    .as_str()
-                    .expect("the request's thread")
-                    .to_owned(),
-                dir,
-            }
-        })
-        .collect();
-    all.sort_by(|a, b| a.id.cmp(&b.id));
+    let all = corpus::streams();
     assert!(all.len() >= 17, "the corpus shrank: {}", all.len());
     all
 }
@@ -630,7 +571,8 @@ fn fixture_backend(fixture: &Fixture) -> MockBackend {
         "/threads",
         Reply::json(
             200,
-            json!({"threads": [{"thread_id": fixture.thread_id, "title": "Recorded"}]}).to_string(),
+            json!({"threads": [{"thread_id": fixture.request("thread_id"), "title": "Recorded"}]})
+                .to_string(),
         ),
     );
     backend.respond(
@@ -657,12 +599,9 @@ fn every_corpus_stream_prints_the_python_clients_plain_output() {
         let run = run(
             &format!("plain-{}", fixture.id),
             &backend,
-            &["-r", &fixture.thread_id, "-m", "hello"],
+            &["-r", fixture.request("thread_id"), "-m", "hello"],
         );
-        let python: Value = serde_json::from_str(
-            &std::fs::read_to_string(fixture.dir.join("oneshot-plain.json")).expect("reference"),
-        )
-        .expect("reference JSON");
+        let python = corpus::json(fixture.dir.join("oneshot-plain.json"));
         let failed = python["stderr"]
             .as_str()
             .expect("stderr")
@@ -695,10 +634,16 @@ fn every_corpus_stream_prints_the_python_clients_json_lines_then_a_done() {
         let run = run(
             &format!("json-{}", fixture.id),
             &backend,
-            &["-r", &fixture.thread_id, "-m", "hello", "--format", "json"],
+            &[
+                "-r",
+                fixture.request("thread_id"),
+                "-m",
+                "hello",
+                "--format",
+                "json",
+            ],
         );
-        let reference =
-            std::fs::read_to_string(fixture.dir.join("oneshot-json.jsonl")).expect("reference");
+        let reference = corpus::text(fixture.dir.join("oneshot-json.jsonl"));
         let python: Vec<&str> = reference.lines().collect();
         let rust: Vec<&str> = run.stdout.lines().collect();
         // D49: one more line when Python's last line is not a done.
@@ -786,7 +731,7 @@ fn a_message_without_a_thread_claims_a_new_one_then_sends_to_it() {
     assert_eq!(claims[0].method, "POST");
     assert_eq!(body(&claims[0]), json!({"platform": "cli"}));
     let id = claimed_id(&claims[0]);
-    let chats = sent(&backend, "POST", "/chat");
+    let chats = requests(&backend, "POST", "/chat");
     assert_eq!(chats.len(), 1);
     assert_eq!(body(&chats[0])["thread_id"], id.as_str());
     assert_eq!(body(&chats[0])["message"], "hello");
@@ -817,7 +762,7 @@ fn a_new_thread_that_cannot_be_claimed_is_never_sent_to() {
         run.stderr
     );
     assert_eq!(claims(&backend).len(), 1);
-    assert!(sent(&backend, "POST", "/chat").is_empty());
+    assert!(requests(&backend, "POST", "/chat").is_empty());
 }
 
 #[test]
@@ -865,7 +810,7 @@ fn the_message_goes_to_the_resumed_thread_from_standard_input_trimmed() {
         (run.status, run.stdout.as_str(), run.stderr.as_str()),
         (0, "Hi there.\n", "")
     );
-    let chats = sent(&backend, "POST", "/chat");
+    let chats = requests(&backend, "POST", "/chat");
     assert_eq!(chats.len(), 1);
     assert_eq!(body(&chats[0])["thread_id"], "1a2b3c4d");
     assert_eq!(body(&chats[0])["message"], "first line\nsecond line");
@@ -888,7 +833,7 @@ fn a_thread_that_does_not_resolve_ends_the_run_before_anything_is_sent() {
         run.stderr,
         "Error: No thread matching \"zzz\". `nym list` shows them.\n"
     );
-    assert!(sent(&backend, "POST", "/chat").is_empty());
+    assert!(requests(&backend, "POST", "/chat").is_empty());
 }
 
 #[test]
@@ -950,7 +895,7 @@ fn a_refused_message_is_an_error_in_both_formats() {
     assert_eq!(json.status, 1);
 }
 
-// ---------------------------------------------- a lost stream (milestone 2)
+// ------------------------------------------------------------ a lost stream
 
 const STATUS: &str = "/threads/1a2b3c4d/status";
 const ATTACH: &str = "/threads/1a2b3c4d/turn/stream";
@@ -1016,10 +961,10 @@ fn a_stream_cut_mid_turn_is_rejoined_and_the_reply_printed_once() {
             "{}",
             reference.stdout
         );
-        let attaches = sent(&backend, "GET", ATTACH);
+        let attaches = requests(&backend, "GET", ATTACH);
         assert_eq!(attaches.len(), 1, "{format}");
         assert_eq!(attaches[0].query.as_deref(), Some("from_seq=2&turn_id=t1"));
-        assert_eq!(sent(&backend, "POST", "/chat").len(), 1, "sent once");
+        assert_eq!(requests(&backend, "POST", "/chat").len(), 1, "sent once");
     }
 }
 
@@ -1066,8 +1011,8 @@ fn a_turn_lost_to_a_restarted_backend_is_reported_after_one_status_check() {
     );
     assert_eq!(lines[2]["status"], "error");
     assert_eq!((run.status, run.stderr.as_str()), (1, ""));
-    assert_eq!(sent(&backend, "GET", STATUS).len(), 1);
-    assert!(sent(&backend, "GET", ATTACH).is_empty());
+    assert_eq!(requests(&backend, "GET", STATUS).len(), 1);
+    assert!(requests(&backend, "GET", ATTACH).is_empty());
     assert!(run.took < Duration::from_secs(5), "{:?}", run.took);
 }
 
@@ -1093,7 +1038,10 @@ fn a_stream_lost_before_the_turn_was_named_says_where_the_reply_will_be() {
         "{}",
         run.stderr
     );
-    assert!(sent(&backend, "GET", STATUS).is_empty(), "nothing adopted");
+    assert!(
+        requests(&backend, "GET", STATUS).is_empty(),
+        "nothing adopted"
+    );
 }
 
 #[test]
@@ -1142,19 +1090,13 @@ fn an_interrupted_turn_whose_stream_ends_unfinished_is_reported_interrupted_not_
 #[test]
 fn a_dispatched_turn_whose_stream_ends_without_a_done_gets_one_naming_its_thread() {
     // The recorded dispatched turn, without its last line (the done).
-    let fixture = corpus_streams_dir().join("dispatched");
-    let stream = std::fs::read_to_string(fixture.join("stream.jsonl")).expect("the stream");
-    let mut payloads: Vec<String> = stream
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("a corpus line")["data"].to_string())
-        .collect();
-    let done = payloads.pop().expect("a last line");
-    assert!(done.contains(r#""type":"done""#), "{done}");
-    let script = payloads
-        .into_iter()
-        .fold(EventScript::new(), |script, payload| {
-            script.payload(Duration::ZERO, payload)
-        });
+    let mut lines = corpus::lines(corpus::stream("dispatched").join("stream.jsonl"));
+    let done = lines.pop().expect("a last line").payload;
+    let done: Value = serde_json::from_str(&done).expect("JSON");
+    assert_eq!(done["type"], "done", "{done}");
+    let script = lines.into_iter().fold(EventScript::new(), |script, line| {
+        script.payload(Duration::ZERO, line.payload)
+    });
 
     let backend = backend();
     one_thread(&backend);
@@ -1203,7 +1145,10 @@ fn ctrl_c_asks_the_backend_to_stop_and_exits_130_with_a_cancelled_ending() {
     let run = running.finish();
 
     assert_eq!(run.status, 130);
-    assert_eq!(sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(), 1);
+    assert_eq!(
+        requests(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        1
+    );
     let lines: Vec<Value> = run
         .stdout
         .lines()
@@ -1251,7 +1196,7 @@ fn a_terminate_signal_exits_143_and_leaves_the_turn_running() {
 
     assert_eq!(run.status, 143);
     assert!(run.took < Duration::from_secs(4), "{:?}", run.took);
-    assert!(sent(&backend, "POST", "/threads/1a2b3c4d/stop").is_empty());
+    assert!(requests(&backend, "POST", "/threads/1a2b3c4d/stop").is_empty());
     // The output says the reply did not finish, and still ends with a done
     // object (D49) that does not read as a completed turn.
     let lines: Vec<Value> = run
@@ -1357,7 +1302,7 @@ fn a_terminate_signal_while_the_message_waits_for_its_stream_is_not_a_finished_t
     assert_eq!(lines[0]["code"], "client_terminated");
     assert_eq!(lines[1]["type"], "done");
     assert_eq!(lines[1]["status"], "error");
-    assert!(sent(&backend, "POST", "/threads/1a2b3c4d/stop").is_empty());
+    assert!(requests(&backend, "POST", "/threads/1a2b3c4d/stop").is_empty());
 }
 
 #[test]
@@ -1385,7 +1330,7 @@ fn a_second_ctrl_c_while_the_message_waits_for_its_stream_leaves_at_once() {
     );
     assert_eq!(run.stdout, "");
     // The stop was never answered, so the message may still run: said as
-    // when the stream had begun (one path since milestone 2).
+    // when the stream had begun (one path).
     assert_eq!(
         run.stderr,
         "Warning: the turn may still be running: the backend did not confirm the stop in \
@@ -1472,7 +1417,7 @@ fn a_stop_that_came_before_the_turn_began_is_asked_again_once_the_turn_shows() {
 
     assert_eq!(run.status, 130);
     assert_eq!(
-        sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        requests(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
         2,
         "the turn that began after the first stop is stopped too"
     );
@@ -1528,13 +1473,13 @@ fn a_stop_that_came_too_early_is_asked_again_only_when_the_turn_takes_the_thread
 
     assert_eq!(run.status, 130);
     assert_eq!(
-        sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        requests(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
         1,
         "{}",
         run.stderr
     );
     assert!(
-        sent(&backend, "DELETE", "/threads/1a2b3c4d/queue/p-1").is_empty(),
+        requests(&backend, "DELETE", "/threads/1a2b3c4d/queue/p-1").is_empty(),
         "the message was not known to be queued when the stop went out"
     );
 }
@@ -1575,7 +1520,7 @@ fn a_stop_answered_after_the_turn_took_the_thread_is_asked_again_at_once() {
 
     assert_eq!(run.status, 130);
     assert_eq!(
-        sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        requests(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
         2,
         "{}",
         run.stderr
@@ -1610,7 +1555,10 @@ fn a_stop_that_found_nothing_to_stop_is_not_taken_for_a_stopped_turn() {
         "Warning: the turn may still be running: the backend did not confirm the stop in \
          time.\nError: Interrupted.\n"
     );
-    assert_eq!(sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(), 1);
+    assert_eq!(
+        requests(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        1
+    );
 }
 
 #[test]
@@ -1649,7 +1597,10 @@ fn a_first_stop_that_failed_before_the_turn_began_is_asked_again_once_the_turn_s
     let run = running.finish();
 
     assert_eq!(run.status, 130);
-    assert_eq!(sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(), 2);
+    assert_eq!(
+        requests(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        2
+    );
     assert_eq!(run.stdout, "Hi there.\n");
     assert_eq!(
         run.stderr, "Error: Stopped.\n",
@@ -1685,7 +1636,7 @@ fn a_stop_is_asked_again_at_most_once() {
 
     assert_eq!(run.status, 130);
     assert_eq!(
-        sent(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
+        requests(&backend, "POST", "/threads/1a2b3c4d/stop").len(),
         2,
         "{}",
         run.stderr
@@ -1765,7 +1716,7 @@ fn ctrl_c_while_the_message_is_only_queued_takes_it_back_and_leaves_the_turn_ahe
 
         assert_eq!(run.status, 130, "{format}");
         assert!(
-            sent(&backend, "POST", STOP).is_empty(),
+            requests(&backend, "POST", STOP).is_empty(),
             "{format}: the turn ahead was stopped and the thread's queue emptied"
         );
         let withdrawals: Vec<String> = backend
@@ -1835,8 +1786,8 @@ fn a_message_that_left_the_queue_before_it_was_taken_back_is_stopped_when_its_tu
     let run = running.finish();
 
     assert_eq!(run.status, 130);
-    assert_eq!(sent(&backend, "DELETE", QUEUED).len(), 1);
-    assert_eq!(sent(&backend, "POST", STOP).len(), 1, "{}", run.stderr);
+    assert_eq!(requests(&backend, "DELETE", QUEUED).len(), 1);
+    assert_eq!(requests(&backend, "POST", STOP).len(), 1, "{}", run.stderr);
     assert_eq!(run.stdout, "Hi there.\n");
     assert_eq!(run.stderr, "Error: Stopped.\n");
 }
@@ -1862,8 +1813,8 @@ fn a_message_whose_turn_took_the_thread_while_it_was_taken_back_is_stopped_at_on
     let run = running.finish();
 
     assert_eq!(run.status, 130);
-    assert_eq!(sent(&backend, "DELETE", QUEUED).len(), 1);
-    assert_eq!(sent(&backend, "POST", STOP).len(), 1, "{}", run.stderr);
+    assert_eq!(requests(&backend, "DELETE", QUEUED).len(), 1);
+    assert_eq!(requests(&backend, "POST", STOP).len(), 1, "{}", run.stderr);
     assert_eq!(run.stderr, "Error: Interrupted.\n");
 }
 
@@ -1882,7 +1833,7 @@ fn a_withdrawal_that_failed_warns_that_the_message_may_still_run() {
     let run = running.finish();
 
     assert_eq!(run.status, 130);
-    assert!(sent(&backend, "POST", STOP).is_empty());
+    assert!(requests(&backend, "POST", STOP).is_empty());
     assert!(run.took < Duration::from_secs(4), "{:?}", run.took);
     assert!(
         run.stderr.starts_with(
@@ -1905,10 +1856,7 @@ fn install_that_signs_in(test: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("create the test home");
     let command = home.join("nymeria");
-    executable(
-        &command,
-        &format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nprintf '{LOCAL_TOKEN}\\n'\n"),
-    );
+    install_command(&command, &format!("echo {LOCAL_TOKEN}"));
     command
 }
 
@@ -1950,14 +1898,13 @@ fn a_one_shot_without_a_token_signs_in_locally_and_keeps_stdout_for_the_reply() 
         run.stderr
     );
     assert!(!run.stderr.contains(LOCAL_TOKEN), "{}", run.stderr);
-    let chats = sent(&backend, "POST", "/chat");
+    let chats = requests(&backend, "POST", "/chat");
     assert_eq!(chats.len(), 1);
     assert_eq!(
         chats[0].header("authorization"),
         Some(format!("Bearer {LOCAL_TOKEN}").as_str())
     );
 }
-
 #[test]
 fn list_without_a_token_signs_in_locally() {
     let backend = backend();
@@ -1987,7 +1934,7 @@ fn list_without_a_token_signs_in_locally() {
     .finish();
     assert_eq!(run.status, 0, "{}", run.stderr);
     assert!(run.stdout.starts_with("Threads\n"), "{}", run.stdout);
-    let commands = sent(&backend, "POST", "/commands/execute");
+    let commands = requests(&backend, "POST", "/commands/execute");
     assert_eq!(
         commands[0].header("authorization"),
         Some(format!("Bearer {LOCAL_TOKEN}").as_str())

@@ -1,26 +1,17 @@
 //! `/login`'s proof and token exchange against the mock backend (behaviors
-//! L4 to L6, W1 and W2 of the lane report).
+//! L4 to L6, W1 and W2, as `chat/link_io/tests.rs` letters them).
 
 use nym_testkit::backend::{MockBackend, Reply};
 use serde_json::Value;
 
 use super::*;
 use crate::config::Source;
+use crate::test_backend::{ME, backend};
 
-const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.8"}"#;
-const ME: &str =
-    r#"{"id": "sam", "email": "sam@example.com", "display_name": "Sam", "role": "admin"}"#;
 const TYPED: &str = "nym_typed_token";
 const FRESH: &str = "nym_fresh_token";
 /// 2026-12-20T00:00:00Z, "now" in these tests.
 const NOW: i64 = 1_797_724_800;
-
-fn backend() -> MockBackend {
-    let backend = MockBackend::start();
-    backend.respond("GET", "/health", Reply::json(200, HEALTH));
-    backend.respond("GET", "/me", Reply::json(200, ME));
-    backend
-}
 
 fn place(backend: &MockBackend, user: &str) -> Place {
     Place {

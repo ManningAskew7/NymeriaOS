@@ -1,17 +1,13 @@
-//! The command calls (milestone 3 lane C1, item 1) against the recorded
-//! exchanges in `conformance/cli/commands/`: the catalog request, and each
-//! line sent byte for byte as typed with the server's recorded answer read
-//! back.
+//! The command calls against the recorded exchanges in
+//! `conformance/cli/commands/`: the catalog request, and each line sent byte
+//! for byte as typed (D01) with the server's recorded answer read back.
 
 use nym_protocol::{Client, ClientConfig, CommandLevel, CommandOutcome, Error};
-use nym_testkit::backend::{MockBackend, Reply, corpus_commands_dir};
+use nym_testkit::backend::{MockBackend, Reply};
 use serde_json::{Value, json};
 
 fn corpus(name: &str) -> Value {
-    let path = corpus_commands_dir().join(name);
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+    nym_testkit::corpus::json(format!("commands/{name}"))
 }
 
 fn client(backend: &MockBackend) -> Client {

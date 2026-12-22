@@ -5,13 +5,17 @@
 //! [`screen`] turns it into rows; this module is the loop that joins them to
 //! the world: the terminal, the loader, the running turn, turns this client
 //! did not start and prompts (`watch_io.rs`), the account's feed, the stop
-//! request, the commands sent to the server, the programs it
-//! hands the terminal to (the external editor, the pager), the status bar's
-//! scripts, `cli.json`, and time.
+//! request, the commands sent to the server, connection changes
+//! (`link_io.rs`), exports, imports and downloads (`file_io.rs`), a
+//! message's files (`attach_io.rs`), the clipboard (`clipboard_io.rs`), the
+//! programs it hands the terminal to (the external editor, the pager), the
+//! status bar's scripts, `cli.json`, and time.
 //!
 //! The first frame is painted before anything touches the network, and
-//! what is typed before the backend answers is sent once it does. An idle
-//! session writes nothing and wakes for nothing but the feed's keepalives.
+//! what is typed before the backend answers is sent once it does. The loop
+//! of an idle session writes nothing and does not wake, except every few
+//! seconds for a `script:` segment of the status bar; the process also
+//! wakes for the feed's keepalives, which end in the protocol layer.
 //!
 //! Leaving, by key or by signal, erases the live rows, so nothing of the
 //! footer stays in scrollback, and prints what is still running or queued
@@ -77,7 +81,7 @@ use crate::files::io_reason;
 use crate::login::{self, Place, Secret};
 use crate::look::{Appearance, AppearanceEdit, Look};
 use crate::pump::{Paint, Pump, resize_policy};
-use crate::signals::Guarded;
+use crate::signals::{Guarded, exit_status};
 use crate::stdio;
 use crate::threads::{self, ThreadRef};
 use crate::turn_io::{self, TurnUpdate};
@@ -116,10 +120,7 @@ pub fn run(args: &Args, settings: Settings) -> ExitCode {
         Ok(signals) => signals,
         Err(error) => return ExitCode::from(app::cannot_start(&error)),
     };
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match app::runtime() {
         Ok(runtime) => runtime,
         Err(error) => return ExitCode::from(app::cannot_start(&error)),
     };
@@ -142,8 +143,7 @@ pub fn run(args: &Args, settings: Settings) -> ExitCode {
             }
             match left.ending {
                 Ending::Quit => ExitCode::SUCCESS,
-                // The shell convention for a process ended by a signal.
-                Ending::Signal(number) => ExitCode::from(128 + number),
+                Ending::Signal(number) => ExitCode::from(exit_status(number)),
             }
         }
         Err(reason) => ExitCode::from(app::fail(&reason)),
@@ -219,7 +219,6 @@ enum Report {
     Rewound(Result<u64, String>),
 }
 
-#[allow(clippy::too_many_lines)] // One loop: every source the session listens to, in one place.
 async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Result<Left, String> {
     let look = Look::detect(args);
     let modes = Modes::for_terminal(Platform::CURRENT, &look.info);
@@ -847,13 +846,8 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                     if let Some(client) = client.clone() {
                         let reports = report_sender.clone();
                         tokio::spawn(async move {
-                            let thread = ThreadRef {
-                                id: thread_id,
-                                title: String::new(),
-                                updated_at: String::new(),
-                                created_at: String::new(),
-                            };
-                            let answer = loader::open(&client, thread).await;
+                            let answer =
+                                loader::open(&client, ThreadRef::unlisted(thread_id)).await;
                             let _ = reports.send(Report::Opened(Box::new(answer)));
                         });
                     }

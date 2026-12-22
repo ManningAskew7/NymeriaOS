@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use nym_core::command::Owned;
 use nym_core::state::{CommandExchange, CommandLevel};
-use nym_core::text::{counted, sanitize};
+use nym_core::text::{counted, sanitize, short_id};
 
 use super::link::running;
 use super::{Chat, Effect, NO_THREAD, NOT_CONNECTED, Phase, STILL_TRYING};
@@ -223,7 +223,7 @@ impl Chat {
                 return Vec::new();
             }
         };
-        let short: String = thread_id.chars().take(8).collect();
+        let short = short_id(&thread_id);
         // First what is new, then what the file's messages did not become.
         let rest = match imported.messages {
             0 => "It holds no messages.".to_owned(),

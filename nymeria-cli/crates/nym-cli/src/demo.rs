@@ -23,7 +23,7 @@ use tokio::time::{Instant as TokioInstant, sleep_until};
 use crate::app;
 use crate::files::io_reason;
 use crate::pump::{Paint, Pump, resize_policy};
-use crate::signals::Guarded;
+use crate::signals::{Guarded, exit_status};
 
 /// Rows a replay prints at most.
 const REPLAY_ROW_CAP: usize = 3000;
@@ -329,10 +329,7 @@ pub fn run() -> ExitCode {
         Ok(signals) => signals,
         Err(error) => return ExitCode::from(app::cannot_start(&error)),
     };
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let runtime = match app::runtime() {
         Ok(runtime) => runtime,
         Err(error) => return ExitCode::from(app::cannot_start(&error)),
     };
@@ -344,8 +341,7 @@ pub fn run() -> ExitCode {
             let _ = std::io::stdout().write_all(b"Resume with: nym demo\n");
             match ending {
                 Ending::Quit => ExitCode::SUCCESS,
-                // The shell convention for a process ended by a signal.
-                Ending::Signal(number) => ExitCode::from(128 + number),
+                Ending::Signal(number) => ExitCode::from(exit_status(number)),
             }
         }
         Err(message) => fail(&message),

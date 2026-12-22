@@ -164,13 +164,6 @@ impl Row {
         }
     }
 
-    /// Marks the row as continuing on the next one.
-    #[must_use]
-    pub fn soft_wrapped(mut self) -> Self {
-        self.soft_wrap = true;
-        self
-    }
-
     /// Display width in columns.
     #[must_use]
     pub fn width(&self) -> usize {

@@ -5,7 +5,8 @@
 //! one-shot `--format json` lines that scripts parse (insertion order, the
 //! default `", "` and `": "` separators). Both write non-ASCII unescaped and
 //! floats in Python `repr` form, which no JSON library reproduces: `1e-05`,
-//! `1e+16`, `4.8`, `0.0`.
+//! `1e+16`, `4.8`, `0.0`. An export, the values a tool row shows and the
+//! snapshot a `script:` segment reads are written the same way.
 
 use serde_json::Value;
 
@@ -17,6 +18,27 @@ pub fn canonical(value: &Value) -> String {
     let mut out = String::new();
     write(&mut out, value, true);
     out
+}
+
+/// `value` with every object's keys in code point order (`sort_keys`).
+/// Stated here, not left to the JSON library: its map keeps insertion order
+/// when another crate turns that feature on.
+#[must_use]
+pub fn sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+            entries.sort_by_key(|(key, _)| *key);
+            Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key.clone(), sorted(value)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        other => other.clone(),
+    }
 }
 
 /// One line as Python's `json.dumps(value, ensure_ascii=False)` prints it:

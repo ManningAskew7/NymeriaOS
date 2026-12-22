@@ -13,7 +13,7 @@ use crate::chat::{self, ExportRequest};
 use crate::config::Ambient;
 use crate::export::{ExportArgs, Format};
 use crate::files::io_reason;
-use crate::signals::Signals;
+use crate::signals::{Signals, exit_status};
 use crate::stdio;
 
 pub async fn run(settings: &Settings, args: &Args, reference: &str) -> u8 {
@@ -48,7 +48,7 @@ pub async fn run(settings: &Settings, args: &Args, reference: &str) -> u8 {
         Ok::<_, String>(written)
     };
     match app::unless_signalled(&mut signals, work).await {
-        Err(number) => 128 + number,
+        Err(number) => exit_status(number),
         Ok(Err(reason)) => app::fail(&reason),
         Ok(Ok(Ok(()))) => 0,
         Ok(Ok(Err((_, error)))) if stdio::is_closed_pipe(&error) => CLOSED_PIPE,

@@ -21,22 +21,22 @@
 //! when the field is secret, see `composer.rs`), and this panel says only
 //! how many characters were typed.
 
+use nym_core::command::window_start;
 use nym_core::row::{Attrs, Row, Span, Style};
+use nym_core::text::{one_line, truncate};
 
 use crate::footer::FooterCtx;
-use crate::plain::{collapse, fit_row, live_row, truncate};
-use crate::slash_panel::window_start;
+use crate::panel::{GUTTER, NAME_MIN_WIDTH, on_row};
+use crate::plain::{fit_row, live_row};
 use crate::theme::Theme;
 
 /// Option rows that show at most.
 const MAX_OPTION_ROWS: usize = 10;
-const NAME_MIN_WIDTH: usize = 14;
 const NAME_MAX_WIDTH: usize = 48;
 /// The widest column kept for the metas when the descriptions are drawn
 /// beside them, and the least room a description is worth.
 const META_MAX_WIDTH: usize = 24;
 const DESCRIPTION_MIN_WIDTH: usize = 16;
-const GUTTER: usize = 2;
 
 /// An open form, as the panel draws it. All text is the server's; it is
 /// cleaned here.
@@ -118,19 +118,15 @@ pub struct FormOptionView {
     pub checked: bool,
 }
 
-/// A text field. Its value lives in the composer; only its length is here.
+/// A text field. Its value lives in the composer, under its name on the top
+/// rule (`PromptState::Form`); only its length is here.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FormText {
-    /// The field's name, shown on the composer's top rule
-    /// (`PromptState::Form`), not in this panel.
-    pub label: String,
     pub placeholder: String,
     /// The row's words while nothing is typed, for a question of this
     /// client's own. Empty: what to do in general, and the placeholder as
     /// an example.
     pub instruction: String,
-    /// The composer masks what is typed.
-    pub secret: bool,
     /// Characters typed so far (Unicode scalar values, as Python's `len`).
     pub typed_chars: usize,
 }
@@ -159,27 +155,30 @@ pub fn form_panel_rows(view: &FormView, max_rows: usize, ctx: &FooterCtx<'_>) ->
         glyphs: if ctx.caps.unicode { &UNICODE } else { &ASCII },
         brackets: !(ctx.caps.color && ctx.caps.unicode),
     };
-    let mut parts = vec![Part::new(Drop::Title, vec![draw.title(view)])];
+    let mut parts = vec![Part::new(GivesWay::Title, vec![draw.title(view)])];
     if view.tabs.len() > 1 {
-        parts.push(Part::new(Drop::Rail, vec![draw.rail(view)]));
+        parts.push(Part::new(GivesWay::Rail, vec![draw.rail(view)]));
     }
     let list = match &view.body {
         FormBody::List(list) => {
             if let Some(filter) = &list.filter {
-                parts.push(Part::new(Drop::Filter, vec![draw.filter(filter)]));
+                parts.push(Part::new(GivesWay::Filter, vec![draw.filter(filter)]));
             }
             Some(list)
         }
         FormBody::Text(text) => {
-            parts.push(Part::new(Drop::Never, vec![draw.text(text, view)]));
+            parts.push(Part::new(GivesWay::Never, vec![draw.text(text, view)]));
             None
         }
         FormBody::Action { description } => {
-            parts.push(Part::new(Drop::Never, vec![draw.action(description, view)]));
+            parts.push(Part::new(
+                GivesWay::Never,
+                vec![draw.action(description, view)],
+            ));
             None
         }
     };
-    let footer = Part::new(Drop::Footer, vec![draw.footer(view)]);
+    let footer = Part::new(GivesWay::Footer, vec![draw.footer(view)]);
     let fixed: usize = parts.iter().map(Part::height).sum::<usize>() + 1;
 
     if let Some(list) = list {
@@ -190,19 +189,19 @@ pub fn form_panel_rows(view: &FormView, max_rows: usize, ctx: &FooterCtx<'_>) ->
             shown -= 1;
         }
         let (options, overflow) = draw.options(list, shown);
-        parts.push(Part::new(Drop::Never, options));
+        parts.push(Part::new(GivesWay::Never, options));
         if let Some(overflow) = overflow {
-            parts.push(Part::new(Drop::Overflow, vec![overflow]));
+            parts.push(Part::new(GivesWay::Overflow, vec![overflow]));
         }
     }
     parts.push(footer);
 
     let mut height: usize = parts.iter().map(Part::height).sum();
-    for drop in Drop::ORDER {
+    for next in GivesWay::ORDER {
         if height <= max_rows {
             break;
         }
-        if let Some(part) = parts.iter_mut().find(|part| part.drop == drop) {
+        if let Some(part) = parts.iter_mut().find(|part| part.gives_way == next) {
             height -= part.height();
             part.rows.clear();
         }
@@ -214,7 +213,7 @@ pub fn form_panel_rows(view: &FormView, max_rows: usize, ctx: &FooterCtx<'_>) ->
 
 /// The parts that give way, first to go first.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Drop {
+enum GivesWay {
     Footer,
     Rail,
     Overflow,
@@ -223,7 +222,7 @@ enum Drop {
     Never,
 }
 
-impl Drop {
+impl GivesWay {
     const ORDER: [Self; 5] = [
         Self::Footer,
         Self::Rail,
@@ -234,13 +233,13 @@ impl Drop {
 }
 
 struct Part {
-    drop: Drop,
+    gives_way: GivesWay,
     rows: Vec<Row>,
 }
 
 impl Part {
-    const fn new(drop: Drop, rows: Vec<Row>) -> Self {
-        Self { drop, rows }
+    const fn new(gives_way: GivesWay, rows: Vec<Row>) -> Self {
+        Self { gives_way, rows }
     }
 
     fn height(&self) -> usize {
@@ -312,7 +311,7 @@ impl Draw<'_> {
     }
 
     fn title(&self, view: &FormView) -> Row {
-        let title = collapse(&view.title);
+        let title = one_line(&view.title);
         let text = match &view.body {
             FormBody::List(list) => {
                 let total = list.options.len();
@@ -342,7 +341,7 @@ impl Draw<'_> {
             if used >= self.panel {
                 break;
             }
-            let label = collapse(label);
+            let label = one_line(label);
             let label = if index == active && self.brackets {
                 format!("[{label}]")
             } else {
@@ -368,11 +367,11 @@ impl Draw<'_> {
 
     /// The placeholder alone while nothing is typed: it says "Filter" itself.
     fn filter(&self, filter: &FormFilter) -> Row {
-        let text = collapse(&filter.text);
+        let text = one_line(&filter.text);
         if !text.is_empty() {
             return self.prefixed("Filter: ", &text, Style::fg(self.theme.status_fg));
         }
-        let placeholder = collapse(&filter.placeholder);
+        let placeholder = one_line(&filter.placeholder);
         self.quiet(if placeholder.is_empty() {
             "Type to filter"
         } else {
@@ -408,14 +407,14 @@ impl Draw<'_> {
         } else if count > 0 {
             summary
         } else if !text.instruction.is_empty() {
-            let instruction = collapse(&text.instruction);
+            let instruction = one_line(&text.instruction);
             if g.dot.is_ascii() {
                 ascii_keys(&instruction)
             } else {
                 instruction
             }
         } else {
-            let placeholder = collapse(&text.placeholder);
+            let placeholder = one_line(&text.placeholder);
             if placeholder.is_empty() {
                 "type or paste above".to_owned()
             } else {
@@ -430,7 +429,7 @@ impl Draw<'_> {
     }
 
     fn action(&self, description: &str, view: &FormView) -> Row {
-        let description = collapse(description);
+        let description = one_line(description);
         let body = if let Some(became) = self.became(view) {
             became
         } else if description.is_empty() {
@@ -470,7 +469,7 @@ impl Draw<'_> {
                     (false, _, true) => g.radio_on,
                     (false, _, false) => g.radio_off,
                 };
-                format!("{mark} {}", collapse(&option.label))
+                format!("{mark} {}", one_line(&option.label))
             })
             .collect();
         let longest = names
@@ -486,7 +485,7 @@ impl Draw<'_> {
         let metas: Vec<String> = list
             .options
             .iter()
-            .map(|option| collapse(&option.meta))
+            .map(|option| one_line(&option.meta))
             .collect();
         // The descriptions get a column of their own beside the metas when
         // a row has both and there is room; it starts where the longest meta
@@ -495,7 +494,7 @@ impl Draw<'_> {
             .options
             .iter()
             .zip(&metas)
-            .filter(|(option, _)| !collapse(&option.description).is_empty())
+            .filter(|(option, _)| !one_line(&option.description).is_empty())
             .map(|(_, meta)| nym_core::text::width(meta))
             .max()
             .unwrap_or(0)
@@ -508,19 +507,13 @@ impl Draw<'_> {
         let rows = (start..start + shown)
             .map(|index| {
                 let selected = index == cursor;
-                let on = |style: Style| {
-                    if selected {
-                        style.on(theme.input_border)
-                    } else {
-                        style
-                    }
-                };
+                let on = |style: Style| on_row(style, selected, theme);
                 let option = &list.options[index];
                 let caret = if selected { g.caret } else { "  " };
                 let name = truncate(&format!("{caret}{}", names[index]), name_width);
                 let pad = name_width.saturating_sub(nym_core::text::width(&name));
                 let meta = metas[index].as_str();
-                let description = collapse(&option.description);
+                let description = one_line(&option.description);
                 let mut about = if meta.is_empty() && !both {
                     description.clone()
                 } else {
@@ -558,9 +551,9 @@ impl Draw<'_> {
         let g = self.glyphs;
         let dot = g.dot;
         let single = view.tabs.len() <= 1;
-        let hint = collapse(&view.footer_hint);
+        let hint = one_line(&view.footer_hint);
         let text = if let Some(ahead) = view.waiting_for.as_ref().filter(|_| view.busy) {
-            format!("waiting for {}{dot}Esc drops it", collapse(ahead))
+            format!("waiting for {}{dot}Esc drops it", one_line(ahead))
         } else if view.busy {
             // The text and action rows say it is working; a list has none.
             let hide = "Esc hide (it still finishes)";

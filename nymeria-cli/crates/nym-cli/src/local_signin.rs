@@ -97,10 +97,11 @@ impl LocalSignIn {
             command.process_group(0);
         }
 
-        // A plain thread, not the runtime's blocking pool: leaving the view
-        // must not wait for a slow sign-in, and a thread left behind ends
-        // with the process (the command then finds nobody reading and
-        // revokes what it minted).
+        // A plain thread, not the runtime's blocking pool: a runtime that is
+        // dropped waits for its pool (the session's and the modes' are shut
+        // down without waiting; a test's is dropped), and a thread left
+        // behind ends with the process (the command then finds nobody
+        // reading and revokes what it minted).
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let spawned = std::thread::Builder::new()
             .name("sign-in".to_owned())

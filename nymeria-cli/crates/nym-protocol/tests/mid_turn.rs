@@ -1,7 +1,9 @@
-//! The calls milestone 4 adds (plan m4, lane A2), against the mock backend:
-//! files sent with a message and never shown (A1), a refusal for them (A7),
-//! a message sent while a turn holds the thread (Q1, Q5), withdrawing it
-//! (S5, S6), handing it back by a stop (S1), and rewinding (R1 to R3).
+//! The calls around a running turn, against the mock backend: files sent
+//! with a message and never shown (A1), a refusal for them (A7), a message
+//! sent while a turn holds the thread (Q1, Q5), withdrawing it (S5, S6),
+//! handing it back by a stop (S1), and rewinding (R1 to R3). The letters
+//! mark the same behaviors in the session's own tests (`nym-cli`
+//! `chat/model/tests/steering.rs`, `attach.rs`, `rewind.rs`).
 
 use std::time::Duration;
 

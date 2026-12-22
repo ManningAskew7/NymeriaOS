@@ -2,7 +2,7 @@
 
 - **Area:** Lifecycle
 - **Status:** implemented
-- **State:** Milestone 5 fixes, lane W (live check L4). `nym-core` `steering/mod.rs` (`STOP_REQUESTED`), `nym-cli` `chat/model/steer.rs` (`carried`, `request_stop`), `chat/model.rs` (`stop_at_rest`, `NOTICE_TTL`). Tests: `chat/model/tests/watching.rs` (`stop_requested_leaves_the_bar_when_the_stopped_turn_settles`), `tests/watch_pty.rs` (`w11_a_thread_opened_mid_turn_at_launch_is_stopped_on_that_thread_by_ctrl_c`).
+- **State:** Milestone 5 fixes, lane W (live check L4). `nym-core` `steering/mod.rs` (`STOP_REQUESTED`), `nym-cli` `chat/model/steer.rs` (`carried`, `request_stop`), `chat/model.rs` (`stop_at_rest`), `chat/model/bar.rs` (`NOTICE_TTL`). Tests: `chat/model/tests/watching.rs` (`stop_requested_leaves_the_bar_when_the_stopped_turn_settles`), `tests/watch_pty.rs` (`w11_a_thread_opened_mid_turn_at_launch_is_stopped_on_that_thread_by_ctrl_c`).
 
 ## Python client
 

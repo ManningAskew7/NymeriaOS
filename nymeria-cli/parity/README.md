@@ -8,11 +8,11 @@ is judged.
   file each: what the Python client does, what the Rust client does, and why.
   A difference without a file here is a parity failure, not a design choice.
   Set a file's status to `implemented` when the behavior ships with its test.
-- **`MATRIX.md`** (added when the first user-facing milestone lands): one row
-  per behavior of the Python client (commands, key bindings, event types,
-  flags, status segments, form features), marked `same`, `deviation` (with its
-  file), `gap` (with the milestone that closes it) or `dropped` (with the
-  reason). The parity gate is "no `gap` rows".
+- **`MATRIX.md`**: one row per behavior of the Python client (commands, key
+  bindings, event types, flags, status segments, form features), marked
+  `same`, `deviation` (with its file), `gap` (with the backlog item that
+  closes it) or `dropped` (with the reason). The parity gate is "no `gap`
+  rows".
 - **The shared corpus** lives at the repo root in `conformance/cli/`: recorded
   event streams with the expected reduced state, read by both test suites. A
   wire-contract change lands with a new or updated fixture.
@@ -35,7 +35,7 @@ is judged.
 | [D12](deviations/D12-code-streams-line-by-line.md) | Streaming | Line by line |
 | [D13](deviations/D13-resize-policy.md) | Resize | `smart`: a narrowing reprints the transcript from data (newest 3,000 rows), a widening repaints the footer only |
 | [D14](deviations/D14-compaction-keeps-transcript.md) | State | Notice only |
-| [D15](deviations/D15-escape-acts-quickly.md) | Input | About 50 ms on every terminal (not configurable yet) |
+| [D15](deviations/D15-escape-acts-quickly.md) | Input | About 50 ms on every terminal, not configurable |
 | [D16](deviations/D16-quit-mid-turn-asks.md) | Lifecycle | Ask once: leave it running, stop and leave, or stay; an "always" answer is kept in `cli.json`; a signal never asks |
 | [D17](deviations/D17-startup-errors-exit-nonzero.md) | Lifecycle | Exit non-zero; a history that cannot be read ends the launch |
 | [D18](deviations/D18-thread-claimed-on-first-send.md) | Lifecycle | Claimed on first send; a refused claim sends nothing |

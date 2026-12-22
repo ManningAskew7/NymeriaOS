@@ -1,22 +1,25 @@
-//! Pastes and `/copy` with the real binary in a pseudo-terminal, against
-//! the mock backend (milestone 6, lane PW): a paste the terminal types out
-//! as keys is one edit whose line breaks submit nothing (D139); a large
-//! paste is drawn as its label and sent whole (D29); `/copy` on this
-//! machine reaches the clipboard through a clipboard program, and over SSH
-//! through the terminal only, starting no program (D27).
+//! Pastes and `/copy` with the real binary in a pseudo-terminal, against the
+//! mock backend: a paste the terminal types out as keys is one edit whose line
+//! breaks submit nothing (D139); a large paste is drawn as its label and sent
+//! whole (D29); `/copy` on this machine reaches the clipboard through a
+//! clipboard program, and over SSH through the terminal only, starting no
+//! program (D27).
 
 #![cfg(unix)]
 
 mod support;
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use nym_testkit::backend::{EventScript, MockBackend, Reply};
 use nym_testkit::pty::PtySession;
 use nym_testkit::script::executable;
-use serde_json::{Value, json};
-use support::{IDLE_BAR, READY, REPLY, WAIT, fresh_home, leave, serve};
+use serde_json::json;
+use support::{
+    IDLE_BAR, READY, REPLY, WAIT, chat_messages, composer_text, fresh_home, leave, serve,
+    wait_until,
+};
 
 const CHAT: &str = "/chat";
 
@@ -43,41 +46,6 @@ fn turn(content: &str) -> Reply {
     )
 }
 
-/// The messages of the chat requests so far, in order.
-fn chat_messages(backend: &MockBackend) -> Vec<String> {
-    backend
-        .requests()
-        .into_iter()
-        .filter(|request| request.method == "POST" && request.path == CHAT)
-        .map(|request| {
-            let body: Value = serde_json::from_slice(&request.body).expect("a JSON body");
-            body["message"].as_str().expect("a message").to_owned()
-        })
-        .collect()
-}
-
-/// The composer's rows, between its two rules.
-fn composer_text(session: &PtySession) -> String {
-    let screen = session.emu().screen_text();
-    let is_rule = |row: &String| {
-        let row = row.trim_end();
-        row.chars().count() > 10 && row.chars().all(|c| c == '─')
-    };
-    let bottom = screen
-        .iter()
-        .rposition(is_rule)
-        .expect("the composer's bottom rule");
-    let top = screen[..bottom]
-        .iter()
-        .rposition(is_rule)
-        .expect("the composer's top rule");
-    screen[top + 1..bottom]
-        .iter()
-        .map(|row| row.trim_end().to_owned())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 /// A session on the fixture thread, connected and at rest.
 fn open(test: &str, backend: &MockBackend, environment: &[(&str, &str)]) -> PtySession {
     let url = backend.base_url();
@@ -90,14 +58,6 @@ fn open(test: &str, backend: &MockBackend, environment: &[(&str, &str)]) -> PtyS
     session.wait_for_text(READY, WAIT);
     session.wait_for_text(IDLE_BAR, WAIT);
     session
-}
-
-fn wait_until(what: &str, ready: impl Fn() -> bool) {
-    let deadline = Instant::now() + WAIT;
-    while !ready() {
-        assert!(Instant::now() < deadline, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(10));
-    }
 }
 
 #[test]

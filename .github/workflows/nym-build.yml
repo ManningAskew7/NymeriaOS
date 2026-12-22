@@ -170,10 +170,9 @@ jobs:
         run: cargo test --workspace --locked
 
       # Only what compiles on Windows. nym-cli's tests are written for Unix:
-      # its unit tests and two integration files use Unix file modes and do
-      # not compile there, its other pseudo-terminal tests start the client
-      # under `/bin/sh`, and four test files are `cfg(unix)` outright. The
-      # library crates' tests compile for Windows.
+      # its unit tests use Unix file modes and do not compile there, and its
+      # integration tests are all `cfg(unix)`. The library crates' tests
+      # compile for Windows.
       - name: Run the library tests (Windows)
         if: ${{ runner.os == 'Windows' }}
         run: cargo test --locked -p nym-core -p nym-protocol -p nym-render -p nym-term -p nym-testkit

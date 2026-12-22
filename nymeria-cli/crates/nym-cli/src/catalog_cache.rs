@@ -118,7 +118,7 @@ impl CatalogCache {
         entries.truncate(KEEP);
         let document = json!({"version": FORMAT, "catalogs": entries});
         if let Ok(bytes) = serde_json::to_vec(&document) {
-            let _ = crate::config::write_private(&self.path, &bytes);
+            let _ = crate::files::write_private(&self.path, &bytes);
         }
     }
 
@@ -161,11 +161,7 @@ fn catalogs(text: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Removed when the test lets go of it, also when it fails.
-    fn scratch(name: &str) -> crate::test_dir::TestDir {
-        crate::test_dir::TestDir::new(&format!("catalog-test-{name}"))
-    }
+    use crate::test_dir::TestDir;
 
     fn cache_in(directory: &Path) -> CatalogCache {
         CatalogCache::beside(Some(&directory.join("cli.json"))).expect("a location")
@@ -203,7 +199,7 @@ mod tests {
 
     #[test]
     fn a_saved_catalog_comes_back_for_the_same_backend_user_and_version() {
-        let directory = scratch("round-trip");
+        let directory = TestDir::new("catalog-round-trip");
         let cache = cache_in(&directory);
         assert_eq!(exact(&cache, &KEY), None, "no file yet");
         cache.save(&KEY, &catalog("thread"));
@@ -239,7 +235,7 @@ mod tests {
 
     #[test]
     fn the_launch_reads_the_pairs_catalog_before_it_knows_the_version() {
-        let directory = scratch("launch");
+        let directory = TestDir::new("catalog-launch");
         let cache = cache_in(&directory);
         cache.save(&KEY, &catalog("thread"));
         let cached = cache
@@ -256,7 +252,7 @@ mod tests {
 
     #[test]
     fn each_pair_keeps_its_newest_catalog_and_old_pairs_drop_off() {
-        let directory = scratch("pairs");
+        let directory = TestDir::new("catalog-pairs");
         let cache = cache_in(&directory);
         let user = |user| Key { user, ..KEY };
         cache.save(&user("a"), &catalog("a"));
@@ -289,7 +285,7 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_a_miss_and_is_replaced_on_save() {
-        let directory = scratch("damaged");
+        let directory = TestDir::new("catalog-damaged");
         let cache = cache_in(&directory);
         let good = |commands: &str| {
             format!(
@@ -324,7 +320,7 @@ mod tests {
 
     #[test]
     fn a_file_past_the_size_limit_is_not_read() {
-        let directory = scratch("large");
+        let directory = TestDir::new("catalog-large");
         let cache = cache_in(&directory);
         cache.save(&KEY, &catalog("thread"));
         let small = std::fs::read_to_string(&cache.path).expect("the file");
@@ -345,7 +341,7 @@ mod tests {
     #[test]
     fn saving_what_the_file_already_holds_writes_nothing() {
         use std::os::unix::fs::MetadataExt as _;
-        let directory = scratch("unchanged");
+        let directory = TestDir::new("catalog-unchanged");
         let cache = cache_in(&directory);
         // Every write replaces the file by a rename: a new inode.
         let inode = || std::fs::metadata(&cache.path).expect("the file").ino();
@@ -370,7 +366,7 @@ mod tests {
     #[test]
     fn the_file_is_the_owners_alone() {
         use std::os::unix::fs::PermissionsExt as _;
-        let scratch = scratch("mode");
+        let scratch = TestDir::new("catalog-mode");
         let directory = scratch.join("fresh");
         let cache = cache_in(&directory);
         cache.save(&KEY, &catalog("thread"));

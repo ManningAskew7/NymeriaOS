@@ -1,19 +1,22 @@
-//! Launching the interactive session of the real binary in a
-//! pseudo-terminal, against the mock backend: connecting, opening a thread,
-//! and leaving. Expected behaviors: the welcome, the history and a status
-//! bar until the user leaves, through a resize; EB5 (a launch that sends
-//! nothing creates nothing), EB6 (a backend that is not there yet is waited
-//! for), EB7 (an explicit token that is refused ends the launch), EB41 and
-//! EB42 (every exit restores the terminal, leaves no footer and ends with
-//! the resume hint). Chatting is in `chat_pty.rs`.
+//! Launching the interactive session of the real binary in a pseudo-terminal,
+//! against the mock backend: connecting, opening a thread, and leaving. The
+//! welcome, the history and a status bar until the user leaves, through a
+//! resize; and of `PLAN.md` section 6, EB5 (a launch that sends nothing
+//! creates nothing), EB6 (a backend that is not there yet is waited for), EB7
+//! (an explicit token that is refused ends the launch), EB41 and EB42 (every
+//! exit restores the terminal, leaves no footer and ends with the resume
+//! hint). Chatting is in `chat_pty.rs`.
+
+#![cfg(unix)]
 
 mod support;
 
 use std::time::Duration;
 
-use nym_testkit::backend::{MockBackend, Reply, corpus_stream};
+use nym_testkit::backend::{MockBackend, Reply};
+use nym_testkit::corpus;
 use nym_testkit::pty::PtySession;
-use nym_testkit::script::executable;
+use nym_testkit::script::install_command;
 use support::{
     READY, TOKEN, WAIT, after_the_shell_line, assert_restored, fresh_home, home, reply_rows, serve,
     start, start_connected, start_line, writes,
@@ -90,20 +93,15 @@ fn a_bare_launch_connects_shows_the_welcome_and_asks_only_who_it_is() {
     assert!(session.emu().screen_text().join("\n").contains("Owner"));
     // The feed and the command catalog are asked for beside the launch: let
     // both reach the backend before leaving, or the list below is short.
-    let deadline = std::time::Instant::now() + WAIT;
     let asked = |path: &str| {
         backend
             .requests()
             .iter()
             .any(|request| request.path == path)
     };
-    while !(asked("/autonomous/stream") && asked("/commands")) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the feed or the catalog was never asked for"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
+    support::wait_until("the feed and the catalog asked for", || {
+        asked("/autonomous/stream") && asked("/commands")
+    });
     session.send(b"\x04");
     session.wait_for_text("exit=0", WAIT);
     assert_restored(&session);
@@ -356,10 +354,7 @@ fn without_a_token_a_backend_on_this_machine_is_signed_in_to_through_the_install
     let home = fresh_home(test);
     // A stand-in for the install's `nymeria` command.
     let helper = home.join("nymeria");
-    executable(
-        &helper,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nprintf 'nym_from_this_install_0123456789\\n'\n",
-    );
+    install_command(&helper, "echo nym_from_this_install_0123456789");
 
     let mut session = start(
         test,
@@ -715,12 +710,8 @@ fn a_launch_without_a_terminal_says_that_whatever_term_is() {
     let backend = MockBackend::start();
     let home = fresh_home("no-terminal");
     for term in [None, Some(""), Some("dumb"), Some("xterm-256color")] {
-        let mut command = std::process::Command::new(support::NYM);
+        let mut command = support::command(&home);
         command
-            .env_clear()
-            .env("HOME", &home)
-            .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
-            .env("NYM_NEARBY_PORT", "1")
             .env("NYMERIA_API_URL", backend.base_url())
             .stdin(std::process::Stdio::null());
         if let Some(term) = term {
@@ -786,7 +777,7 @@ fn quitting_before_the_thread_has_loaded_still_says_how_to_come_back() {
     backend.respond(
         "GET",
         "/threads/thread-1/history",
-        Reply::history_fixture(corpus_stream("resume-plain-reply"))
+        Reply::history_fixture(corpus::stream("resume-plain-reply"))
             .expect("the history fixture")
             .delay(Duration::from_secs(20)),
     );
@@ -811,7 +802,6 @@ fn quitting_before_the_thread_has_loaded_still_says_how_to_come_back() {
     );
     assert_restored(&session);
 }
-
 #[test]
 fn the_welcome_names_the_backend_address_also_on_this_machine() {
     let backend = MockBackend::start();

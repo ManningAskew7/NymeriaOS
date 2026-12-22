@@ -1,46 +1,36 @@
-//! Slash commands in the session, as the model decides them: plan-m3's
-//! expected behaviors (EB) and the lane brief's items, against the recorded
-//! catalogs, exchanges, secret vectors and form fixtures of the conformance
-//! corpus. Keys and results go in; effects, transcript entries and the
-//! composer come out.
+//! Slash commands in the session, as the model decides them, against the
+//! recorded catalogs, exchanges, secret vectors and form fixtures of the
+//! conformance corpus. Keys and results go in; effects, transcript entries
+//! and the composer come out.
 
-use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use nym_core::command::{Catalog, Route, route};
 use nym_core::state::{CommandExchange, CommandLevel};
 use nym_protocol::CommandOutcome;
-use nym_testkit::backend::corpus_commands_dir;
+use nym_testkit::corpus;
 
 use super::*;
 
-fn read_json(path: PathBuf) -> Value {
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
-fn corpus(name: &str) -> Value {
-    read_json(corpus_commands_dir().join(name))
-}
-
 pub(super) fn form_fixture(id: &str) -> Value {
-    read_json(
-        corpus_commands_dir()
-            .join("../forms/fixtures")
-            .join(format!("{id}.json")),
-    )
+    corpus::json(format!("forms/fixtures/{id}.json"))
 }
 
 /// The recorded catalog an exchange names: `admin`, `user` or `none`.
 pub(super) fn catalog(kind: &str) -> Catalog {
-    Catalog::new(&entries(kind))
+    /// Taken by nearly every test here, and by one of them 250 times.
+    static ADMIN: LazyLock<Catalog> = LazyLock::new(|| Catalog::new(&entries("admin")));
+    match kind {
+        "admin" => ADMIN.clone(),
+        _ => Catalog::new(&entries(kind)),
+    }
 }
 
 /// The recorded catalog entries of an `admin` or a `user` account.
 pub(super) fn entries(kind: &str) -> Vec<Value> {
     match kind {
-        "admin" | "user" => corpus(&format!("catalog-{kind}.json"))
+        "admin" | "user" => corpus::json(format!("commands/catalog-{kind}.json"))
             .as_array()
             .cloned()
             .expect("a list"),
@@ -73,16 +63,6 @@ pub(super) fn lines_run(effects: &[Effect]) -> Vec<&str> {
     executes(effects)
         .into_iter()
         .map(|(line, _)| line)
-        .collect()
-}
-
-fn remembered(effects: &[Effect]) -> Vec<&str> {
-    effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Remember(line) => Some(line.as_str()),
-            _ => None,
-        })
         .collect()
 }
 
@@ -135,8 +115,8 @@ pub(super) fn said(text: &str) -> Value {
 
 #[test]
 fn every_recorded_exchange_leaves_the_client_by_its_route_and_as_typed() {
-    // EB1, EB2, EB3, EB5: the recorded exchanges, typed into the session.
-    let exchanges = corpus("exchanges.json");
+    // The recorded exchanges, typed into the session.
+    let exchanges = corpus::json("commands/exchanges.json");
     for exchange in exchanges.as_array().expect("a list") {
         let id = exchange["id"].as_str().expect("an id");
         let typed = exchange["typed"].as_str().expect("the typed line");
@@ -188,7 +168,7 @@ fn every_recorded_exchange_leaves_the_client_by_its_route_and_as_typed() {
 /// Every spelling the recorded admin catalog lists, its commands and their
 /// aliases, with whether it is a chat-stream command's own name.
 fn admin_spellings() -> Vec<(String, bool)> {
-    let entries = corpus("catalog-admin.json");
+    let entries = corpus::json("commands/catalog-admin.json");
     let mut spellings = Vec::new();
     for entry in entries.as_array().expect("a list") {
         let chat_stream = entry["execution_kind"] == "chat_stream";
@@ -261,8 +241,8 @@ fn a_chat_stream_command_typed_during_a_turn_waits_for_it_like_a_message() {
 
 #[test]
 fn a_line_the_server_says_runs_in_a_turn_is_sent_again_as_chat_once() {
-    // EB4: no catalog yet, so `/continue` was forwarded.
-    let exchange = corpus("exchanges.json")
+    // No catalog yet, so `/continue` was forwarded.
+    let exchange = corpus::json("commands/exchanges.json")
         .as_array()
         .expect("a list")
         .iter()
@@ -293,7 +273,6 @@ fn a_line_the_server_says_runs_in_a_turn_is_sent_again_as_chat_once() {
 
 #[test]
 fn a_command_typed_during_a_turn_runs_at_once_and_lands_after_the_reply() {
-    // EB7.
     let mut chat = admin();
     submit(&mut chat, "write a story", at(10));
     chat.turn(reply("Once upon"), at(20));
@@ -404,7 +383,6 @@ fn a_command_whose_call_failed_is_an_error_entry_and_the_next_one_runs() {
 
 #[test]
 fn an_error_result_shows_as_an_error_and_the_session_goes_on() {
-    // EB15.
     let fixture = form_fixture("command-error");
     let mut chat = admin();
     run(&mut chat, "/skills show no-such-skill-nym-m3", at(1));
@@ -465,7 +443,7 @@ fn chat_with_draft(line: &str) -> Chat {
     chat
 }
 
-// ----- the thread a command runs on (lane brief item 4) -------------------
+// ----- the thread a command runs on ---------------------------------------
 
 static NEW_IDS: AtomicUsize = AtomicUsize::new(0);
 
@@ -509,7 +487,6 @@ fn a_command_before_the_first_message_runs_on_the_thread_that_message_will_claim
 
 #[test]
 fn a_model_reasoning_or_label_hint_is_the_new_value_at_once() {
-    // EB24.
     let mut chat = admin();
     run(&mut chat, "/model claude-sonnet-5-5", at(1));
     answer(&mut chat, &form_fixture("hint-model")["response"], at(2));
@@ -590,7 +567,7 @@ pub(super) fn opened_thread(id: &str, title: &str) -> Opened {
 
 #[test]
 fn a_switch_hint_opens_the_thread_and_the_next_message_goes_there() {
-    // EB23, with a turn running on the server and a message waiting
+    // With a turn running on the server and a message waiting
     // behind it.
     let switch = form_fixture("hint-switch-thread");
     let mut chat = admin();
@@ -684,7 +661,6 @@ fn a_switch_that_cannot_load_keeps_the_thread_and_says_why() {
 
 #[test]
 fn a_cached_catalog_works_before_the_connection_and_the_fetched_one_replaces_it() {
-    // EB12.
     let mut chat = chat();
     chat.use_cached_catalog(&entries("admin"), "default", "1.0.0");
     typed(&mut chat, "/restart", at(1));
@@ -743,7 +719,6 @@ fn a_fetched_catalog_repaints_only_an_open_panel() {
 
 #[test]
 fn an_alias_command_fetches_the_catalog_again_and_its_alias_routes_at_once() {
-    // EB6.
     let mut chat = admin();
     run(&mut chat, "/alias create nymnew /thread show", at(1));
     let created = json!({"success": true, "command": "alias create", "markdown": "Created."});
@@ -782,7 +757,6 @@ fn an_alias_command_fetches_the_catalog_again_and_its_alias_routes_at_once() {
 
 #[test]
 fn a_non_admin_catalog_lists_only_what_that_account_may_run() {
-    // EB9.
     let commands = |kind: &str| {
         let mut chat = ready();
         chat.catalog = catalog(kind);
@@ -804,7 +778,6 @@ fn a_non_admin_catalog_lists_only_what_that_account_may_run() {
 
 #[test]
 fn slash_opens_the_panel_with_help_first_and_typing_narrows_it() {
-    // EB8.
     let mut chat = admin();
     assert!(chat.slash_panel().is_none());
     typed(&mut chat, "/", at(1));
@@ -855,7 +828,6 @@ fn the_rows_say_what_enter_does_in_words() {
 
 #[test]
 fn tab_writes_the_selected_row_and_enter_runs_the_spelling_or_the_selected_row() {
-    // EB10.
     let mut chat = admin();
     typed(&mut chat, "/thread sh", at(1));
     assert_eq!(chat.key(Key::plain(KeyCode::Tab), at(2)), []);
@@ -882,7 +854,6 @@ fn tab_writes_the_selected_row_and_enter_runs_the_spelling_or_the_selected_row()
 
 #[test]
 fn escape_closes_the_panel_keeps_the_text_and_stops_no_turn() {
-    // EB11.
     let mut chat = admin();
     submit(&mut chat, "long work", at(10));
     typed(&mut chat, "/th", at(20));
@@ -942,11 +913,11 @@ fn a_usage_hint_follows_an_exact_spelling_and_no_key_takes_it() {
     assert_eq!(chat.usage_hint(), "", "only with the caret at the end");
 }
 
-// ----- the history rule (EB25) --------------------------------------------
+// ----- the history rule ---------------------------------------------------
 
 #[test]
 fn the_secret_vectors_decide_what_the_session_remembers() {
-    let vectors = corpus("secrets.json");
+    let vectors = corpus::json("commands/secrets.json");
     for vector in vectors["vectors"].as_array().expect("a list") {
         let line = vector["line"].as_str().expect("a line");
         if line.trim().is_empty() || line.trim() == "/" {
@@ -989,7 +960,7 @@ fn a_line_that_may_carry_a_secret_is_sent_whole_and_echoed_by_its_words() {
     assert_eq!(chat.composer.text(), "", "nothing to recall");
 }
 
-// ----- /help (EB26) -------------------------------------------------------
+// ----- /help --------------------------------------------------------------
 
 #[test]
 fn help_listings_are_the_servers_with_this_clients_commands_added() {
@@ -1086,17 +1057,9 @@ fn rusty<'a>(object: &'a Value, key: &str) -> &'a Value {
 
 #[test]
 fn every_recorded_form_session_typed_into_the_session_sends_its_line() {
-    // EB16, EB17, EB18: the fixtures' panel actions as keys.
-    let directory = corpus_commands_dir().join("../forms/fixtures");
+    // The fixtures' panel actions as keys.
     let mut sessions = 0;
-    for file in std::fs::read_dir(&directory).expect("the fixtures") {
-        let path = file.expect("an entry").path();
-        let id = path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .expect("a name")
-            .to_owned();
-        let fixture = read_json(path);
+    for (id, fixture) in corpus::json_files("forms/fixtures") {
         for session in fixture["sessions"].as_array().into_iter().flatten() {
             sessions += 1;
             let (mut chat, _) = with_form(&id);
@@ -1199,7 +1162,6 @@ fn a_form_puts_the_chat_draft_aside_and_its_answer_closes_it() {
 
 #[test]
 fn escape_or_ctrl_g_closes_a_form_and_sends_nothing() {
-    // EB21.
     for close in [None, Some('g')] {
         let (mut chat, _) = with_form("model-picker");
         typed(&mut chat, "opus", at(3));
@@ -1285,7 +1247,6 @@ fn a_form_begun_and_closed_says_that_nothing_was_sent() {
 
 #[test]
 fn a_form_waiting_on_its_step_is_frozen_and_closing_it_says_the_step_goes_on() {
-    // EB22.
     let (mut chat, _) = with_form("model-picker");
     key(&mut chat, KeyCode::Enter, at(3));
     let form = chat.form().expect("open").clone();
@@ -1351,7 +1312,6 @@ fn a_step_says_what_it_waits_for_until_it_is_sent() {
 
 #[test]
 fn a_confirm_question_sends_the_line_with_yes() {
-    // EB18.
     let (mut chat, _) = with_form("confirm-question");
     assert_eq!(chat.form().map(nym_core::form::Form::title), Some("/clear"));
     assert_eq!(
@@ -1368,7 +1328,6 @@ fn a_confirm_question_sends_the_line_with_yes() {
 
 #[test]
 fn a_chains_next_step_replaces_the_form_and_its_notes_are_the_output() {
-    // EB17.
     let mut chat = admin();
     typed(&mut chat, "my draft", at(0));
     chat.composer.load("my draft");
@@ -1405,7 +1364,6 @@ fn a_chains_next_step_replaces_the_form_and_its_notes_are_the_output() {
 
 #[test]
 fn a_secret_step_is_masked_and_reaches_no_history_echo_or_bar() {
-    // EB20.
     let (mut chat, _) = with_form("chain-first-step");
     assert!(chat.context().secret);
     let effects = typed(&mut chat, "sk-TYPED-IN-FORM", at(3));
@@ -1460,7 +1418,6 @@ fn a_secret_steps_value_stays_hidden_where_the_line_rule_would_let_it_through() 
 
 #[test]
 fn a_form_of_a_version_this_client_does_not_know_shows_the_markdown() {
-    // EB19.
     let (chat, fixture) = with_form("unusable-version-2");
     assert!(chat.form().is_none());
     assert_eq!(

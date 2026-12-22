@@ -3,9 +3,8 @@
 //! `fallback_hold_phrase`, `format_provider_fallback_message`,
 //! `format_fallback_hold_reclaimed_message`).
 
-use serde_json::Value;
-
-use crate::event::{JsonMap, py_strip, text};
+use crate::event::JsonMap;
+use crate::pytext::{self, or, truthy_text};
 
 /// Longest "Picked up mid-turn: ..." notice, in characters.
 const QUEUED_INPUT_NOTICE_CHARS: usize = 160;
@@ -123,21 +122,21 @@ pub fn autonomous_started(prompt: &str, todo_id: &str) -> String {
         "Autonomous TODO started"
     };
     let words: Vec<&str> = prompt
-        .split(|c: char| is_py_space(c))
+        .split(pytext::is_space)
         .filter(|word| !word.is_empty())
         .collect();
     let collapsed = words.join(" ");
     let mut summary = collapsed.as_str();
     let todo_prefix = format!("Work on TODO {todo_id}:");
     if !todo_id.is_empty() && summary.starts_with(&todo_prefix) {
-        summary = py_strip(&summary[todo_prefix.len()..]);
+        summary = pytext::strip(&summary[todo_prefix.len()..]);
     } else if let Some((_, tail)) = summary
         .starts_with("Work on TODO ")
         .then(|| summary.split_once(':'))
         .flatten()
-        .filter(|(_, tail)| !py_strip(tail).is_empty())
+        .filter(|(_, tail)| !pytext::strip(tail).is_empty())
     {
-        summary = py_strip(tail);
+        summary = pytext::strip(tail);
     }
     if summary.is_empty() {
         format!("{label}.")
@@ -152,10 +151,10 @@ pub fn autonomous_started(prompt: &str, todo_id: &str) -> String {
 #[must_use]
 pub fn queued_input(prompt: &JsonMap) -> String {
     let body = truthy_text(prompt.get("text"));
-    let body = py_strip(&body);
-    let mut first_line = py_strip(body.split(is_py_line_break).next().unwrap_or(""));
+    let body = pytext::strip(&body);
+    let mut first_line = pytext::strip(body.split(pytext::is_line_break).next().unwrap_or(""));
     if first_line.starts_with('[') && first_line.ends_with(']') && first_line.len() >= 2 {
-        first_line = py_strip(&first_line[1..first_line.len() - 1]);
+        first_line = pytext::strip(&first_line[1..first_line.len() - 1]);
     }
     let summary = if first_line.is_empty() {
         let label = truthy_text(prompt.get("source_label"));
@@ -175,43 +174,7 @@ pub fn queued_input(prompt: &JsonMap) -> String {
         .chars()
         .take(QUEUED_INPUT_NOTICE_CHARS - 3)
         .collect();
-    format!("{}...", cut.trim_end_matches(|c: char| is_py_space(c)))
-}
-
-/// Python's `str(x or "")`: a falsy value is "", anything else its text.
-#[must_use]
-pub fn truthy_text(value: Option<&Value>) -> String {
-    match value {
-        None | Some(Value::Null | Value::Bool(false)) => String::new(),
-        Some(Value::Number(number)) if number.as_f64() == Some(0.0) => String::new(),
-        Some(Value::Array(items)) if items.is_empty() => String::new(),
-        Some(Value::Object(map)) if map.is_empty() => String::new(),
-        other => text(other),
-    }
-}
-
-fn or<'a>(text: &'a str, default: &'a str) -> &'a str {
-    if text.is_empty() { default } else { text }
-}
-
-fn is_py_space(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
-}
-
-/// The characters Python's `str.splitlines()` breaks on.
-fn is_py_line_break(c: char) -> bool {
-    matches!(
-        c,
-        '\n' | '\r'
-            | '\u{b}'
-            | '\u{c}'
-            | '\u{1c}'
-            | '\u{1d}'
-            | '\u{1e}'
-            | '\u{85}'
-            | '\u{2028}'
-            | '\u{2029}'
-    )
+    format!("{}...", cut.trim_end_matches(pytext::is_space))
 }
 
 /// `HH:MM UTC` of an ISO-8601 time (`Z`, an offset, or none for UTC), as

@@ -1,6 +1,7 @@
 //! Property tests over generated transcripts, status bars and welcome
 //! panels with hostile text (escape sequences, bidi overrides, very long
-//! tokens, CJK, emoji, empty strings) at widths 1 to 200.
+//! tokens, CJK, emoji, empty strings) at widths 1 to 200. EBn is behavior n
+//! of `PLAN.md` section 6.
 //!
 //! - R1 and EB20: no row is wider than the width, none ends in a space, no
 //!   span carries a control, bidi or other unsafe character, nothing panics.

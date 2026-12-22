@@ -6,8 +6,8 @@
 //! thread it runs on. Commands run one at a time in the order they were
 //! typed, also while a turn streams: a command does not go through the turn.
 //! Its result becomes one transcript entry (the line, the output, the
-//! level), after the state hints it carries are applied and before a form
-//! it carries opens. A line that may carry a secret is echoed, named on the
+//! level), once the state hints it carries are applied and the form it
+//! carries is open. A line that may carry a secret is echoed, named on the
 //! bar and kept out of the history by its command words only.
 
 use std::time::Duration;
@@ -23,7 +23,8 @@ use nym_core::text::counted;
 use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, ThreadOverview};
 use serde_json::Value;
 
-use super::{Arrival, Chat, Effect, KEY_HELP, Note, Opened, Phase, keeps_running};
+use super::turn::keeps_running;
+use super::{Arrival, Chat, Effect, KEY_HELP, Note, Opened, Phase};
 use crate::chat::help;
 
 /// A failed catalog fetch is tried again when the slash panel next shows an
@@ -714,7 +715,7 @@ impl Chat {
                         effects.push(Effect::Release(left.id));
                         self.note_where_shown(keeps_running(&left.thread_id));
                     }
-                    Some(left) => self.leaving = Some(left),
+                    Some(left) => self.left_turn = Some(left),
                     None => {}
                 }
                 effects.extend(self.open_thread(

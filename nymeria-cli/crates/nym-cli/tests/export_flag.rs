@@ -3,16 +3,19 @@
 //! what it refuses to write over, standard output (`-o -`), and its exit
 //! statuses.
 
+#![cfg(unix)]
+
 mod support;
 
 use std::io::Read as _;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use nym_testkit::backend::{Gate, MockBackend, Reply};
 use serde_json::{Value, json};
-use support::{NYM, TOKEN, fresh_home};
+use support::{TOKEN, fresh_home};
 
 struct Run {
     status: i32,
@@ -23,13 +26,9 @@ struct Run {
 /// Starts `nym <arguments>` in `directory`, with nothing of this machine's
 /// own setup and no terminal on any end.
 fn start(directory: &Path, url: &str, arguments: &[&str]) -> Child {
-    Command::new(NYM)
+    support::command(directory)
         .args(arguments)
         .current_dir(directory)
-        .env_clear()
-        .env("HOME", directory)
-        .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
-        .env("NYM_NEARBY_PORT", "1")
         .env("NYMERIA_API_URL", url)
         .env("NYMERIA_CLI_API_KEY", TOKEN)
         .stdin(Stdio::null())
@@ -54,7 +53,6 @@ fn nym(directory: &Path, url: &str, arguments: &[&str]) -> Run {
     finish(start(directory, url, arguments))
 }
 
-#[cfg(unix)]
 fn terminate(child: &Child) {
     let sent = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
@@ -63,17 +61,13 @@ fn terminate(child: &Child) {
 }
 
 /// Waits until the backend was asked for the history.
-#[cfg(unix)]
 fn wait_for_the_history_request(backend: &MockBackend) {
-    let deadline = Instant::now() + support::WAIT;
-    while !backend
-        .requests()
-        .iter()
-        .any(|request| request.path.ends_with("/history"))
-    {
-        assert!(Instant::now() < deadline, "the history was never asked for");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    support::wait_until("the history asked for", || {
+        backend
+            .requests()
+            .iter()
+            .any(|request| request.path.ends_with("/history"))
+    });
 }
 
 /// A backend with two threads, the first with a question and its answer.
@@ -159,19 +153,15 @@ fn an_export_writes_the_thread_under_the_default_name_and_says_where() {
         text.contains("Where to?") && text.contains("Lisbon."),
         "{text}"
     );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(path)
-            .expect("metadata")
-            .permissions()
-            .mode();
-        assert_eq!(
-            mode & 0o777,
-            0o600,
-            "the owner's only, as /export writes it"
-        );
-    }
+    let mode = std::fs::metadata(path)
+        .expect("metadata")
+        .permissions()
+        .mode();
+    assert_eq!(
+        mode & 0o777,
+        0o600,
+        "the owner's only, as /export writes it"
+    );
     // Reading is all it does to the thread.
     assert!(support::writes(&backend).is_empty());
 }
@@ -355,7 +345,6 @@ fn a_dash_writes_the_export_to_standard_output_and_the_answer_beside_it() {
 
 /// A terminal is not a file: what was written into a thread does not act on
 /// the one it is shown in.
-#[cfg(unix)]
 #[test]
 fn an_export_to_a_terminal_is_cleaned() {
     let backend = backend();
@@ -384,13 +373,9 @@ fn a_tilde_in_the_file_is_the_home_directory() {
     let home = fresh_home("export-tilde");
     let elsewhere = home.join("work");
     std::fs::create_dir(&elsewhere).expect("a directory to run in");
-    let output = Command::new(NYM)
+    let output = support::command(&home)
         .args(["--export", "1a2b", "-o", "~/trip.md"])
         .current_dir(&elsewhere)
-        .env_clear()
-        .env("HOME", &home)
-        .env("NYMERIA_CLI_HELPER", "/nonexistent/nymeria")
-        .env("NYM_NEARBY_PORT", "1")
         .env("NYMERIA_API_URL", backend.base_url())
         .env("NYMERIA_CLI_API_KEY", TOKEN)
         .stdin(Stdio::null())
@@ -426,7 +411,6 @@ fn what_the_connection_warns_of_is_said_on_standard_error() {
 }
 
 /// The answer could not be said, and the file is there all the same.
-#[cfg(unix)]
 #[test]
 fn a_reader_that_went_away_ends_it_with_the_shells_status_for_it() {
     let backend = backend();
@@ -454,7 +438,6 @@ fn a_reader_that_went_away_ends_it_with_the_shells_status_for_it() {
 
 /// A signal ends it at each of its waits: the backend's answer, and a reader
 /// that has stopped reading. Nothing is left behind.
-#[cfg(unix)]
 #[test]
 fn a_signal_ends_it_with_its_own_status_and_leaves_no_file() {
     let backend = backend();
@@ -496,10 +479,8 @@ fn a_signal_ends_it_with_its_own_status_and_leaves_no_file() {
     assert_eq!(ended.code(), Some(143));
     drop(pipe);
 }
-
 /// What is there and is no file is refused, forced or not, and `--force` is
 /// no advice.
-#[cfg(unix)]
 #[test]
 fn a_pipe_or_a_device_is_never_written_over() {
     let backend = backend();

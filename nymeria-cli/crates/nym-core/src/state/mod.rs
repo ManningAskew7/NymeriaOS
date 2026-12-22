@@ -31,7 +31,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::event::{Event, JsonMap, Parsed, QueueKind, code as error_code};
-use crate::state::copy::truthy_text;
+use crate::pytext::{self, or, truthy_text};
 use crate::text::Sanitizer;
 pub use transcript::*;
 
@@ -104,7 +104,8 @@ pub struct Usage {
 }
 
 /// What one [`Session::apply`] (or [`Session::start_turn`]) did to the
-/// transcript, so a renderer need not compare transcripts.
+/// transcript. The renderer does not read it ([`Session::settled_len`] is
+/// all it needs); the tests hold the reducer to it (D56).
 ///
 /// Read it as: the first `len_before - removed` entries were kept, those
 /// from `first` on may differ from before, and `appended` new entries
@@ -236,8 +237,9 @@ impl Session {
     /// says (a reply cut off by an autonomous task, a tool call a finished
     /// turn left running): draw them without a spinner or a timer.
     ///
-    /// It never decreases, except when a rewind removes entries
-    /// ([`TranscriptChange::removed`]); it can then fall to the cut, never
+    /// It never decreases, except when entries are removed, by a rewind
+    /// ([`TranscriptChange::removed`]) or by
+    /// [`Session::remove_last_exchange`]; it can then fall to the cut, never
     /// below it. Entries are live while an event can still reach them: the
     /// reply output goes into and the last user message (attached context
     /// annotates it) until their turn's summary is final. A summary recorded
@@ -430,7 +432,6 @@ impl Session {
         self.settled = self.transcript.len();
     }
 
-    #[allow(clippy::too_many_lines)] // One arm per event, as in reducer.py.
     fn reduce(&mut self, event: &Event, now: Duration) {
         match event {
             Event::Queued {
@@ -937,7 +938,7 @@ impl Session {
         now: Duration,
     ) {
         let path = if path.is_empty() {
-            crate::event::text(payload.get("path"))
+            pytext::text(payload.get("path"))
         } else {
             path.to_owned()
         };
@@ -1176,7 +1177,6 @@ impl Session {
                 .or_else(|| number.as_u64().map(|_| i64::MAX))
                 .or_else(|| {
                     // An integral float, as `int()` reads it; `as` saturates.
-                    #[allow(clippy::cast_possible_truncation)]
                     number
                         .as_f64()
                         .filter(|float| float.fract() == 0.0)
@@ -1663,8 +1663,11 @@ impl Session {
             .collect()
     }
 
-    // Every change to the transcript goes through the four functions below,
-    // which keep `change` (and the open summary and text stream) right.
+    // The reducer changes the transcript through the five functions below,
+    // which keep `change` (and the open summary and text stream) right. Two
+    // others do their own bookkeeping: `insert_under_reply`, which moves the
+    // commands a summary goes above, and `remove_last_exchange`, which is no
+    // event's and reports the entries it took by their indices.
 
     fn touch(&mut self, index: usize) {
         self.change.first = Some(self.change.first.map_or(index, |first| first.min(index)));
@@ -1727,10 +1730,6 @@ fn completion_suffix<'a>(content: &'a str, shown: &str) -> Option<&'a str> {
 fn set_phase(message: &mut AssistantMessage, phase: Phase, now: Duration) {
     message.phase = phase;
     message.phase_since = now;
-}
-
-fn or<'a>(text: &'a str, default: &'a str) -> &'a str {
-    if text.is_empty() { default } else { text }
 }
 
 fn details<const N: usize>(pairs: [(&str, Value); N]) -> JsonMap {

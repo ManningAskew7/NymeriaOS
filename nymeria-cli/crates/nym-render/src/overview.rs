@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use nym_core::event::JsonMap;
+use nym_core::pytext::truthy;
 use serde_json::Value;
 
 use crate::status::{Connection, ContextFigures, StatusInput, UsageFigures};
@@ -281,18 +282,6 @@ pub(crate) fn number(value: &Value) -> Option<f64> {
 /// The first of `keys` holding a number.
 pub(crate) fn first_number(map: &JsonMap, keys: &[&str]) -> Option<f64> {
     keys.iter().find_map(|key| map.get(*key).and_then(number))
-}
-
-/// Python truthiness of a JSON value.
-pub(crate) fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64() != Some(0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(map) => !map.is_empty(),
-    }
 }
 
 #[cfg(test)]

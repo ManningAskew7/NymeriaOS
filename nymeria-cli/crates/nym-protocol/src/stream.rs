@@ -1,10 +1,10 @@
 //! A live event stream: an SSE response read payload by payload, with an
 //! idle bound.
 //!
-//! Every stream the backend serves (`POST /chat`, the re-attach stream
-//! `GET /threads/{id}/turn/stream`, the account feed `GET
-//! /autonomous/stream`) has the same grammar, so one type reads them all. Payloads come out as their exact text plus `seq`: parsing them
-//! into events belongs to the state core.
+//! Every stream the backend serves (`POST /chat`, the re-attach stream `GET
+//! /threads/{id}/turn/stream`, the account feed `GET /autonomous/stream`) has
+//! the same grammar, so one type reads them all. Payloads come out as their
+//! exact text: parsing them into events belongs to the state core.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -23,6 +23,8 @@ pub struct Payload {
     /// diagnostic to report, not a reason to end the stream.
     pub text: Box<str>,
     /// The payload's `seq` field, when it has a non-negative integer one.
+    /// Only this crate's tests read it: the client goes by the `seq` the
+    /// state core parses out of `text`.
     pub seq: Option<u64>,
 }
 

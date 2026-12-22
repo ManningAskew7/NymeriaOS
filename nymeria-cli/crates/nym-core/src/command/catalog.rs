@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::owned::{OWNED, Owned, OwnedCommand, OwnedSubcommand};
+use crate::pytext::truthy;
 use crate::text::sanitize;
 
 /// What Enter on the bare command does for this caller (`on_enter`).
@@ -50,26 +51,6 @@ impl OnEnter {
             "confirm" => Self::Confirm,
             _ => return None,
         })
-    }
-
-    /// The panel's word for it, as every client says it.
-    #[must_use]
-    pub const fn marker(self) -> &'static str {
-        match self {
-            Self::View => "shows",
-            Self::Picker => "panel",
-            Self::Menu => "menu",
-            Self::Args => "input",
-            Self::Acts => "runs",
-            Self::Confirm => "asks",
-        }
-    }
-
-    /// The markers of commands that change something; the panel styles them
-    /// apart.
-    #[must_use]
-    pub const fn changes_state(self) -> bool {
-        matches!(self, Self::Acts | Self::Confirm)
     }
 }
 
@@ -115,7 +96,6 @@ pub struct ListedAlias {
 /// One command of the catalog, cleaned.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
-    pub id: String,
     /// The stored path, lower case, `_` where the display has `-`:
     /// `["background", "set_url"]`. Never empty.
     pub path: Vec<String>,
@@ -162,8 +142,8 @@ pub(crate) enum Root {
     },
 }
 
-/// The most entries a catalog may list. A real one lists a few hundred (the
-/// recorded admin catalog, 162); a session refuses a longer list as a miss.
+/// The most entries a catalog may list. A real one lists a few hundred; a
+/// session refuses a longer list as a miss.
 pub const MAX_CATALOG_ENTRIES: usize = 2_000;
 
 /// The catalog of one account on one backend, with the rows the slash panel
@@ -208,13 +188,6 @@ pub struct Row {
 }
 
 impl Row {
-    /// The panel's word for what Enter does (`shows`, `runs`, ...), empty
-    /// when the server did not say.
-    #[must_use]
-    pub fn marker(&self) -> &'static str {
-        self.on_enter.map_or("", OnEnter::marker)
-    }
-
     /// A canonical spelling, or an alias that is a menu row of its own.
     pub(crate) fn first_class(&self) -> bool {
         self.target.is_none() || self.listed
@@ -343,7 +316,7 @@ fn display_path(path: &[String]) -> String {
 }
 
 /// Server text for one row: cleaned, line breaks and tabs made spaces.
-fn one_line(text: &str) -> String {
+fn keep_spacing(text: &str) -> String {
     sanitize(text).replace(['\n', '\t'], " ")
 }
 
@@ -352,7 +325,7 @@ fn text_field(object: &Map<String, Value>, key: &str) -> String {
     object
         .get(key)
         .and_then(Value::as_str)
-        .map(one_line)
+        .map(keep_spacing)
         .unwrap_or_default()
 }
 
@@ -362,22 +335,10 @@ fn strings(object: &Map<String, Value>, key: &str) -> Vec<String> {
         Some(Value::Array(items)) => items
             .iter()
             .filter_map(Value::as_str)
-            .map(|item| one_line(item).trim().trim_start_matches('/').to_owned())
+            .map(|item| keep_spacing(item).trim().trim_start_matches('/').to_owned())
             .filter(|item| !item.is_empty())
             .collect(),
         _ => Vec::new(),
-    }
-}
-
-/// Python's truth value of a JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(fields) => !fields.is_empty(),
     }
 }
 
@@ -393,7 +354,7 @@ fn parse_command(entry: &Value) -> Option<Command> {
         Some(Value::Array(parts)) => parts
             .iter()
             .map(|part| match part {
-                Value::String(text) => one_line(text),
+                Value::String(text) => keep_spacing(text),
                 other => other.to_string(),
             })
             .map(|part| part.trim().to_lowercase().replace('-', "_"))
@@ -433,7 +394,6 @@ fn parse_command(entry: &Value) -> Option<Command> {
         _ => false,
     };
     Some(Command {
-        id: text_field(object, "id"),
         description: text_field(object, "description"),
         usage: text_field(object, "usage"),
         category: text_field(object, "category"),

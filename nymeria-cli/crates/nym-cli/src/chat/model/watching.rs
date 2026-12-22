@@ -1,8 +1,7 @@
 //! The session's side of the watcher (`nym_core::watch`): turns this client
-//! did not start on the open thread, shown live (plan-m5 decisions 1 to 8,
-//! behaviors W1 to W13). The machine decides; the session feeds it what the
-//! feed, the status reads and the streams say, and carries out what it
-//! asks.
+//! did not start on the open thread, shown live (D06, D136 to D138). The
+//! machine decides; the session feeds it what the feed, the status reads
+//! and the streams say, and carries out what it asks.
 //!
 //! - A thread opened (at launch, by a switch, or again in place) goes
 //!   through one path ([`Chat::open_thread`]): steering, held, names the
@@ -14,24 +13,24 @@
 //! - An attached turn's stream runs through the same pipeline as an own
 //!   turn's (`turn_io::watch`, the rejoin rules of D67 to D70): its events
 //!   are reduced, steer the machine, name the thread, and its `done` moves
-//!   the context bar and the session's usage (W10).
+//!   the context bar and the session's usage (D25).
 //! - A turn on screen that this client did not start holds the thread for
-//!   steering: a plain message goes into it, Ctrl+C stops it, and leaving
-//!   never asks (decision 7).
-//! - Notices on the feed for the open thread are drawn once (N1), and an
-//!   event the client does not know is counted in the diagnostics (U1).
+//!   steering: a plain message goes into it, Ctrl+C stops it (D136), and
+//!   leaving never asks (D137).
+//! - Notices on the feed for the open thread are drawn once, and an event
+//!   the client does not know is counted in the diagnostics.
 
 use std::time::Duration;
 
 use nym_core::anchor::{Anchors, trim_after};
-use nym_core::event::{Event, QueueKind};
+use nym_core::event::{Event, JsonMap, Parsed, QueueKind, code};
 use nym_core::history::session_from_history;
 use nym_core::prompt::{Answer, Prompt, Sent};
 use nym_core::state::{OnServer, Outcome};
 use nym_core::watch::{self, FeedEvent, FollowEnd, Showing, StandIn, Status, Ticket};
 use serde_json::Value;
 
-use super::{Chat, Effect, Opened, TOO_LARGE, local_done};
+use super::{Chat, Effect, Opened, TOO_LARGE};
 use crate::turn_io::TurnUpdate;
 
 /// What the loop does for the watcher and the prompts.
@@ -115,9 +114,6 @@ pub(in crate::chat) struct Opening {
     /// Shown again in place: the session's usage, context and diagnostics
     /// stay.
     again: bool,
-    /// The screen may have drawn something since it was opened: print it
-    /// again from the welcome panel.
-    replay: bool,
 }
 
 /// How a thread comes to be the session's.
@@ -188,7 +184,6 @@ impl Chat {
             above,
             below,
             again,
-            replay: again,
         });
         let answer = self.watch.loaded(ticket, status, &anchors);
         effects.extend(self.carry_watch(answer, now));
@@ -211,7 +206,6 @@ impl Chat {
                 watch::Effect::Reload { ticket } => {
                     if let Some(opening) = &mut self.opening {
                         opening.reload = Some(ticket);
-                        opening.replay = true;
                         out.push(Effect::Watch(WatchEffect::Reload {
                             ticket,
                             thread_id: opening.thread_id.clone(),
@@ -306,7 +300,9 @@ impl Chat {
         session.transcript = transcript;
         session.settle_all();
         self.session = session;
-        if opening.replay {
+        // Shown again, or read twice: the screen may have drawn something
+        // since it was opened, so it prints again from the welcome panel.
+        if opening.again || opening.reload.is_some() {
             vec![Effect::NewThread]
         } else {
             Vec::new()
@@ -389,7 +385,8 @@ impl Chat {
         if !watched.ended
             && let Some(thread_id) = self.watched_thread()
         {
-            self.session.apply(&local_done(&thread_id), now);
+            self.session
+                .apply(&Parsed::local_done(&thread_id, JsonMap::new()), now);
         }
         let outcome = match self.session.turn.outcome {
             Outcome::None => Outcome::Complete,
@@ -434,7 +431,7 @@ impl Chat {
             match update {
                 TurnUpdate::Event(parsed) => match parsed.event {
                     Event::Done { .. } => *end = FollowEnd::Done,
-                    Event::Error { code, content, .. } if code != "turn_lost" => {
+                    Event::Error { code, content, .. } if code != code::TURN_LOST => {
                         *end = FollowEnd::Failed(content);
                     }
                     _ => {}

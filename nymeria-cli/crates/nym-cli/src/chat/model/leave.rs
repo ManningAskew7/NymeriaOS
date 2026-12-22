@@ -1,16 +1,15 @@
 //! Leaving while a turn runs (deviation D16). Ctrl+D, `/exit` and the bare
 //! words ask once, in a question of this client's own under the composer:
 //! leave the turn running, stop it and leave, or stay, and either way of
-//! leaving can be kept as the answer from then on (`cli.json`, a key of
-//! this client's own). A signal never asks. Stopping first waits until
-//! nothing of the stop is outstanding: its answer, or the stop the machine
-//! still means to send when the turn takes the thread. What comes back on
-//! the way out, or while the question is open, goes to the history file,
-//! unless it may carry a secret; the last lines say which.
-//! The lines printed on the way out say what became of the turn, what is
-//! still queued on the server and what came back. Two turns never ask: one
-//! this client did not start (it runs on, plan-m5 decision 7), and one
-//! whose message's files are still being read (nothing was sent: the
+//! leaving can be kept as the answer from then on (`cli.json`, a key of this
+//! client's own). A signal never asks. Stopping first waits until nothing of
+//! the stop is outstanding: its answer, or the stop the machine still means to
+//! send when the turn takes the thread. What comes back on the way out, or
+//! while the question is open, goes to the history file, unless it may carry a
+//! secret; the last lines say which. The lines printed on the way out say what
+//! became of the turn, what is still queued on the server and what came back.
+//! Two turns never ask: one this client did not start (it runs on, D137), and
+//! one whose message's files are still being read (nothing was sent: the
 //! message stays in the history file).
 
 use std::time::Duration;
@@ -290,5 +289,5 @@ fn leave_form() -> Form {
             }],
         }],
     });
-    Form::from_payload(&payload).unwrap_or_else(|| unreachable!("a valid version 1 form"))
+    Form::local(&payload)
 }

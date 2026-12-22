@@ -11,21 +11,17 @@ use std::time::Duration;
 
 use nym_core::event::{Event, Parsed};
 use nym_core::steering::{
-    self, Level, Message, MessageId, Restored, STOP_REQUESTED, Steering, StopAnswer, Ticket,
-    WithdrawAnswer,
+    self, Level, Message, MessageId, RECALLING, Restored, STOP_REQUESTED, Steering, StopAnswer,
+    Ticket, WithdrawAnswer,
 };
 use nym_core::text::sanitize;
 use nym_protocol::{Delivery, StopOutcome, StopStatus, Withdrawal};
 use nym_render::status::{NoticeLevel, StatusNotice};
 
 use super::attach::{Attached, pill};
-use super::{Busy, Chat, Effect, Phase, TOO_LARGE, TimedNotice, info};
+use super::bar::{TimedNotice, info};
+use super::{Busy, Chat, Effect, Phase, TOO_LARGE};
 use crate::turn_io::{TurnEnd, TurnRequest, TurnUpdate};
-
-/// The notice a recall shows while its withdrawals are out. The machine says
-/// nothing more when nothing came back and nothing is left queued, so the
-/// session takes it down then.
-const RECALLING: &str = "Taking queued messages back...";
 
 /// A message sent into the running turn, while its own stream is read.
 #[derive(Clone, Debug)]
@@ -48,7 +44,7 @@ impl Chat {
     /// nothing typed reaches the machine while it is out.)
     pub(super) fn held(&self) -> bool {
         self.phase != Phase::Ready
-            || self.leaving.is_some()
+            || self.left_turn.is_some()
             || self.switching.is_some()
             || self.watch_loading()
             || self.linking.is_some()
@@ -480,18 +476,3 @@ const TAKEN_BACK: &str =
 const LEFT_THE_QUEUE: &str = "The message was already picked up; its reply will be in the thread.";
 const STILL_QUEUED: &str = "Could not take the message back; it is still queued on the backend.";
 const NOT_TAKEN_BACK: &str = "Could not take the message back; it may still be queued.";
-
-impl Busy {
-    const fn new(id: MessageId, thread_id: String, message: String, sent: bool) -> Self {
-        Self {
-            id,
-            thread_id,
-            message,
-            sent,
-            saw_done: false,
-            rejoining: false,
-            refused: false,
-            reading: false,
-        }
-    }
-}

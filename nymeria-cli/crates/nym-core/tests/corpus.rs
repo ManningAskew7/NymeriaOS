@@ -1,5 +1,6 @@
-//! S1 and the state half of EB19, against the shared corpus at the repo
-//! root (`conformance/cli/`, whose README is the contract).
+//! The reducer, and the state half of `PLAN.md` behavior 19 (a resumed
+//! thread is what the live session was), against the shared corpus at the
+//! repo root (`conformance/cli/`, whose README is the contract).
 //!
 //! Every fixture directory is replayed the way the exporter replays it for
 //! the Python client: the user's message is echoed, each payload goes
@@ -9,8 +10,6 @@
 //! fixture with a `history.json` must also load into `history_final`.
 //! New fixtures are picked up without touching this file.
 
-mod common;
-
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -19,9 +18,8 @@ use nym_core::projection::{PROJECTION_VERSION, digest, project};
 use nym_core::pyjson;
 use nym_core::state::Session;
 use nym_core::turn::{Ending, StreamEnd, TurnStream};
+use nym_testkit::corpus::{self, Fixture};
 use serde_json::Value;
-
-use common::{FIXTURE_BASE_URL, Fixture, fixtures, request_text, streams_dir};
 
 struct Replay {
     start: Value,
@@ -30,15 +28,11 @@ struct Replay {
 }
 
 fn replay(fixture: &Fixture) -> Replay {
-    let thread_id = request_text(fixture, "thread_id");
-    let mut session = Session::new(Some(thread_id.clone()));
-    session.start_turn(
-        &request_text(fixture, "message"),
-        Vec::new(),
-        Duration::ZERO,
-    );
+    let thread_id = fixture.request("thread_id");
+    let mut session = Session::new(Some(thread_id.to_owned()));
+    session.start_turn(fixture.request("message"), Vec::new(), Duration::ZERO);
     let start = project(&session);
-    let mut protocol = TurnStream::new(&thread_id);
+    let mut protocol = TurnStream::new(thread_id);
     let mut clock = Duration::ZERO;
     let mut after_line = Vec::new();
     for line in &fixture.lines {
@@ -58,7 +52,7 @@ fn replay(fixture: &Fixture) -> Replay {
         Ending::Recover { .. } => {
             session.apply(
                 &protocol.turn_lost(
-                    FIXTURE_BASE_URL,
+                    corpus::BASE_URL,
                     "chat stream ended without a terminal event",
                 ),
                 clock,
@@ -194,8 +188,8 @@ fn check_stream(fixture: &Fixture, problems: &mut Vec<String>) {
 
 fn check_history(fixture: &Fixture, history: &Value, problems: &mut Vec<String>) {
     let id = &fixture.id;
-    let thread_id = request_text(fixture, "thread_id");
-    let loaded = project(&session_from_history(history, Some(&thread_id)));
+    let thread_id = fixture.request("thread_id");
+    let loaded = project(&session_from_history(history, Some(thread_id)));
     let expected = &fixture.expected["history_final"];
     let mut changes = Vec::new();
     for field in ["transcript", "artifacts"] {
@@ -231,11 +225,11 @@ fn fail_on(problems: &[String]) {
 
 #[test]
 fn every_fixture_replays_to_its_expected_state() {
-    let fixtures = fixtures();
+    let fixtures = corpus::streams();
     assert!(
         !fixtures.is_empty(),
         "no fixtures found in {}",
-        streams_dir().display()
+        corpus::path("streams").display()
     );
     let mut problems = Vec::new();
     for fixture in &fixtures {
@@ -251,7 +245,7 @@ fn every_fixture_replays_to_its_expected_state() {
 
 #[test]
 fn every_history_loads_to_its_expected_state() {
-    let fixtures = fixtures();
+    let fixtures = corpus::streams();
     let mut problems = Vec::new();
     let mut checked = 0;
     for fixture in &fixtures {
@@ -277,7 +271,7 @@ fn every_history_loads_to_its_expected_state() {
 #[test]
 fn expected_objects_digest_as_python_digests_them() {
     let mut problems = Vec::new();
-    for fixture in fixtures() {
+    for fixture in corpus::streams() {
         for (object, hash) in [
             ("final", "final_digest"),
             ("history_final", "history_digest"),

@@ -50,6 +50,9 @@ impl Draft {
     }
 }
 
+/// What separates the draft and the texts handed back into it.
+pub(super) const BETWEEN: &str = "\n---\n";
+
 /// The texts worth handing back: cleaned, trimmed, blank ones left out.
 pub(super) fn restorable(texts: &[String]) -> Vec<String> {
     texts
@@ -61,10 +64,10 @@ pub(super) fn restorable(texts: &[String]) -> Vec<String> {
 
 /// `texts` joined by `---` lines, under `draft` when it is not blank.
 fn joined_below(draft: &str, texts: &[String]) -> String {
-    let joined = texts.join("\n---\n");
+    let joined = texts.join(BETWEEN);
     if draft.trim().is_empty() {
         joined
     } else {
-        format!("{draft}\n---\n{joined}")
+        format!("{draft}{BETWEEN}{joined}")
     }
 }

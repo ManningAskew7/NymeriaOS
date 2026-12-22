@@ -1,9 +1,8 @@
 //! Measures what streaming costs per frame: a long reply (the test fixtures
-//! repeated) pushed in small chunks, with `commit` and `tail` after each, as
-//! the terminal engine would call them. Also times the syntax set load. Runs
-//! once highlighted and once plain, which separates the highlighter's share
-//! (its regexes compile lazily, on the first line of each language) from
-//! the markdown work.
+//! repeated) pushed in small chunks, with `frame` called after each, as the
+//! session calls it. Also times the syntax set load. Runs once highlighted and
+//! once plain, which separates the highlighter's share (its regexes compile
+//! lazily, on the first line of each language) from the markdown work.
 //!
 //! `cargo run --release -p nym-render --example stream_cost`
 #![allow(clippy::print_stdout)]

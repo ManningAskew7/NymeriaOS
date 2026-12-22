@@ -27,6 +27,13 @@ use super::catalog::{Catalog, OnEnter, Root, Row};
 /// The most rows the panel shows at once.
 pub const MAX_ROWS: usize = 10;
 
+/// The first row of a window of `shown` rows out of `total` that keeps
+/// `selected` in view, as low in the window as it needs to be.
+#[must_use]
+pub fn window_start(total: usize, shown: usize, selected: usize) -> usize {
+    (selected + 1).saturating_sub(shown).min(total - shown)
+}
+
 /// Below this many characters after the slash, an alias does not open the
 /// family it belongs to (`/t` is the start of every word).
 const MIN_FAMILY_ALIAS_LENGTH: usize = 2;
@@ -72,27 +79,9 @@ pub struct PanelView<'c> {
     pub rows: Vec<&'c Row>,
     /// The selected row's index in `rows` (0 when there are none).
     pub selected: usize,
-    /// The index in `rows` of the first row shown.
-    pub first: usize,
     /// Arguments are being typed: there is nothing to pick, and every key
     /// but Escape is the composer's (Enter sends the line).
     pub typing: bool,
-}
-
-impl<'c> PanelView<'c> {
-    /// The rows on screen: at most [`MAX_ROWS`], scrolled so the selection
-    /// is among them.
-    #[must_use]
-    pub fn shown(&self) -> &[&'c Row] {
-        let end = (self.first + MAX_ROWS).min(self.rows.len());
-        &self.rows[self.first..end]
-    }
-
-    /// How many matching rows are not shown ("+N more").
-    #[must_use]
-    pub fn more(&self) -> usize {
-        self.rows.len() - self.shown().len()
-    }
 }
 
 impl SlashPanel {
@@ -105,16 +94,8 @@ impl SlashPanel {
         if typing {
             rows.extend(commands_own_row(draft, catalog));
         }
-        let first = if rows.len() <= MAX_ROWS {
-            0
-        } else {
-            (self.selected + 1)
-                .saturating_sub(MAX_ROWS)
-                .min(rows.len() - MAX_ROWS)
-        };
         Some(PanelView {
             selected: self.selected,
-            first,
             rows,
             typing,
         })
@@ -308,7 +289,7 @@ fn exact_first<'c>(rows: Vec<&'c Row>, query: &str) -> Vec<&'c Row> {
 }
 
 /// First-class rows by tier and text, then the other aliases by text that
-/// `keep` lets through.
+/// `keep_plain` lets through.
 fn ordered<'c>(
     candidates: &[&'c Row],
     keep_plain: impl Fn(&Row) -> bool,

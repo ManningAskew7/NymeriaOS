@@ -1,8 +1,7 @@
-//! The Nymeria terminal client.
-//!
-//! Milestone 2: the interactive chat session, `nym list` and the one-shot
-//! `nym -m`. `nym demo` is still the scripted engine session of milestone
-//! 0.
+//! The Nymeria terminal client: the interactive chat session ([`chat`]),
+//! and the modes that do one thing and exit, `nym list`, `nym -m`
+//! ([`oneshot`]) and `nym --export` ([`export_mode`]). `nym demo` plays a
+//! scripted session without a backend; the tests drive the engine with it.
 
 use std::process::ExitCode;
 
@@ -26,6 +25,8 @@ mod oneshot;
 mod pump;
 mod signals;
 mod stdio;
+#[cfg(test)]
+mod test_backend;
 #[cfg(test)]
 mod test_dir;
 mod threads;

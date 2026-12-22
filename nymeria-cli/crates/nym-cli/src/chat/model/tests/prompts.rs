@@ -1,7 +1,9 @@
-//! Prompts a turn waits on, answered from a form (plan-m5 behaviors P1 to
-//! P8): when the form opens and what it holds, the Enter guard, one form at
-//! a time, the answer over REST, and one outcome line per record. The
-//! backend's answers are given by hand.
+//! Prompts a turn waits on, answered from a form (D131 to D135): when the
+//! form opens and what it holds, the Enter guard, one form at a time, the
+//! answer over REST, and one outcome line per record. The backend's answers
+//! are given by hand. An id in a test's name (`p4_`) groups it with the
+//! tests of the same behavior in `nym-core` and `tests/watch_pty.rs`; the
+//! rest of the name says what holds.
 
 use nym_core::prompt::{Answer, Prompt, Sent};
 use nym_render::form_panel::FormBody;

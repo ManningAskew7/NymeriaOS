@@ -1,10 +1,13 @@
-//! Turns this client did not start, in the session (plan-m5 behaviors W1 to
-//! W13, N1, U1 and decision 7): what is looked for, what is drawn and only
-//! once, what steering, stopping and leaving do while one is on screen. The
-//! server's answers (status reads, streams) are given by hand.
+//! Turns this client did not start, in the session (D06, D136 to D138): what
+//! is looked for, what is drawn and only once, what steering, stopping and
+//! leaving do while one is on screen. The server's answers (status reads,
+//! streams) are given by hand. An id in a test's name (`w7_`) groups it with
+//! the tests of the same behavior in `nym-core` and `tests/watch_pty.rs`; the
+//! rest of the name says what holds.
 
 use nym_core::state::OnServer;
 use nym_core::watch::{Status, Ticket, TurnView};
+use nym_testkit::payloads;
 use serde_json::Value;
 
 use super::commands::{answer, form_fixture, opened_thread, run};
@@ -107,8 +110,8 @@ pub(super) fn drawn_stream(effects: &[Effect], turn_id: &str) -> Ticket {
 }
 
 pub(super) fn task_started(task: &str) -> Value {
-    json!({"type": "task_started", "thread_id": THREAD, "task_id": task,
-        "prompt": format!("Work on TODO {task}: Water the plants"), "todo_id": task})
+    let prompt = format!("Work on TODO {task}: Water the plants");
+    payloads::task_started(THREAD, task, &prompt)
 }
 
 /// A session with a scheduled task's turn on screen, read from `stream`.
@@ -180,8 +183,7 @@ fn w1_a_scheduled_task_is_drawn_once_from_its_stream_behind_its_marker() {
     assert!(!chat.steering.busy());
     assert_eq!(count(&chat, "Watered the plants."), 1);
     // Its `task_completed` on the feed draws nothing more.
-    let completed = json!({"type": "task_completed", "thread_id": THREAD, "task_id": "todo-1",
-        "content": "Watered the plants.", "todo_id": "todo-1"});
+    let completed = payloads::task_completed(THREAD, "todo-1", "Watered the plants.");
     feed(&mut chat, feed_event(completed));
     assert_eq!(count(&chat, "Watered the plants."), 1);
 }
@@ -189,8 +191,7 @@ fn w1_a_scheduled_task_is_drawn_once_from_its_stream_behind_its_marker() {
 #[test]
 fn w2_another_devices_message_is_shown_as_a_user_entry_then_its_turn_drawn() {
     let mut chat = ready();
-    let added = json!({"type": "message_added", "thread_id": THREAD, "task_id": "",
-        "role": "user", "content": "hello from the phone"});
+    let added = message_added("hello from the phone");
     let effects = feed(&mut chat, feed_event(added)).expect("a lookup");
     let effects = answer_look(
         &mut chat,
@@ -248,8 +249,7 @@ fn w3_a_thread_opened_mid_turn_draws_its_history_to_the_turns_message_then_the_t
 }
 
 fn message_added(content: &str) -> Value {
-    json!({"type": "message_added", "thread_id": THREAD, "task_id": "", "role": "user",
-        "content": content})
+    payloads::message_added(THREAD, content)
 }
 
 /// No turn on the thread, or none yet.
@@ -364,8 +364,7 @@ fn a_thread_this_clients_first_message_made_is_watched_once_that_turn_ends() {
     chat.connected(connection(None), at(0));
     submit(&mut chat, "first", at(10));
     chat.turn(TurnUpdate::Claimed, at(20));
-    let added = json!({"type": "message_added", "thread_id": "0000abcd", "task_id": "",
-        "role": "user", "content": "from the phone"});
+    let added = payloads::message_added("0000abcd", "from the phone");
     // During the turn of its own it waits...
     assert_eq!(feed(&mut chat, feed_event(added)), None);
     // ...and is looked for when that turn ends.
@@ -450,8 +449,12 @@ fn w5_a_message_whose_turn_is_not_there_yet_is_looked_for_again_and_drawn_or_let
 // ----- W7: drawn from the feed ---------------------------------------------------
 
 fn mirrored(task: &str, text: &str, seq: u64) -> Value {
-    json!({"type": "response", "thread_id": THREAD, "task_id": task, "content": text,
-        "seq": seq})
+    payloads::mirrored(
+        THREAD,
+        task,
+        seq,
+        json!({"type": "response", "content": text}),
+    )
 }
 
 #[test]
@@ -500,8 +503,7 @@ fn w7_a_task_with_no_turn_to_attach_is_drawn_from_the_feed_until_its_completion(
     asked["prompt_id"] = json!("p-2");
     feed(&mut chat, feed_event(asked));
     assert_eq!(count(&chat, "GitHub"), 1);
-    let completed = json!({"type": "task_completed", "thread_id": THREAD, "task_id": "todo-1",
-        "content": "First words. More words.", "todo_id": "todo-1"});
+    let completed = payloads::task_completed(THREAD, "todo-1", "First words. More words.");
     feed(&mut chat, feed_event(completed));
     assert!(!chat.running());
     assert!(!chat.steering.busy());

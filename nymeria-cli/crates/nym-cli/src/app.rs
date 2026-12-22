@@ -159,12 +159,16 @@ fn read_message(argument: &str) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
-/// Runs a non-interactive mode on a single-threaded runtime.
-fn block_on(mode: impl Future<Output = u8>) -> u8 {
-    match tokio::runtime::Builder::new_current_thread()
+/// The runtime everything here runs on: one thread.
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-    {
+}
+
+/// Runs a non-interactive mode on a runtime of its own.
+fn block_on(mode: impl Future<Output = u8>) -> u8 {
+    match runtime() {
         Ok(runtime) => {
             let status = runtime.block_on(mode);
             // Not waited for: a name lookup in flight runs on a blocking

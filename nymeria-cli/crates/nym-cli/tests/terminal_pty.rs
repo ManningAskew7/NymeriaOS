@@ -21,52 +21,62 @@ fn before_the_activity(emu: &Emu) -> Option<String> {
         .find_map(|row| Some(row.split_once("Formulating")?.0.trim().to_owned()))
 }
 
-#[test]
-fn the_spinner_turns_unless_the_flag_or_the_variable_stops_it() {
-    // LF38, on the session itself.
-    for (test, arguments, value, turns) in [
-        ("spin-default", "-r thread-1", "", true),
-        ("spin-variable", "-r thread-1", "0", false),
-        ("spin-flag", "-r thread-1 --no-animation", "", false),
-    ] {
-        let backend = MockBackend::start();
-        let _feed = serve(&backend);
-        let stream = LiveStream::new();
-        backend.respond("POST", "/chat", Reply::live(&stream));
-        let _ = fresh_home(test);
-        let url = backend.base_url();
-        let mut session = start(
-            test,
-            arguments,
-            &[
-                ("NYMERIA_API_URL", &url),
-                ("NYMERIA_CLI_API_KEY", TOKEN),
-                ("NYMERIA_CLI_ANIMATION", value),
-            ],
-            100,
-            24,
-        );
-        session.wait_for_text(READY, WAIT);
-        session.send(b"go\r");
-        session.wait_for("a turn that waits", WAIT, |emu| {
-            before_the_activity(emu).is_some()
-        });
-        let started = Instant::now();
-        let mut seen = BTreeSet::new();
-        // A turning spinner is waited for; a still one is watched for longer
-        // than many of its ticks.
-        while started.elapsed() < if turns { WAIT } else { Duration::from_secs(2) } {
-            seen.extend(before_the_activity(&session.emu()));
-            if turns && seen.len() > 3 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+/// Watches the spinner of a turn that waits, in a session started with
+/// `arguments` and `NYMERIA_CLI_ANIMATION` set to `animation`: it turns, or
+/// it does not (LF38, on the session itself).
+fn spinner(test: &str, arguments: &str, animation: &str, turns: bool) {
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let stream = LiveStream::new();
+    backend.respond("POST", "/chat", Reply::live(&stream));
+    let _ = fresh_home(test);
+    let url = backend.base_url();
+    let mut session = start(
+        test,
+        arguments,
+        &[
+            ("NYMERIA_API_URL", &url),
+            ("NYMERIA_CLI_API_KEY", TOKEN),
+            ("NYMERIA_CLI_ANIMATION", animation),
+        ],
+        100,
+        24,
+    );
+    session.wait_for_text(READY, WAIT);
+    session.send(b"go\r");
+    session.wait_for("a turn that waits", WAIT, |emu| {
+        before_the_activity(emu).is_some()
+    });
+    let started = Instant::now();
+    let mut seen = BTreeSet::new();
+    // A turning spinner is waited for; a still one is watched for longer
+    // than many of its ticks.
+    while started.elapsed() < if turns { WAIT } else { Duration::from_secs(2) } {
+        seen.extend(before_the_activity(&session.emu()));
+        if turns && seen.len() > 3 {
+            break;
         }
-        assert_eq!(seen.len() > 1, turns, "{test}: {seen:?}");
-        session.signal_children("TERM");
-        session.wait_for_text("exit=143", WAIT);
-        assert_restored(&session);
+        std::thread::sleep(Duration::from_millis(10));
     }
+    assert_eq!(seen.len() > 1, turns, "{test}: {seen:?}");
+    session.signal_children("TERM");
+    session.wait_for_text("exit=143", WAIT);
+    assert_restored(&session);
+}
+
+#[test]
+fn the_spinner_turns() {
+    spinner("spin-default", "-r thread-1", "", true);
+}
+
+#[test]
+fn the_animation_variable_stops_the_spinner() {
+    spinner("spin-variable", "-r thread-1", "0", false);
+}
+
+#[test]
+fn the_no_animation_flag_stops_the_spinner() {
+    spinner("spin-flag", "-r thread-1 --no-animation", "", false);
 }
 
 #[test]

@@ -13,6 +13,13 @@
 //! it begins in a loaded history, and `prompt` words the prompts a turn
 //! waits on and their answers. `script` is the pure half of the status
 //! bar's script segments.
+//!
+//! The input side: `composer` is the editor under the transcript, `attach`
+//! reads the `@file` tokens of a message, `command` knows the slash
+//! commands and where a typed line goes, `form` is an open form's state,
+//! `hints` reads what a command's result changed, and `steering` decides
+//! what becomes of a message typed during a turn. `pyjson` writes JSON as
+//! Python does and `pytext` has Python's rules for text and truth.
 
 pub mod anchor;
 pub mod attach;
@@ -26,6 +33,7 @@ pub mod oneshot;
 pub mod projection;
 pub mod prompt;
 pub mod pyjson;
+pub mod pytext;
 pub mod row;
 pub mod script;
 pub mod state;

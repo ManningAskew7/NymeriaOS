@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use nym_core::command::Owned;
+use nym_core::pyjson;
 use nym_core::state::{
     Artifact, AssistantMessage, CommandLevel, Diagnostic, Entry, ErrorNotice, Session, Step,
     ToolStatus, ToolStep,
@@ -653,8 +654,7 @@ fn payload_text(value: &Value) -> String {
 
 /// Indented JSON with sorted keys, as the Python client writes it.
 fn json(value: &Value) -> String {
-    serde_json::to_string_pretty(&crate::config::sorted(value.clone()))
-        .unwrap_or_else(|_| value.to_string())
+    serde_json::to_string_pretty(&pyjson::sorted(value)).unwrap_or_else(|_| value.to_string())
 }
 
 /// At most `limit` characters, cut where the Python client cuts.

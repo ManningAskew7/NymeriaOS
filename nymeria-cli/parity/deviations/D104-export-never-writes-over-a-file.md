@@ -2,7 +2,7 @@
 
 - **Area:** Commands
 - **Status:** implemented
-- **State:** Milestone 3b, lane B. `nym-cli` `export.rs` (formats, `read_import`), `chat/model/files.rs` (`export`, `import`, `imported`), `chat/file_io.rs` (`export`, `import`), `files.rs` (`save`, `read_text`); `nym-core` `pyjson.rs` (`dumps_indented`), `command/owned.rs` (usage). Tests: `export/tests.rs`, `files/tests.rs`, `chat/file_io/tests.rs`, `chat/model/tests/lane.rs` (`an_export_needs_a_thread_and_runs_one_at_a_time`, `an_import_claims_a_thread_and_switches_to_it`), `tests/link_pty.rs` (`an_export_is_written_where_asked_and_never_over_a_file`).
+- **State:** Milestone 3b, lane B. `nym-cli` `export.rs` (formats, `read_import`), `chat/model/files.rs` (`export`, `import`, `imported`), `chat/file_io.rs` (`export`, `import`), `files.rs` (`save`, `read_text`); `nym-core` `pyjson.rs` (`dumps_indented`), `command/owned.rs` (usage). Tests: `export/tests.rs`, `files/tests.rs`, `chat/file_io/tests.rs`, `chat/model/tests/link_and_files.rs` (`an_export_needs_a_thread_and_runs_one_at_a_time`, `an_import_claims_a_thread_and_switches_to_it`), `tests/link_pty.rs` (`an_export_is_written_where_asked_and_never_over_a_file`).
 
 ## Python client
 

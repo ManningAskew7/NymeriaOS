@@ -19,7 +19,7 @@
 use serde_json::Value;
 
 use crate::event::JsonMap;
-use crate::state::copy::truthy_text;
+use crate::pytext::truthy_text;
 use crate::state::{Entry, UserMessage, absorbed_entry};
 
 /// The anchors of a loaded history, hidden stubs and queued inputs

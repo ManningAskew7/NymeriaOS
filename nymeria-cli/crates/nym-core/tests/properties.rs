@@ -1,9 +1,10 @@
 //! Arbitrary streams, well-formed and not: the reducer, the history loader
 //! and the one-shot mapping never panic, the projection stays plain JSON,
 //! nothing unsafe reaches a string the session shows, an unknown event only
-//! ever adds one diagnostic (EB40; its envelope's thread id is read, as any
-//! event's is), entries below the settled prefix never change, every change
-//! is reported, and streamed text cleans the same however it is cut.
+//! ever adds one diagnostic (`PLAN.md` behavior 40; its envelope's thread
+//! id is read, as any event's is), entries below the settled prefix never
+//! change, every change is reported, and streamed text cleans the same
+//! however it is cut.
 
 use std::time::Duration;
 

@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use nym_render::status::StatusNotice;
 
-use super::{Chat, NOTICE_TTL, TimedNotice};
+use super::Chat;
+use super::bar::{NOTICE_TTL, TimedNotice};
 
 /// How many notices are kept to be said again: the newest, so that a long
 /// absence is not followed by minutes of old news.

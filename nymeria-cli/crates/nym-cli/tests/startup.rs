@@ -1,4 +1,4 @@
-//! What a start costs (EB2 of the plan): `nym --version` answers within
+//! What a start costs (`PLAN.md` behavior 2): `nym --version` answers within
 //! 20 ms and the first frame is drawn within 50 ms, before any network.
 //!
 //! A loaded machine only ever makes a run slower, so the quickest of many
@@ -18,12 +18,13 @@
 mod support;
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use nym_testkit::backend::{MockBackend, Reply, corpus_commands_dir};
+use nym_testkit::backend::{MockBackend, Reply};
+use nym_testkit::corpus;
 use serde_json::{Value, json};
-use support::{HEALTH, NYM, TOKEN, fresh_home, start};
+use support::{HEALTH, TOKEN, fresh_home, home, start};
 
 /// How long a quick enough run is waited for.
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -48,10 +49,8 @@ fn one_run_within(bound: Duration, what: &str, mut once: impl FnMut() -> Duratio
 fn the_version_is_printed_within_20_ms() {
     one_run_within(Duration::from_millis(20), "nym --version", || {
         let started = Instant::now();
-        let output = Command::new(NYM)
+        let output = support::command(&home("startup-version"))
             .arg("--version")
-            .env_clear()
-            .env("NYM_NEARBY_PORT", "1")
             .stdin(Stdio::null())
             .output()
             .expect("run nym");
@@ -97,9 +96,7 @@ fn the_first_frame_is_drawn_within_50_ms_and_waits_for_no_answer() {
 /// Four backends' catalogs of the recorded size in `home`, as the client
 /// keeps them.
 fn keep_catalogs(home: &Path, url: &str) {
-    let recorded = std::fs::read_to_string(corpus_commands_dir().join("catalog-admin.json"))
-        .expect("the recorded catalog");
-    let commands: Value = serde_json::from_str(&recorded).expect("JSON");
+    let commands = corpus::json("commands/catalog-admin.json");
     let kept: Vec<Value> = [
         "http://one.test",
         "http://two.test",

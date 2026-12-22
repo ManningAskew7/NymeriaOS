@@ -1,5 +1,5 @@
-//! EB19, state half: a thread's stored history loads into the transcript
-//! entries the reducer builds from the same turns live.
+//! `PLAN.md` behavior 19, state half: a thread's stored history loads into
+//! the transcript entries the reducer builds from the same turns live.
 //!
 //! The history bodies are shaped as the server's
 //! `core/agent_history.py::format_conversation_history` writes them (checked

@@ -1,11 +1,10 @@
 //! The client's own look and inspection commands with the real binary in a
-//! pseudo-terminal, against the mock backend (milestone 3b, lane A). Ids are
-//! the lane's expected behaviors: `/transcript` hands the terminal to a pager
-//! and takes it back with nothing left in scrollback (X1), says how to scroll
-//! without one (X2), and a signal while the pager runs ends the pager first
-//! and restores the terminal (X5); `/copy` reaches the terminal's clipboard
-//! (C1); a look change is saved where the Python client reads it and drawn
-//! at once (F2, F5). None of them sends anything to the backend (A3).
+//! pseudo-terminal, against the mock backend: `/transcript` hands the terminal
+//! to a pager and takes it back with nothing left in scrollback (X1), says how
+//! to scroll without one (X2), and a signal while the pager runs ends the
+//! pager first and restores the terminal (X5); `/copy` reaches the terminal's
+//! clipboard (C1); a look change is saved where the Python client reads it and
+//! drawn at once (F2, F5). None of them sends anything to the backend (A3).
 
 #![cfg(unix)]
 

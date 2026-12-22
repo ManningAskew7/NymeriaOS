@@ -3,11 +3,12 @@
 //! and a test that spawns the real binary use it the same way.
 //!
 //! ```no_run
-//! use nym_testkit::backend::{EventScript, MockBackend, Reply, corpus_stream};
+//! use nym_testkit::backend::{EventScript, MockBackend, Reply};
+//! use nym_testkit::corpus;
 //!
 //! let backend = MockBackend::start();
 //! backend.respond("GET", "/health", Reply::json(200, r#"{"status": "ok"}"#));
-//! let script = EventScript::from_fixture(corpus_stream("plain-reply")).unwrap();
+//! let script = EventScript::from_fixture(corpus::stream("plain-reply")).unwrap();
 //! backend.respond("POST", "/chat", Reply::events(script));
 //! // ... point the client at backend.base_url(), then:
 //! let sent = backend.requests();
@@ -62,7 +63,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -84,25 +85,6 @@ const POLL: Duration = Duration::from_millis(10);
 const MAX_HEAD: usize = 1 << 20;
 /// What the server writes after a silent interval (`api/sse.py`).
 const KEEPALIVE: &[u8] = b": keepalive\n\n";
-
-/// The scenario directory of a fixture in the shared conformance corpus.
-#[must_use]
-pub fn corpus_stream(id: &str) -> PathBuf {
-    corpus_streams_dir().join(id)
-}
-
-/// `conformance/cli/streams/` at the repository root.
-#[must_use]
-pub fn corpus_streams_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../conformance/cli/streams")
-}
-
-/// `conformance/cli/commands/` at the repository root: the recorded command
-/// catalogs and exchanges, and the secret vectors.
-#[must_use]
-pub fn corpus_commands_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../conformance/cli/commands")
-}
 
 /// A running mock backend. Dropping it stops it.
 pub struct MockBackend {
@@ -1105,7 +1087,6 @@ fn play_live(stream: &mut TcpStream, live: &LiveStream, shared: &Shared) -> bool
     }
 }
 
-/// The raw value of the first `name=value` pair of a query.
 /// The server's answer to a rejoin naming a turn it does not hold.
 const TURN_NOT_FOUND: &str =
     r#"{"detail": {"code": "turn_not_found", "message": "No attachable turn for this thread."}}"#;
@@ -1138,6 +1119,7 @@ fn form_decode(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// The raw value of the first `name=value` pair of a query.
 fn query_value<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     query
         .split('&')

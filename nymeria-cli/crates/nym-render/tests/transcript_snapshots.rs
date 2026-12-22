@@ -422,7 +422,7 @@ fn corpus_turns_render_as_reviewed() {
         "stop-mid-turn",
         "markdown-reply",
     ] {
-        let fixture = transcript_support::fixtures()
+        let fixture = nym_testkit::corpus::streams()
             .into_iter()
             .find(|fixture| fixture.id == id)
             .expect("the fixture");

@@ -1,9 +1,9 @@
-//! Milestone 3b lane B with the real binary in a pseudo-terminal, against
-//! the mock backend: a login typed into the masked step connects a session
-//! that could not sign itself in, and its token reaches the saved login and
-//! nothing else (L3 to L9); `/logout` takes it out again (O1, O2); `/export`
-//! writes the thread where it was told (E2, E3); `/doctor terminal` answers
-//! from what was detected (D1).
+//! The connection and file commands with the real binary in a pseudo-terminal,
+//! against the mock backend: a login typed into the masked step connects a
+//! session that could not sign itself in, and its token reaches the saved
+//! login and nothing else (L3 to L9); `/logout` takes it out again (O1, O2);
+//! `/export` writes the thread where it was told (E2, E3); `/doctor terminal`
+//! answers from what was detected (D1).
 
 #![cfg(unix)]
 
@@ -13,7 +13,7 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use nym_testkit::backend::{MockBackend, Reply};
 use nym_testkit::payloads;
-use nym_testkit::script::executable;
+use nym_testkit::script::install_command;
 use support::{IDLE_BAR, READY, WAIT, fresh_home, leave, serve};
 
 const TYPED: &str = "nym_pty_typed_secret";
@@ -179,10 +179,7 @@ fn a_thread_prints_past_a_code_block_however_the_session_first_connected() {
         // No token: only this machine's own sign-in connects by itself.
         let helper = home.join("nymeria");
         if way == "launch" {
-            executable(
-                &helper,
-                "#!/bin/sh\nprintf 'nym_from_this_install_0123456789\\n'\n",
-            );
+            install_command(&helper, "echo nym_from_this_install_0123456789");
         }
         let environment = [
             ("NYMERIA_API_URL", url.as_str()),

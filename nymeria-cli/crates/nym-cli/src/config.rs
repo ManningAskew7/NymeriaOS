@@ -13,15 +13,16 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{self, Write as _};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use nym_core::pyjson;
 use nym_core::text::one_line;
 use nym_render::StatusBarLayout;
 use serde_json::{Map, Value};
 
-use crate::files::io_reason;
+use crate::files::{expand, io_reason, write_private};
 use crate::look::{Appearance, AppearanceEdit, STATUS_BAR_KEY};
 use crate::nearby::same_place;
 use crate::utc::Civil;
@@ -54,7 +55,8 @@ const HOME_DIRECTORY: &str = ".nymeria";
 pub(crate) const DEFAULT_PORT: &str = "8000";
 const CONFIG_VERSION: u64 = 1;
 const DEFAULT_PROFILE: &str = "default";
-const DEFAULT_USER: &str = "default";
+/// The account a request without a user acts as.
+pub(crate) const DEFAULT_USER: &str = "default";
 
 /// The process surroundings the resolution depends on.
 #[derive(Clone, Debug, Default)]
@@ -211,7 +213,7 @@ pub fn install_root(flags: &Flags, ambient: &Ambient) -> Option<PathBuf> {
         return Some(root.clone());
     }
     if let Some(root) = ambient.var("NYMERIA_PROJECT_ROOT") {
-        return Some(expand_tilde(root, ambient));
+        return Some(expand(root, ambient.home.as_deref()));
     }
     Some(ambient.home.as_ref()?.join(HOME_DIRECTORY))
 }
@@ -219,17 +221,9 @@ pub fn install_root(flags: &Flags, ambient: &Ambient) -> Option<PathBuf> {
 /// The path of `cli.json`: `NYMERIA_CLI_CONFIG`, else `~/.nymeria/cli.json`.
 pub fn cli_config_path(ambient: &Ambient) -> Option<PathBuf> {
     if let Some(path) = ambient.var("NYMERIA_CLI_CONFIG") {
-        return Some(expand_tilde(path, ambient));
+        return Some(expand(path, ambient.home.as_deref()));
     }
     Some(ambient.home.as_ref()?.join(HOME_DIRECTORY).join("cli.json"))
-}
-
-fn expand_tilde(path: &str, ambient: &Ambient) -> PathBuf {
-    match (path.strip_prefix('~'), &ambient.home) {
-        (Some(""), Some(home)) => home.clone(),
-        (Some(rest), Some(home)) if rest.starts_with(['/', '\\']) => home.join(&rest[1..]),
-        _ => PathBuf::from(path),
-    }
 }
 
 /// Connection keys found in an install's env files.
@@ -634,7 +628,7 @@ pub(crate) fn update<T>(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut document = writable_document(path)?;
     let result = edit(&mut document);
-    let mut text = serde_json::to_string_pretty(&sorted(Value::Object(document)))
+    let mut text = serde_json::to_string_pretty(&pyjson::sorted(&Value::Object(document)))
         .map_err(|error| SaveError::Io(path.to_path_buf(), io::Error::other(error)))?;
     text.push('\n');
     #[cfg(unix)]
@@ -711,107 +705,6 @@ fn read_object(path: &Path) -> Result<Option<Map<String, Value>>, SaveError> {
         Ok(Value::Object(document)) => Ok(Some(document)),
         _ => Err(SaveError::UnknownFormat(path.to_path_buf())),
     }
-}
-
-/// The value with every object's keys in sorted order, which is how the
-/// Python client writes the file. Stated here, not left to the JSON
-/// library: its map keeps insertion order when another crate turns that
-/// feature on.
-pub(crate) fn sorted(value: Value) -> Value {
-    match value {
-        Value::Object(map) => {
-            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
-            entries.sort_by(|a, b| a.0.cmp(&b.0));
-            Value::Object(
-                entries
-                    .into_iter()
-                    .map(|(key, value)| (key, sorted(value)))
-                    .collect(),
-            )
-        }
-        Value::Array(items) => Value::Array(items.into_iter().map(sorted).collect()),
-        other => other,
-    }
-}
-
-/// Writes `bytes` to `path` through a temporary file in the same
-/// directory, then renames it into place. The temporary file is created
-/// owner-only, so the token is never readable by others, not even briefly.
-/// A directory this call creates is owner-only too; an existing one keeps
-/// its permissions. A `path` that is a symbolic link stays one: the file it
-/// names is replaced, as the Python client's write in place changes it.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let path = &link_target(path)?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    if !parent.exists() {
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(parent)?;
-    }
-    let name = path
-        .file_name()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a file path"))?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    // A name no other write has: another thread may be writing beside it,
-    // and a file a crash left behind is never taken over.
-    let mut opened = None;
-    for attempt in 0..100_u32 {
-        let mut temp_name = std::ffi::OsString::from(".");
-        temp_name.push(name);
-        temp_name.push(format!(".{}-{attempt}.tmp", std::process::id()));
-        let temp = parent.join(temp_name);
-        match options.open(&temp) {
-            Ok(file) => {
-                opened = Some((file, temp));
-                break;
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let (mut file, temp) = opened.ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free temporary name beside it",
-        )
-    })?;
-    let result = (|| {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    result
-}
-
-/// The file `path` names once every symbolic link is followed; `path`
-/// itself when it is no link or does not exist.
-fn link_target(path: &Path) -> io::Result<PathBuf> {
-    let mut path = path.to_path_buf();
-    // The kernel's own limit on links in one lookup.
-    for _ in 0..40 {
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                let target = std::fs::read_link(&path)?;
-                path = match path.parent() {
-                    Some(parent) if target.is_relative() => parent.join(target),
-                    _ => target,
-                };
-            }
-            _ => return Ok(path),
-        }
-    }
-    Err(io::Error::other("too many levels of symbolic links"))
 }
 
 /// A connection variable: from the shell, else from an install env file.
@@ -906,19 +799,7 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::*;
-
-    /// A fresh directory under the system temp dir, removed on drop.
-    struct TempDir(crate::test_dir::TestDir);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            Self(crate::test_dir::TestDir::new(&format!("config-{label}")))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
+    use crate::test_dir::TestDir;
 
     fn ambient(pairs: &[(&str, &str)]) -> Ambient {
         Ambient {
@@ -938,9 +819,9 @@ mod tests {
         }
     }
 
-    fn files(dir: &TempDir, name: &str, text: &str) -> EnvFiles {
-        std::fs::write(dir.path().join(name), text).expect("write env file");
-        EnvFiles::read(dir.path())
+    fn files(dir: &TestDir, name: &str, text: &str) -> EnvFiles {
+        std::fs::write(dir.join(name), text).expect("write env file");
+        EnvFiles::read(dir)
     }
 
     // K1: precedence, one rung at a time, each value naming its source.
@@ -957,14 +838,14 @@ mod tests {
 
     #[test]
     fn the_default_url_uses_the_installs_port() {
-        let dir = TempDir::new("port");
+        let dir = TestDir::new("config-port");
         let env_files = files(&dir, "config.env", "API_PORT=8010\n");
         let got = resolve(&Flags::default(), &ambient(&[]), &env_files, None);
         assert_eq!(got.api_url.value, "http://localhost:8010");
         // Where the port is set, so an error or `/doctor api` names it.
         assert_eq!(
             got.api_url.source.to_string(),
-            format!("API_PORT in {}", dir.path().join("config.env").display())
+            format!("API_PORT in {}", dir.join("config.env").display())
         );
         assert!(!got.explicit(), "a port is not an explicit URL");
     }
@@ -982,7 +863,7 @@ mod tests {
 
     #[test]
     fn a_saved_login_beats_the_default_and_is_not_explicit() {
-        let dir = TempDir::new("saved");
+        let dir = TestDir::new("config-saved");
         let env_files = files(&dir, "config.env", "API_PORT=8010\n");
         let profile = saved();
         let got = resolve(&Flags::default(), &ambient(&[]), &env_files, Some(&profile));
@@ -1000,7 +881,7 @@ mod tests {
 
     #[test]
     fn an_env_file_beats_the_saved_login_and_names_its_file() {
-        let dir = TempDir::new("envfile");
+        let dir = TestDir::new("config-envfile");
         let env_files = files(
             &dir,
             ".env.docker",
@@ -1009,7 +890,7 @@ mod tests {
         let profile = saved();
         let got = resolve(&Flags::default(), &ambient(&[]), &env_files, Some(&profile));
         assert_eq!(got.api_url.value, "http://stack:8000");
-        let path = dir.path().join(".env.docker");
+        let path = dir.join(".env.docker");
         assert_eq!(
             got.api_url.source,
             Source::EnvFile {
@@ -1029,7 +910,7 @@ mod tests {
 
     #[test]
     fn the_shell_beats_an_env_file() {
-        let dir = TempDir::new("shell");
+        let dir = TestDir::new("config-shell");
         let env_files = files(
             &dir,
             "config.env",
@@ -1059,7 +940,7 @@ mod tests {
 
     #[test]
     fn token_variables_are_tried_in_order_across_shell_and_files() {
-        let dir = TempDir::new("order");
+        let dir = TestDir::new("config-order");
         // The file holds the first-priority variable, the shell the last.
         let env_files = files(&dir, ".env", "NYMERIA_CLI_API_KEY=nym_cli\n");
         let got = resolve(
@@ -1168,7 +1049,7 @@ mod tests {
 
     #[test]
     fn only_connection_keys_are_taken_from_env_files() {
-        let dir = TempDir::new("keys");
+        let dir = TestDir::new("config-keys");
         let env_files = files(
             &dir,
             "config.env",
@@ -1182,30 +1063,19 @@ mod tests {
 
     #[test]
     fn a_later_env_file_wins_and_a_blank_never_replaces_a_value() {
-        let dir = TempDir::new("later");
-        std::fs::write(
-            dir.path().join(".env"),
-            "API_PORT=1111\nNYMERIA_API_KEY=nym_a\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join("config.env"),
-            "API_PORT=2222\nNYMERIA_API_KEY=\n",
-        )
-        .unwrap();
-        let env_files = EnvFiles::read(dir.path());
+        let dir = TestDir::new("config-later");
+        std::fs::write(dir.join(".env"), "API_PORT=1111\nNYMERIA_API_KEY=nym_a\n").unwrap();
+        std::fs::write(dir.join("config.env"), "API_PORT=2222\nNYMERIA_API_KEY=\n").unwrap();
+        let env_files = EnvFiles::read(&dir);
         assert_eq!(env_files.get("API_PORT").unwrap().value, "2222");
         assert_eq!(env_files.get("NYMERIA_API_KEY").unwrap().value, "nym_a");
     }
 
     #[test]
     fn a_root_without_env_files_reads_nothing() {
-        let dir = TempDir::new("empty");
-        assert_eq!(EnvFiles::read(dir.path()), EnvFiles::default());
-        assert_eq!(
-            EnvFiles::read(&dir.path().join("missing")),
-            EnvFiles::default()
-        );
+        let dir = TestDir::new("config-empty");
+        assert_eq!(EnvFiles::read(&dir), EnvFiles::default());
+        assert_eq!(EnvFiles::read(&dir.join("missing")), EnvFiles::default());
     }
 
     #[test]
@@ -1325,8 +1195,8 @@ mod tests {
 
     #[test]
     fn load_reads_what_the_python_client_wrote() {
-        let dir = TempDir::new("load");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-load");
+        let path = dir.join("cli.json");
         std::fs::write(&path, PYTHON_WRITTEN).unwrap();
         let config = CliConfig::load(&path);
         assert_eq!(config.active_profile.as_deref(), Some("default"));
@@ -1353,8 +1223,8 @@ mod tests {
 
     #[test]
     fn load_recovers_to_empty() {
-        let dir = TempDir::new("recover");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-recover");
+        let path = dir.join("cli.json");
         for text in [
             "not json",
             "[1]",
@@ -1366,16 +1236,13 @@ mod tests {
             assert!(config.profiles.is_empty(), "{text}");
             assert!(config.local_auto_login, "{text}");
         }
-        assert_eq!(
-            CliConfig::load(&dir.path().join("missing.json")).active(),
-            None
-        );
+        assert_eq!(CliConfig::load(&dir.join("missing.json")).active(), None);
     }
 
     #[test]
     fn an_active_profile_that_does_not_exist_is_none() {
-        let dir = TempDir::new("dangling");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-dangling");
+        let path = dir.join("cli.json");
         std::fs::write(
             &path,
             r#"{"version": 1, "active_profile": "gone", "profiles": {}, "local_auto_login": false}"#,
@@ -1396,8 +1263,8 @@ mod tests {
 
     #[test]
     fn save_keeps_everything_it_does_not_own() {
-        let dir = TempDir::new("save");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-save");
+        let path = dir.join("cli.json");
         std::fs::write(
             &path,
             PYTHON_WRITTEN.replace(
@@ -1453,8 +1320,8 @@ mod tests {
 
     #[test]
     fn save_creates_a_private_file_and_directory() {
-        let dir = TempDir::new("create");
-        let path = dir.path().join("nested").join("cli.json");
+        let dir = TestDir::new("config-create");
+        let path = dir.join("nested").join("cli.json");
         save_active_profile(&path, &new_profile()).unwrap();
         let config = CliConfig::load(&path);
         assert_eq!(config.active().unwrap().api_url, "http://localhost:8010");
@@ -1504,8 +1371,8 @@ mod tests {
     #[test]
     fn save_replaces_a_wider_file_with_a_private_one() {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = TempDir::new("mode");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-mode");
+        let path = dir.join("cli.json");
         std::fs::write(&path, PYTHON_WRITTEN).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         save_active_profile(&path, &new_profile()).unwrap();
@@ -1525,11 +1392,11 @@ mod tests {
         let open = |p: &Path| {
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
-        let dir = TempDir::new("close-home");
+        let dir = TestDir::new("config-close-home");
 
         // A directory another program made open is closed by a login, and
         // again by a logout and a change of the look.
-        let home = dir.path().join(".nymeria");
+        let home = dir.join(".nymeria");
         std::fs::create_dir(&home).unwrap();
         let path = home.join("cli.json");
         open(&home);
@@ -1543,7 +1410,7 @@ mod tests {
         assert_eq!(mode(&home), 0o700, "after a logout");
 
         // A link: the directory it names is closed, and the link stays.
-        let moved = dir.path().join("moved");
+        let moved = dir.join("moved");
         std::fs::rename(&home, &moved).unwrap();
         symlink(&moved, &home).unwrap();
         open(&moved);
@@ -1553,7 +1420,7 @@ mod tests {
 
         // A linked file: its own `.nymeria` is closed, not the directory
         // the file lies in.
-        let dotfiles = dir.path().join("dotfiles");
+        let dotfiles = dir.join("dotfiles");
         std::fs::create_dir(&dotfiles).unwrap();
         std::fs::rename(moved.join("cli.json"), dotfiles.join("cli.json")).unwrap();
         symlink(dotfiles.join("cli.json"), moved.join("cli.json")).unwrap();
@@ -1573,8 +1440,8 @@ mod tests {
 
     #[test]
     fn save_refuses_a_file_it_does_not_understand() {
-        let dir = TempDir::new("refuse");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-refuse");
+        let path = dir.join("cli.json");
         for text in ["not json", r#"{"version": 2, "profiles": {"x": 1}}"#, "[]"] {
             std::fs::write(&path, text).unwrap();
             let error = save_active_profile(&path, &new_profile()).unwrap_err();
@@ -1590,8 +1457,8 @@ mod tests {
 
     #[test]
     fn a_login_saves_into_a_file_the_python_look_savers_wrote_without_a_version() {
-        let dir = TempDir::new("versionless");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-versionless");
+        let path = dir.join("cli.json");
         std::fs::write(&path, r##"{"theme": {"accent": "#88c0d0"}}"##).unwrap();
         save_active_profile(&path, &new_profile()).expect("saved");
         let written: Value =
@@ -1605,8 +1472,8 @@ mod tests {
     #[test]
     fn sign_out_removes_the_active_login_and_local_sign_in_and_keeps_the_rest() {
         // O1, O3.
-        let dir = TempDir::new("sign-out");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-sign-out");
+        let path = dir.join("cli.json");
         std::fs::write(
             &path,
             r##"{"version": 1, "active_profile": "work", "profiles": {"work": {"api_url": "https://w.example", "api_key": "nym_work", "user_id": "sam"}, "home": {"api_url": "http://localhost:8000", "api_key": "nym_home"}}, "theme": {"accent": "#88c0d0"}}"##,
@@ -1655,8 +1522,8 @@ mod tests {
     fn sign_out_removes_the_login_it_names_when_the_active_name_is_padded() {
         // O1: the active name is read trimmed, as the Python client's
         // `remove_active_profile_token` pops it.
-        let dir = TempDir::new("sign-out-padded");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-sign-out-padded");
+        let path = dir.join("cli.json");
         std::fs::write(
             &path,
             r#"{"version": 1, "active_profile": " work ", "profiles": {"work": {"api_url": "https://w.example", "api_key": "nym_work"}}}"#,
@@ -1675,12 +1542,12 @@ mod tests {
     #[test]
     fn a_linked_file_stays_a_link_and_its_target_is_written() {
         // A `cli.json` kept elsewhere (dotfiles) and linked in.
-        let dir = TempDir::new("linked");
-        let dotfiles = dir.path().join("dotfiles");
+        let dir = TestDir::new("config-linked");
+        let dotfiles = dir.join("dotfiles");
         std::fs::create_dir(&dotfiles).unwrap();
         let target = dotfiles.join("cli.json");
         std::fs::write(&target, r##"{"theme": {"accent": "#88c0d0"}}"##).unwrap();
-        let home = dir.path().join("home");
+        let home = dir.join("home");
         std::fs::create_dir(&home).unwrap();
         // A relative link to a relative link: both are followed.
         std::os::unix::fs::symlink("../dotfiles/cli.json", home.join("real.json")).unwrap();
@@ -1703,14 +1570,14 @@ mod tests {
         assert_eq!(CliConfig::load(&path).active().unwrap().api_key, "nym_new");
 
         // A link to nothing yet: the file is made where it points.
-        let fresh = dir.path().join("fresh.json");
+        let fresh = dir.join("fresh.json");
         std::os::unix::fs::symlink(dotfiles.join("new.json"), &fresh).unwrap();
         save_status_bar(&fresh, &layout_of(None, &["model"], None)).expect("saved");
         assert!(kind(&fresh).is_symlink());
         assert!(dotfiles.join("new.json").is_file());
 
         // A loop is an error, not a hang, and nothing is written.
-        let looped = dir.path().join("loop.json");
+        let looped = dir.join("loop.json");
         std::os::unix::fs::symlink("loop.json", &looped).unwrap();
         assert!(matches!(
             save_active_profile(&looped, &new_profile()),
@@ -1722,46 +1589,41 @@ mod tests {
     fn a_write_never_takes_over_a_temporary_file_it_did_not_make() {
         // A crash can leave `.cli.json.<pid>-0.tmp`; a later write in a
         // process with the same id must not unlink or reuse it.
-        let dir = TempDir::new("leftover");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-leftover");
+        let path = dir.join("cli.json");
         let pid = std::process::id();
         let others = [
             format!(".cli.json.{pid}.tmp"),
             format!(".cli.json.{pid}-0.tmp"),
         ];
         for name in &others {
-            std::fs::write(dir.path().join(name), "another writer's").unwrap();
+            std::fs::write(dir.join(name), "another writer's").unwrap();
         }
         save_active_profile(&path, &new_profile()).expect("saved");
         for name in &others {
             assert_eq!(
-                std::fs::read_to_string(dir.path().join(name)).unwrap(),
+                std::fs::read_to_string(dir.join(name)).unwrap(),
                 "another writer's",
                 "{name}"
             );
         }
-        let mut names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
         let mut expected = vec!["cli.json".to_owned()];
         expected.extend(others.iter().cloned());
         expected.sort();
-        assert_eq!(names, expected, "this write left nothing of its own");
+        assert_eq!(dir.names(), expected, "this write left nothing of its own");
         // A failed rename removes the write's own temporary file.
-        let blocked = dir.path().join("blocked");
+        let blocked = dir.join("blocked");
         std::fs::create_dir_all(blocked.join("full")).unwrap();
         assert!(write_private(&blocked, b"{}").is_err());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
     }
 
     #[test]
     fn a_look_change_racing_a_logout_never_undoes_it_or_misreports() {
         // `/logout` writes on its own thread while the loop may save a
         // look change. Every answer must match the file.
-        let dir = TempDir::new("race");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-race");
+        let path = dir.join("cli.json");
         for round in 0..300 {
             save_active_profile(&path, &new_profile()).expect("a fresh login");
             let barrier = std::sync::Barrier::new(2);
@@ -1832,8 +1694,8 @@ mod tests {
 
     #[test]
     fn status_bar_reads_what_the_python_client_wrote() {
-        let dir = TempDir::new("bar-load");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-bar-load");
+        let path = dir.join("cli.json");
         std::fs::write(&path, PYTHON_STATUS_BAR).unwrap();
         assert_eq!(
             load_status_bar(&path),
@@ -1853,8 +1715,8 @@ mod tests {
 
     #[test]
     fn status_bar_round_trips_in_the_python_shape() {
-        let dir = TempDir::new("bar-trip");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-bar-trip");
+        let path = dir.join("cli.json");
         std::fs::write(&path, PYTHON_STATUS_BAR).unwrap();
         save_status_bar(&path, &load_status_bar(&path)).unwrap();
 
@@ -1893,8 +1755,8 @@ mod tests {
 
     #[test]
     fn the_leave_choice_is_a_key_of_its_own_beside_the_python_clients() {
-        let dir = TempDir::new("leave-choice");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-leave-choice");
+        let path = dir.join("cli.json");
         assert_eq!(load_leave_choice(&path), None, "no file");
         std::fs::write(&path, PYTHON_STATUS_BAR).unwrap();
         let before: Value = serde_json::from_str(PYTHON_STATUS_BAR).unwrap();
@@ -1918,8 +1780,8 @@ mod tests {
 
     #[test]
     fn the_default_layout_removes_the_section_and_defaults_are_left_out() {
-        let dir = TempDir::new("bar-default");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-bar-default");
+        let path = dir.join("cli.json");
         std::fs::write(&path, PYTHON_STATUS_BAR).unwrap();
         save_status_bar(&path, &layout_of(None, &[], Some(&["tps"]))).unwrap();
         let written: Value =
@@ -1940,8 +1802,8 @@ mod tests {
 
     #[test]
     fn status_bar_saves_into_a_file_without_a_version_or_no_file() {
-        let dir = TempDir::new("bar-versionless");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-bar-versionless");
+        let path = dir.join("cli.json");
         // What the Python client's /theme leaves before any login.
         std::fs::write(&path, "{\n  \"theme\": {\"accent\": \"#88c0d0\"}\n}\n").unwrap();
         let layout = layout_of(Some(&["model"]), &[], None);
@@ -1954,7 +1816,7 @@ mod tests {
         save_active_profile(&path, &new_profile()).unwrap();
         assert_eq!(load_status_bar(&path), layout, "a login keeps the layout");
 
-        let fresh = dir.path().join("new").join("cli.json");
+        let fresh = dir.join("new").join("cli.json");
         save_status_bar(&fresh, &layout).unwrap();
         assert_eq!(load_status_bar(&fresh), layout);
         #[cfg(unix)]
@@ -1967,8 +1829,8 @@ mod tests {
 
     #[test]
     fn status_bar_save_refuses_a_file_it_does_not_understand() {
-        let dir = TempDir::new("bar-refuse");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-bar-refuse");
+        let path = dir.join("cli.json");
         let layout = layout_of(Some(&["model"]), &[], None);
         for text in [
             "not json",
@@ -1989,8 +1851,8 @@ mod tests {
 
     #[test]
     fn status_bar_load_reads_any_object_and_recovers_to_the_default() {
-        let dir = TempDir::new("bar-recover");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-bar-recover");
+        let path = dir.join("cli.json");
         let cases = [
             // The Python client reads the section whatever the version says.
             (
@@ -2015,7 +1877,7 @@ mod tests {
             assert_eq!(load_status_bar(&path), expected, "{text}");
         }
         assert_eq!(
-            load_status_bar(&dir.path().join("missing.json")),
+            load_status_bar(&dir.join("missing.json")),
             StatusBarLayout::default()
         );
     }
@@ -2037,8 +1899,8 @@ mod tests {
     #[test]
     fn the_look_reads_what_the_python_client_wrote() {
         // F1.
-        let dir = TempDir::new("look-load");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-look-load");
+        let path = dir.join("cli.json");
         std::fs::write(&path, PYTHON_LOOK).unwrap();
         let look = load_appearance(&path);
         assert_eq!(
@@ -2072,8 +1934,8 @@ mod tests {
     #[test]
     fn a_look_change_rewrites_its_own_section_and_keeps_the_rest() {
         // F2.
-        let dir = TempDir::new("look-save");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-look-save");
+        let path = dir.join("cli.json");
         std::fs::write(&path, PYTHON_LOOK).unwrap();
         let saved = save_appearance(
             &path,
@@ -2134,8 +1996,8 @@ mod tests {
     #[test]
     fn a_look_change_starts_from_the_file_as_it_is_now() {
         // F2: what the other client saved since launch is kept.
-        let dir = TempDir::new("look-reread");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-look-reread");
+        let path = dir.join("cli.json");
         std::fs::write(
             &path,
             r##"{"tool_icon": "⊛", "theme": {"tool": "#010203"}}"##,
@@ -2153,7 +2015,7 @@ mod tests {
         assert_eq!(saved.colors.len(), 2, "{saved:?}");
         assert_eq!(written(&path)["version"], 1);
 
-        let fresh = dir.path().join("new").join("cli.json");
+        let fresh = dir.join("new").join("cli.json");
         save_appearance(&fresh, &AppearanceEdit::SetToolIcon("✦".to_owned())).unwrap();
         assert_eq!(
             written(&fresh),
@@ -2164,8 +2026,8 @@ mod tests {
     #[test]
     fn a_look_change_refuses_a_file_it_does_not_understand() {
         // F3.
-        let dir = TempDir::new("look-refuse");
-        let path = dir.path().join("cli.json");
+        let dir = TestDir::new("config-look-refuse");
+        let path = dir.join("cli.json");
         for text in [
             "not json",
             "[]",

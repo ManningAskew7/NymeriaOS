@@ -1,12 +1,12 @@
-//! The live region (m2 plan, Slice R item 2): tail, one blank row, status
-//! bar, composer, rows below, in that order; when it does not fit, the tail
+//! The live region (`PLAN.md` 4.3): tail, one blank row, status bar,
+//! composer, rows below, in that order; when it does not fit, the tail
 //! gives way first (its last rows under an "N rows above" row), then the
 //! rows below from the bottom, then composer text rows down to the caret's;
 //! never more rows than the capacity, none wider than the width, the caret
-//! always on a returned row. A panel under the composer (plan m3, lane R
-//! item 5) is rendered at `panel_room` rows: it gets what the composer and
-//! the under bar leave, gives way before them by its own order (the
-//! selected row last), and the tail gives way before it.
+//! always on a returned row. A panel under the composer is rendered at
+//! `panel_room` rows (D92): it gets what the composer and the under bar
+//! leave, gives way before them by its own order (the selected row last),
+//! and the tail gives way before it.
 //!
 //! Failures are not persisted: a real regression becomes a named test.
 

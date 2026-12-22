@@ -41,6 +41,24 @@ pub fn prefix_fitting(text: &str, max_width: usize) -> (&str, usize) {
     (text, used)
 }
 
+/// What marks a cut.
+pub const ELLIPSIS: &str = "...";
+
+/// `text` when it fits in `max_width` columns, else cut to them ending in
+/// `...` (cut bare at three columns or fewer). A width of 0 counts as 1.
+#[must_use]
+pub fn truncate(text: &str, max_width: usize) -> String {
+    let max_width = max_width.max(1);
+    if width(text) <= max_width {
+        return text.to_owned();
+    }
+    if max_width <= ELLIPSIS.len() {
+        return prefix_fitting(text, max_width).0.to_owned();
+    }
+    let (kept, _) = prefix_fitting(text, max_width - ELLIPSIS.len());
+    format!("{}{ELLIPSIS}", kept.trim_end())
+}
+
 /// `1234567` as `1,234,567`.
 #[must_use]
 pub fn grouped(value: i64) -> String {
@@ -152,8 +170,15 @@ pub fn sanitize(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// A thread's id as it is shown: its first 8 characters.
+#[must_use]
+pub fn short_id(thread_id: &str) -> String {
+    thread_id.chars().take(8).collect()
+}
+
 /// Server text as one clean line: [`sanitize`]d, every run of white space
-/// (line breaks and tabs included) one space, none at the ends.
+/// (line breaks and tabs included) one space, none at the ends (Python's
+/// `" ".join(text.split())`).
 #[must_use]
 pub fn one_line(text: &str) -> String {
     sanitize(text)
@@ -312,6 +337,20 @@ mod tests {
         );
         assert_eq!(prefix_fitting("e\u{301}x", 1), ("e\u{301}", 1));
         assert_eq!(prefix_fitting("abc", 0), ("", 0));
+    }
+
+    #[test]
+    fn truncate_ends_in_an_ellipsis_and_counts_columns() {
+        assert_eq!(truncate("hello", 5), "hello");
+        assert_eq!(truncate("hello world", 8), "hello...");
+        assert_eq!(
+            truncate("hello world", 9),
+            "hello...",
+            "the space is trimmed"
+        );
+        assert_eq!(truncate("hello", 3), "hel", "no room for an ellipsis");
+        assert_eq!(truncate("日本語です", 7), "日本...");
+        assert_eq!(truncate("abc", 0), "a", "a width of 0 counts as 1");
     }
 
     #[test]
@@ -499,5 +538,20 @@ mod tests {
         assert!(!is_safe_link_target("https://"));
         assert!(!is_safe_link_target("https://a\u{1b}]8;;evil"));
         assert!(!is_safe_link_target("https://a b"));
+    }
+
+    #[test]
+    fn one_line_folds_whitespace_and_drops_controls() {
+        assert_eq!(
+            one_line("  a\n\tb  \u{1b}[31mc "),
+            "a b c",
+            "a whole escape sequence goes"
+        );
+        assert_eq!(
+            one_line("a\rb\u{2028}c"),
+            "a b c",
+            "CR and U+2028 break like a line feed"
+        );
+        assert_eq!(one_line(" \n "), "");
     }
 }

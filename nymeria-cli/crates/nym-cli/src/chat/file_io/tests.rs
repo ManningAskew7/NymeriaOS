@@ -10,30 +10,6 @@ use super::*;
 use crate::export::{ExportArgs, Format};
 use crate::test_dir::TestDir;
 
-/// A scratch directory, removed when the test lets go of it.
-struct Scratch(TestDir);
-
-impl Scratch {
-    fn new(label: &str) -> Self {
-        Self(TestDir::new(&format!("file-io-{label}")))
-    }
-
-    fn names(&self) -> Vec<String> {
-        let mut names: Vec<String> = std::fs::read_dir(&self.0)
-            .expect("listed")
-            .map(|entry| {
-                entry
-                    .expect("an entry")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .collect();
-        names.sort();
-        names
-    }
-}
-
 fn client(backend: &MockBackend) -> Client {
     let mut config = ClientConfig::new(backend.base_url());
     config.token = Some("nym_test".to_owned());
@@ -76,8 +52,8 @@ fn history_backend() -> MockBackend {
 #[tokio::test]
 async fn an_export_writes_the_thread_and_never_over_a_file_unasked() {
     let backend = history_backend();
-    let scratch = Scratch::new("export");
-    let dest = scratch.0.join("trip.json");
+    let scratch = TestDir::new("file-io-export");
+    let dest = scratch.join("trip.json");
     let Saved { said, path } = export(
         client(&backend),
         export_to(&dest, Format::Json, false),
@@ -146,8 +122,8 @@ async fn an_export_whose_history_cannot_be_read_writes_nothing() {
         Reply::json(404, r#"{"detail": "gone"}"#),
     );
     backend.respond("GET", "/threads", Reply::json(200, r#"{"threads": []}"#));
-    let scratch = Scratch::new("export-fail");
-    let dest = scratch.0.join("x.json");
+    let scratch = TestDir::new("file-io-export-fail");
+    let dest = scratch.join("x.json");
     let failed = export(
         client(&backend),
         export_to(&dest, Format::Json, false),
@@ -166,8 +142,8 @@ async fn an_export_whose_history_cannot_be_read_writes_nothing() {
 async fn an_import_reads_the_named_file_and_claims_a_thread_under_its_title() {
     let backend = MockBackend::start();
     backend.respond("POST", "/threads/*/claim", Reply::json(200, "{}"));
-    let scratch = Scratch::new("import");
-    let file = scratch.0.join("trip.json");
+    let scratch = TestDir::new("file-io-import");
+    let file = scratch.join("trip.json");
     std::fs::write(
         &file,
         r#"{"title": "Trip", "messages": [{"role": "user", "content": "secret plans"}, {"role": "ai"}]}"#,
@@ -196,7 +172,7 @@ async fn an_import_reads_the_named_file_and_claims_a_thread_under_its_title() {
         "only the title goes"
     );
 
-    let missing = scratch.0.join("nope.json");
+    let missing = scratch.join("nope.json");
     let refused = import(
         client(&backend),
         missing.to_string_lossy().into_owned(),
@@ -214,7 +190,7 @@ async fn an_import_reads_the_named_file_and_claims_a_thread_under_its_title() {
         client(&backend),
         "~/trip.json".to_owned(),
         "0000abce".to_owned(),
-        Some(scratch.0.to_path_buf()),
+        Some(scratch.to_path_buf()),
     )
     .await;
     assert!(found.is_ok(), "{found:?}");
@@ -237,10 +213,10 @@ async fn a_download_is_saved_under_a_safe_name_in_the_place_asked() {
         "/workspace/download",
         Reply::raw(200, "application/pdf", b"%PDF-1.7 tiny".to_vec()),
     );
-    let scratch = Scratch::new("download");
+    let scratch = TestDir::new("file-io-download");
     let said = download(
         client(&backend),
-        download_to(&scratch.0, "../../.profile", false),
+        download_to(&scratch, "../../.profile", false),
         None,
     )
     .await
@@ -251,10 +227,10 @@ async fn a_download_is_saved_under_a_safe_name_in_the_place_asked() {
         "one safe component, no dot file"
     );
     assert_eq!(
-        std::fs::read(scratch.0.join("profile")).unwrap(),
+        std::fs::read(scratch.join("profile")).unwrap(),
         b"%PDF-1.7 tiny"
     );
-    let saved = scratch.0.join("profile");
+    let saved = scratch.join("profile");
     assert_eq!(
         said,
         Saved {
@@ -271,7 +247,7 @@ async fn a_download_is_saved_under_a_safe_name_in_the_place_asked() {
     let asked = backend.requests().len();
     let refused = download(
         client(&backend),
-        download_to(&scratch.0, "profile", false),
+        download_to(&scratch, "profile", false),
         None,
     )
     .await
@@ -280,7 +256,7 @@ async fn a_download_is_saved_under_a_safe_name_in_the_place_asked() {
     assert_eq!(backend.requests().len(), asked, "nothing was asked for");
     download(
         client(&backend),
-        download_to(&scratch.0, "profile", true),
+        download_to(&scratch, "profile", true),
         None,
     )
     .await
@@ -296,10 +272,10 @@ async fn a_refused_or_oversized_download_leaves_nothing_behind() {
         "/workspace/download",
         Reply::json(404, r#"{"detail": "File not found"}"#),
     );
-    let scratch = Scratch::new("download-fail");
+    let scratch = TestDir::new("file-io-download-fail");
     let refused = download(
         client(&backend),
-        download_to(&scratch.0, "report.pdf", false),
+        download_to(&scratch, "report.pdf", false),
         None,
     )
     .await
@@ -321,7 +297,7 @@ async fn a_refused_or_oversized_download_leaves_nothing_behind() {
     );
     let refused = download(
         client(&backend),
-        download_to(&scratch.0, "big.bin", false),
+        download_to(&scratch, "big.bin", false),
         None,
     )
     .await
@@ -352,7 +328,7 @@ async fn the_files_are_written_off_the_sessions_thread() {
     // its keys and frames. The test's runtime is that one thread too.
     const BIG: usize = 4 << 20;
     const SPARE: u64 = 256 << 10;
-    let scratch = Scratch::new("off-thread");
+    let scratch = TestDir::new("file-io-off-thread");
     let backend = MockBackend::start();
     let message = json!({"role": "user", "content": "x".repeat(BIG)});
     backend.respond(
@@ -372,7 +348,7 @@ async fn the_files_are_written_off_the_sessions_thread() {
     );
 
     let before = written_by_this_thread();
-    let dest = scratch.0.join("big.json");
+    let dest = scratch.join("big.json");
     export(
         client(&backend),
         export_to(&dest, Format::Json, false),
@@ -387,14 +363,14 @@ async fn the_files_are_written_off_the_sessions_thread() {
     let before = written_by_this_thread();
     download(
         client(&backend),
-        download_to(&scratch.0, "big.bin", false),
+        download_to(&scratch, "big.bin", false),
         None,
     )
     .await
     .expect("downloaded");
     let by_download = written_by_this_thread() - before;
     assert_eq!(
-        std::fs::metadata(scratch.0.join("big.bin")).unwrap().len(),
+        std::fs::metadata(scratch.join("big.bin")).unwrap().len(),
         BIG as u64
     );
     assert!(
