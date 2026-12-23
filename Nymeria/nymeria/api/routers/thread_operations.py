@@ -226,9 +226,10 @@ def create_thread_operations_router(
         attachments are likely compatible and provides warnings plus force-send guidance.
         Ownership is still enforced — the effective provider/model can leak which
         upstream a thread is configured to use, so a guess-the-thread-id probe must
-        be denied.
+        be denied. A check only reads, so it never claims: a client asks about a
+        thread that does not exist until its first message is sent.
         """
-        require_thread_access_fn(user, thread_id)
+        require_thread_access_fn(user, thread_id, claim=False)
         from ...config.model_capabilities import (
             evaluate_attachment_compatibility,
             get_attachment_limits,

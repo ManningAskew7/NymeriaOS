@@ -24,6 +24,7 @@ from ...core.thread_classification import (
 from ...core.thread_deletion import ThreadDeletionBusy, cascade_delete_thread
 from ...core.turn_stream_buffer import get_turn_stream_registry
 from ..schemas.threads import (
+    AccountOverviewResponse,
     ThreadBranchRequest,
     ThreadBranchResponse,
     ThreadClaimRequest,
@@ -36,6 +37,7 @@ from ..schemas.threads import (
     ThreadTurnStatus,
 )
 from ..thread_overview import (
+    build_account_overview,
     build_thread_overview,
     is_thread_processing,
     resolve_display_platform,
@@ -262,6 +264,27 @@ def create_threads_router(
 ) -> APIRouter:
     """Create the thread read/list/metadata/lifecycle router."""
     router = APIRouter(tags=["Threads"])
+
+    @router.get("/overview", response_model=AccountOverviewResponse)
+    async def get_account_overview(
+        user_id: str = Depends(authed_user_id),
+        user: AuthenticatedUser = Depends(verify_api_key),
+    ):
+        """
+        Get what a client shows while no thread is open.
+
+        The account-wide twin of /threads/{id}/overview, in the same section
+        shapes: what a new thread would start with (model, tools, skills), the
+        user's threads, TODOs and triggers as a whole, and the questions a new
+        thread asks. Read-only; it never creates or claims a thread.
+        """
+        return await run_in_threadpool(
+            build_account_overview,
+            agent=get_agent_fn(),
+            settings=get_settings_fn(),
+            user=user,
+            user_id=user_id,
+        )
 
     @router.get(
         "/threads/{thread_id}/overview",

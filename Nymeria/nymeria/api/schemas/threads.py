@@ -71,6 +71,21 @@ class ThreadOverviewResponse(BaseModel):
     section_errors: dict[str, str] = Field(default_factory=dict)
 
 
+class AccountOverviewResponse(BaseModel):
+    """What a client shows while no thread is open (``GET /overview``)."""
+
+    backend: dict[str, Any]
+    llm: dict[str, Any]
+    tools: dict[str, Any]
+    skills: dict[str, Any]
+    threads: dict[str, Any]
+    todos: dict[str, Any]
+    triggers: dict[str, Any]
+    user: dict[str, Any]
+    starters: list[dict[str, str]]
+    section_errors: dict[str, str] = Field(default_factory=dict)
+
+
 class ThreadBranchRequest(BaseModel):
     """Request model for creating a branch from an existing thread."""
 

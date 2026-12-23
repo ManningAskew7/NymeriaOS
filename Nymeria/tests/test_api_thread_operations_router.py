@@ -171,6 +171,24 @@ def test_attachment_validation_does_not_leak_other_users_thread_model(
     assert response.json()["detail"] == "Not found"
 
 
+def test_attachment_validation_creates_no_thread(tmp_path: Path, api_client_builder):
+    """A client checks attachments before the first message, when its thread
+    does not exist yet: the check answers and the thread still does not."""
+    client, agent, token = _client(tmp_path, api_client_builder)
+
+    response = client.post(
+        "/threads/not-started-yet/attachments/validate",
+        headers=api_client_builder.auth(token),
+        json={"attachments": []},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["compatible"] is True
+    assert agent.accounts_repo.get_thread_owner("not-started-yet") is None
+    listed = client.get("/threads?owned_only=true", headers=api_client_builder.auth(token))
+    assert listed.json()["threads"] == []
+
+
 def test_compact_route_runs_under_authenticated_user(tmp_path: Path, api_client_builder):
     client, agent, token = _client(tmp_path, api_client_builder)
     thread_id = "thread-compact"

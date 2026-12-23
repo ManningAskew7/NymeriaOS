@@ -798,6 +798,15 @@ class NymeriaAPIClient:
         """Get token usage and context stats for a thread."""
         return await self._get(f"/threads/{_path_param(thread_id)}/context", act_as=user_id)
 
+    async def get_account_overview(self, user_id: Optional[str] = None) -> Optional[dict]:
+        """Get what a client shows while no thread is open (None: older backend)."""
+        try:
+            return await self._get("/overview", act_as=user_id)
+        except httpx.HTTPStatusError as e:
+            if e.response.status_code == 404:
+                return None
+            raise
+
     async def get_thread_overview(
         self, thread_id: str, user_id: Optional[str] = None
     ) -> Optional[dict]:

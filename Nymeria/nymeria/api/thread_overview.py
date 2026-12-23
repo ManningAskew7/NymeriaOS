@@ -1,4 +1,4 @@
-"""Resolved per-thread overview read model for headers and dashboards."""
+"""Resolved overview read models for headers and dashboards: one thread, or the account."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .. import __version__
 from ..config.model_capabilities import (
     ANTHROPIC_ADAPTIVE_THINKING_MIN_VERSION,
     anthropic_generation_at_least,
@@ -27,6 +28,7 @@ from ..core.thread_classification import (
 )
 from ..cliproxy.catalog import cliproxy_channel_label
 from ..core.thread_config import ThreadConfig
+from ..core.thread_starters import THREAD_STARTERS
 from ..core.time_utils import ensure_aware_utc, utc_now
 from ..tools import SEED_TOOLS, CATALOG_TOOLS
 from ..vendor.react_agent.cliproxy import looks_like_cliproxy_url
@@ -192,6 +194,91 @@ def build_thread_overview(
             "role": user.role,
         },
         "section_errors": section_errors,
+    }
+
+
+def build_account_overview(
+    *,
+    agent: Any,
+    settings: Any,
+    user: AuthenticatedUser,
+    user_id: str,
+) -> dict[str, Any]:
+    """What a client shows while no thread is open: the account as a whole.
+
+    The thread-less twin of :func:`build_thread_overview`, in the SAME section
+    shapes so a client reads both with one parser. ``llm``, ``tools`` and
+    ``skills`` are what a new thread would start with (no thread config, so
+    the global defaults); ``threads``, ``todos`` and ``triggers`` cover every
+    thread the user owns. Reads only: nothing here names a thread, so nothing
+    can claim one.
+    """
+    section_errors: dict[str, str] = {}
+
+    def section(name: str, defaults: dict[str, Any], build: Any) -> dict[str, Any]:
+        try:
+            return build()
+        except Exception as exc:  # noqa: BLE001 - overview is best-effort.
+            section_errors[name] = str(exc) or exc.__class__.__name__
+            logger.warning(
+                "Failed to build account overview section %s for %s: %s", name, user_id, exc
+            )
+            return defaults
+
+    # An unsaved config under no id: every resolver below reads "" as "no
+    # thread", which is the global default this page describes.
+    fresh = ThreadConfig(thread_id="")
+    return {
+        "backend": {"version": __version__},
+        "llm": section(
+            "llm",
+            _llm_defaults(settings, {}),
+            lambda: _llm_section(agent, settings, "", None),
+        ),
+        "tools": section(
+            "tools",
+            _tools_defaults(fresh),
+            lambda: _tools_section(
+                agent=agent,
+                user=user,
+                user_id=user_id,
+                thread_id="",
+                tc=fresh,
+                visible_callables=_visible_callable_threads(agent, user_id, "", fresh),
+                runtime={},
+            ),
+        ),
+        "skills": section(
+            "skills", _skills_defaults(fresh), lambda: _skills_section(agent, user_id, fresh)
+        ),
+        "threads": section(
+            "threads",
+            {"total_count": 0, "working_count": 0},
+            lambda: _threads_section(agent, user_id),
+        ),
+        "todos": section(
+            "todos", _todos_defaults(), lambda: _todos_section(agent, settings, user_id, None)
+        ),
+        "triggers": section(
+            "triggers",
+            _triggers_defaults(),
+            lambda: _triggers_section(agent, settings, user_id, None),
+        ),
+        "user": {
+            "id": user.id,
+            "display_name": user.display_name,
+            "role": user.role,
+        },
+        "starters": [starter._asdict() for starter in THREAD_STARTERS],
+        "section_errors": section_errors,
+    }
+
+
+def _threads_section(agent: Any, user_id: str) -> dict[str, Any]:
+    owned = agent.accounts_repo.list_threads_for_user(user_id)
+    return {
+        "total_count": len(owned),
+        "working_count": sum(1 for thread_id in owned if is_thread_processing(agent, thread_id)),
     }
 
 
@@ -1044,14 +1131,21 @@ def _todos_defaults() -> dict[str, Any]:
     }
 
 
-def _todos_section(agent: Any, settings: Any, user_id: str, thread_id: str) -> dict[str, Any]:
+def _todos_section(
+    agent: Any, settings: Any, user_id: str, thread_id: str | None
+) -> dict[str, Any]:
+    """TODO figures of one thread, or of all the user's threads (``None``)."""
     manager = getattr(agent, "todo_manager", None)
     if manager is None:
         from ..core.todo_manager import TodoManager
 
         manager = TodoManager(settings.data_dir)
     todo_list = manager.get_todos(user_id)
-    items = [item for item in getattr(todo_list, "items", []) if item.thread_id == thread_id]
+    items = [
+        item
+        for item in getattr(todo_list, "items", [])
+        if thread_id is None or item.thread_id == thread_id
+    ]
     active = [item for item in items if _status_value(item) != "done"]
     scheduled = [item for item in items if getattr(item, "scheduled_for", None)]
     next_item = min(
@@ -1101,13 +1195,20 @@ def _triggers_defaults() -> dict[str, Any]:
     }
 
 
-def _triggers_section(agent: Any, settings: Any, user_id: str, thread_id: str) -> dict[str, Any]:
+def _triggers_section(
+    agent: Any, settings: Any, user_id: str, thread_id: str | None
+) -> dict[str, Any]:
+    """Trigger figures of one thread, or of all the user's threads (``None``)."""
     manager = getattr(agent, "trigger_manager", None)
     if manager is None:
         from ..core.trigger_manager import TriggerManager
 
         manager = TriggerManager(settings.data_dir)
-    triggers = [trigger for trigger in manager.get_triggers(user_id) if trigger.thread_id == thread_id]
+    triggers = [
+        trigger
+        for trigger in manager.get_triggers(user_id)
+        if thread_id is None or trigger.thread_id == thread_id
+    ]
     enabled = [trigger for trigger in triggers if trigger.enabled]
     summaries = [
         {

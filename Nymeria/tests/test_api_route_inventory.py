@@ -169,6 +169,7 @@ EXPECTED_ROUTES = [
     ('/notifications/read-all', ('POST',)),
     ('/notifications/{notification_id}', ('DELETE',)),
     ('/notifications/{notification_id}/read', ('POST',)),
+    ('/overview', ('GET',)),
     ('/platform/resolve', ('GET',)),
     ('/ready', ('GET',)),
     ('/report', ('POST',)),
