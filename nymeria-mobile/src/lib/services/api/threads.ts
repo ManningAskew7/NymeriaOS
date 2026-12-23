@@ -11,6 +11,7 @@ import type {
 import { configStore } from '$lib/stores/config.svelte';
 import { threadConfigStore } from '$lib/stores/threadConfig.svelte';
 import { contextStatsFromWire } from '$lib/utils/contextUsage';
+import type { AccountOverview } from '$lib/utils/newChat';
 import { ChatApi } from './chat';
 
 export class ThreadsApi extends ChatApi {
@@ -221,6 +222,18 @@ export class ThreadsApi extends ChatApi {
       messages
     };
   }
+  /**
+   * What a client shows while no thread is open: what a new thread starts
+   * with, the account's figures, and the questions a new thread asks. Null
+   * from a backend older than the endpoint. Reading it creates nothing.
+   */
+  async getAccountOverview(): Promise<AccountOverview | null> {
+    const response = await fetch(`${this.getBaseUrl()}/overview`, { headers: this.getHeaders() });
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`API error: ${response.status}`);
+    return response.json();
+  }
+
   async getThreadStatus(threadId: string): Promise<ThreadStatus> {
     const response = await fetch(
       `${this.getBaseUrl()}/threads/${encodeURIComponent(threadId)}/status`,

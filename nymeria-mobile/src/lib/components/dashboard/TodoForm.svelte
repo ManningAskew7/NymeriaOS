@@ -6,6 +6,7 @@
   import { threadsStore } from '$lib/stores/threads.svelte';
   import { humanizeErrorText } from '$lib/services/api/humanizeError';
   import type { TodoItem } from '$lib/types';
+  import { generateId } from '$lib/utils/ids';
 
   interface Props {
     isOpen: boolean;
@@ -121,16 +122,11 @@
     saving = true;
 
     try {
+      const onNewThread = !!scheduledFor && selectedThreadId === '__new__';
       let threadId: string | undefined;
 
       if (scheduledFor) {
-        if (selectedThreadId === '__new__') {
-          const taskPreview = task.trim().slice(0, 30);
-          const newThread = threadsStore.createThread(`Scheduled: ${taskPreview}${task.length > 30 ? '…' : ''}`);
-          threadId = newThread.id;
-        } else {
-          threadId = selectedThreadId;
-        }
+        threadId = onNewThread ? generateId() : selectedThreadId;
       }
 
       let scheduledForValue: string | undefined;
@@ -157,6 +153,14 @@
           recurrence: recurrence,
           threadId: threadId
         });
+      }
+      if (onNewThread && threadId) {
+        // The task is what the thread begins with, so it joins the list (under
+        // the task's name) once the task exists. The open thread stays open.
+        const title = task.trim();
+        const name = `Scheduled: ${title.slice(0, 30)}${title.length > 30 ? '…' : ''}`;
+        threadsStore.ensureThread(threadId, name);
+        threadsStore.renameThread(threadId, name);
       }
       onClose();
     } catch (e) {

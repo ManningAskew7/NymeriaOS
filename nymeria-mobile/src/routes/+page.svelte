@@ -28,6 +28,11 @@
   }
   completeSetupIfConfigured();
 
+  // The app is coming back to the thread it had open: say so from the first
+  // frame. Without it the new-chat page would show, and take a message, until
+  // the backend has confirmed the thread.
+  if (configStore.isConfigured && threadsStore.currentThreadId) chatStore.setLoadingHistory(true);
+
   // First-run token handoff (`#token=nym_...` fragment planted by the setup
   // wizard's browser auto-open). Inert under Capacitor: the webview URL never
   // carries a fragment, so this stays false. Mirrored from desktop for parity
@@ -172,15 +177,20 @@
           const id = await configStore.refreshIdentity();
           if (id === null && !configStore.isConfigured) {
             console.warn('[Page] /me returned unauthorized; clearing apiKey');
+            chatStore.setLoadingHistory(false);
             return;
           }
         } catch (e) {
           console.warn('[Page] refreshIdentity failed, continuing with cached scope:', e);
         }
         await threadsStore.syncFromBackend();
+        // Bring back the thread that was open. Not over a message sent while
+        // the app was starting: loading would cut off its reply.
         const initialThreadId = threadsStore.currentThreadId;
-        if (initialThreadId) {
+        if (initialThreadId && chatStore.messages.length === 0) {
           loadThreadHistory(initialThreadId);
+        } else {
+          chatStore.setLoadingHistory(false);
         }
       }
     }

@@ -32,6 +32,8 @@
     disabled?: boolean;
     placeholder?: string;
     filesEnabled?: boolean;
+    /** Something is typed or attached. */
+    composing?: boolean;
   }
 
   let {
@@ -39,6 +41,7 @@
     disabled = false,
     placeholder = 'Message Nymeria…',
     filesEnabled = true,
+    composing = $bindable(false),
   }: Props = $props();
 
   let inputValue = $state('');
@@ -53,6 +56,19 @@
   let paletteDismissed = $state(false);
   let highlightedCommandIndex = $state(0);
   let paletteRef = $state<HTMLDivElement | null>(null);
+
+  $effect(() => {
+    composing = inputValue.trim().length > 0 || pendingFiles.length > 0;
+  });
+
+  /** Put the opening of a message in the composer, for the user to finish. */
+  export function begin(text: string) {
+    inputValue = text;
+    // Focused right here, still in the tap that asked for it: a phone opens
+    // its keyboard for nothing else.
+    textareaRef?.focus();
+    requestAnimationFrame(handleInput);
+  }
 
   let isStreaming = $derived(chatStore.isStreaming);
   let isStopping = $derived(chatStore.isStopping);
@@ -74,11 +90,7 @@
   let remainingImageSlots = $derived(Math.max(0, maxImages - pendingImageCount));
 
   $effect(() => {
-    const threadId = threadsStore.currentThreadId;
-    if (!threadId) {
-      attachmentLimits = DEFAULT_ATTACHMENT_LIMITS;
-      return;
-    }
+    const threadId = threadsStore.pageThreadId;
     let cancelled = false;
     api.getAttachmentLimits(threadId).then(
       (response) => {

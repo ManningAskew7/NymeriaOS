@@ -15,8 +15,11 @@ const CURRENT_THREAD_KEY = () => scopedKey(CURRENT_THREAD_KEY_BASE);
 const FOLDERS_KEY = () => scopedKey(FOLDERS_KEY_BASE);
 const SORT_MODE_KEY = () => scopedKey(SORT_MODE_KEY_BASE);
 
-// Guard against concurrent sync calls (e.g. Vite dev mode double-mount)
+// Guard against concurrent sync calls (e.g. Vite dev mode double-mount). One
+// asked for meanwhile runs after: what it wants to see may be newer than what
+// the one in flight was sent for.
 let syncInProgress = false;
+let syncAgain = false;
 
 function loadCurrentThreadId(threads: Thread[]): string | null {
   if (typeof localStorage === 'undefined') return null;
@@ -139,6 +142,26 @@ function createThreadsStore() {
   let folders = $state<ThreadFolder[]>(loadFolders());
   let sortMode = $state<SortMode>(loadSortMode());
 
+  // The id the next new thread takes. With no thread open the new-chat page
+  // works on it (its model and tool badges, its settings, slash commands), so
+  // what is set up there is what the first message runs with. It is in no
+  // list, and nothing exists under it until that message or a setting is
+  // sent: the backend creates a thread at its first write.
+  let draftId = $state(generateId());
+  function draftThread(): Thread {
+    return {
+      id: draftId,
+      title: 'New Thread',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      messageCount: 0,
+    };
+  }
+  // Threads begun here that no backend list has shown yet. A list requested
+  // before the first message arrived does not know its thread, and must not
+  // drop it, and the reply streaming into it, when it lands.
+  const unlisted = new Set<string>();
+
   // Gates the UI on the first sync attempt so cached localStorage threads
   // don't render as authoritative before /me + syncFromBackend complete.
   let initialSyncDone = $state(false);
@@ -153,8 +176,11 @@ function createThreadsStore() {
   registerIdentityReloadHook(() => {
     syncGeneration += 1;
     syncInProgress = false;
+    syncAgain = false;
     threads = loadThreads();
     currentThreadId = loadCurrentThreadId(threads);
+    draftId = generateId();
+    unlisted.clear();
     folders = loadFolders();
     sortMode = loadSortMode();
     // Task spinners and badge counts are the previous backend's: a same-id
@@ -199,6 +225,18 @@ function createThreadsStore() {
     },
     get currentThread(): Thread | undefined {
       return threads.find((t) => t.id === currentThreadId);
+    },
+    /**
+     * The thread the page on screen belongs to: the open one, or the one the
+     * new-chat page will start. For what works on either (settings, badges,
+     * commands, attachment limits); anything about messages needs a real
+     * thread and reads `currentThreadId`.
+     */
+    get pageThreadId(): string {
+      return currentThreadId ?? draftId;
+    },
+    get pageThread(): Thread {
+      return threads.find((t) => t.id === currentThreadId) ?? draftThread();
     },
     get initialSyncDone() {
       return initialSyncDone;
@@ -345,20 +383,32 @@ function createThreadsStore() {
       return result;
     },
 
-    createThread(title?: string): Thread {
-      const thread: Thread = {
-        id: generateId(),
-        title: title || 'New Thread',
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        messageCount: 0
-      };
+    /**
+     * Go to the new-chat page. Nothing is created: the thread starts with its
+     * first message (`createThread`) or its first setting (which the next
+     * sync brings in). The id is a fresh one, since what was set up on the
+     * last one may not have come back from the backend yet.
+     */
+    startNewThread() {
+      draftId = generateId();
+      currentThreadId = null;
+      saveCurrentThreadId(null);
+    },
+
+    /**
+     * Start the new-chat page's thread, right before its first message. Only
+     * this app's list changes: the backend creates and claims the thread when
+     * the message arrives.
+     */
+    createThread(): Thread {
+      const thread = draftThread();
+      draftId = generateId();
+      unlisted.add(thread.id);
 
       threads = [thread, ...threads];
       currentThreadId = thread.id;
       saveCurrentThreadId(currentThreadId);
       saveThreads(threads);
-
       return thread;
     },
 
@@ -525,11 +575,14 @@ function createThreadsStore() {
       syncGeneration += 1;
       threads = [];
       currentThreadId = null;
+      draftId = generateId();
+      unlisted.clear();
       threadTaskCounts = {};
       activeThreadTasks = new Set();
       folders = loadFolders();
       sortMode = loadSortMode();
       syncInProgress = false;
+      syncAgain = false;
       initialSyncDone = false;
       lastSyncError = null;
     },
@@ -543,7 +596,10 @@ function createThreadsStore() {
      * scope reload or reset() overtook lands nothing.
      */
     async syncFromBackend() {
-      if (syncInProgress) return;
+      if (syncInProgress) {
+        syncAgain = true;
+        return;
+      }
       const generation = syncGeneration;
       syncInProgress = true;
       lastSyncError = null;
@@ -560,6 +616,10 @@ function createThreadsStore() {
         if (generation === syncGeneration) {
           syncInProgress = false;
           initialSyncDone = true;
+          if (syncAgain) {
+            syncAgain = false;
+            void this.syncFromBackend();
+          }
         }
       }
     },
@@ -609,10 +669,21 @@ function createThreadsStore() {
         };
       });
 
-      threads = merged;
+      const listed = new Set(merged.map((t) => t.id));
+      for (const id of listed) unlisted.delete(id);
+      threads = [...threads.filter((t) => unlisted.has(t.id)), ...merged];
       if (currentThreadId && !threads.some((t) => t.id === currentThreadId)) {
         currentThreadId = null;
         saveCurrentThreadId(null);
+      }
+      if (listed.has(draftId)) {
+        // A setting saved, or a command run, on the new-chat page made its
+        // thread real. It is what the page has open, unless the user left.
+        if (currentThreadId === null) {
+          currentThreadId = draftId;
+          saveCurrentThreadId(currentThreadId);
+        }
+        draftId = generateId();
       }
       saveThreads(threads);
       console.log('[Threads] Synced from backend:', backendThreads.length, 'threads');

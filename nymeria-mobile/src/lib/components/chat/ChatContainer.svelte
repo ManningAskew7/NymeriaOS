@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
   import MessageBubble from './MessageBubble.svelte';
   import ToolReloadIndicator from './ToolReloadIndicator.svelte';
@@ -7,8 +8,14 @@
   import Icon from '$lib/components/common/Icon.svelte';
   import Spinner from '$lib/components/common/Spinner.svelte';
 
+  interface Props {
+    /** The new-chat page: shown while nothing has been said here. */
+    newChat: Snippet;
+  }
+
+  let { newChat }: Props = $props();
+
   let containerRef = $state<HTMLDivElement | null>(null);
-  let showCompactedEmpty = $derived((chatStore.contextStats?.compactionCount ?? 0) > 0);
 
   // §6 a11y / Crit 4 — screen-reader announcement for streaming AI output.
   // Token-by-token aria-live is a known anti-pattern (interrupts the user
@@ -87,17 +94,15 @@
       <Spinner size="lg" />
       <p>Loading thread…</p>
     </div>
+  {:else if chatStore.isBlank}
+    {@render newChat()}
   {:else if chatStore.messages.length === 0}
     <div class="empty-state">
       <div class="empty-icon">
         <Icon name="chat" size={48} />
       </div>
-      <h2>{showCompactedEmpty ? 'Context compacted' : 'Start a thread'}</h2>
-      <p>
-        {showCompactedEmpty
-          ? 'Older messages were summarized. Send a message to continue.'
-          : 'Send a message to start a thread with Nymeria'}
-      </p>
+      <h2>Context compacted</h2>
+      <p>Older messages were summarized. Send a message to continue.</p>
     </div>
   {:else}
     <div class="messages">

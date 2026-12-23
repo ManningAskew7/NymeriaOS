@@ -46,7 +46,7 @@
   // This window is coming back to the thread it had open: say so from the
   // first frame. Without it the new-chat page would show, and take a message,
   // until the backend has confirmed the thread.
-  if (threadsStore.currentThreadId) chatStore.setLoadingHistory(true);
+  if (configStore.isConfigured && threadsStore.currentThreadId) chatStore.setLoadingHistory(true);
 
   // First-run token handoff: `nymeria init` opens the served web UI with a
   // one-shot `#token=nym_...` fragment once the backend is healthy. Detected

@@ -93,3 +93,17 @@ export async function switchToThread(
     return { success: false, error: message };
   }
 }
+
+/**
+ * Leave the open thread for the new-chat page. Nothing is created here, nor
+ * by looking at the page (`threadsStore.startNewThread`).
+ */
+export function openNewChat(): void {
+  threadsStore.startNewThread();
+  chatStore.prepareForThreadSwitch();
+  chatStore.clearMessages();
+  // A history load still on its way is for the thread just left: it lands
+  // nowhere, so nothing else would take its spinner down.
+  chatStore.setLoadingHistory(false);
+  uiStore.goToChat();
+}

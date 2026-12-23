@@ -34,6 +34,15 @@ EXACT_MATCH: set[str] = {
     "lib/services/threadStateRefresh.test.ts",
     "lib/services/liveThreadState.ts",
     "lib/services/liveThreadState.test.ts",
+    # The new-chat page: its cycling question and account line, and the thread
+    # it reserves without creating one. The stores they test stay KNOWN_DRIFT.
+    "lib/components/chat/StarterQuestion.svelte",
+    "lib/stores/newChat.svelte.ts",
+    "lib/stores/newChat.svelte.test.ts",
+    "lib/stores/openNewChat.test.ts",
+    "lib/stores/threads.draft.test.ts",
+    "lib/utils/newChat.ts",
+    "lib/utils/newChat.test.ts",
     "lib/components/chat/QueuedBatch.svelte",
     "lib/actions/focus.ts",
     "lib/components/account/RoleChip.svelte",

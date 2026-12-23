@@ -5,9 +5,7 @@
   import { ThreadList } from '$lib/components/threads';
   import { NotificationCenter } from '$lib/components/notifications';
   import { AccountBadge } from '$lib/components/account';
-  import { uiStore } from '$lib/stores/ui.svelte';
-  import { threadsStore } from '$lib/stores/threads.svelte';
-  import { chatStore } from '$lib/stores/chat.svelte';
+  import { openNewChat } from '$lib/stores/navigation.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
 
   let showNotifications = $state(false);
@@ -24,13 +22,6 @@
     settingsInitialTab = undefined;
   }
 
-  function handleNewThread() {
-    const thread = threadsStore.createThread();
-    threadsStore.selectThread(thread.id);
-    chatStore.clearMessages();
-    uiStore.goToChat();
-  }
-
   function toggleNotifications() {
     showNotifications = !showNotifications;
     if (showNotifications && !notificationStore.lastFetch) {
@@ -44,7 +35,7 @@
     <h2>Nymeria</h2>
     <button
       class="new-thread-btn"
-      onclick={handleNewThread}
+      onclick={openNewChat}
       aria-label="New thread"
     >
       <Icon name="plus" size={22} />

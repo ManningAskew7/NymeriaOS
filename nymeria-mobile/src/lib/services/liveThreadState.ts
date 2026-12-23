@@ -23,7 +23,7 @@ export const liveThreadStateDeps: TypedCommandDeps = {
   // panel-open effects that already own it.
   refreshServerSettings: () =>
     serverSettingsStore.loaded ? serverSettingsStore.refresh() : Promise.resolve(),
-  currentThreadId: () => threadsStore.currentThreadId,
+  currentThreadId: () => threadsStore.pageThreadId,
   identityGeneration: () => identityReloadGeneration(),
   applyContextStats: (stats) => {
     chatStore.setContextStats(stats);

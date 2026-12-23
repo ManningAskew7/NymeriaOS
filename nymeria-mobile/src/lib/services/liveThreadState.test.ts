@@ -88,7 +88,7 @@ beforeEach(() => {
   for (const hook of reg.hooks) hook();
   chatStore.setContextStats(null);
   chatStore.setActiveModel('fallback-model');
-  threadId = threadsStore.createThread('Scratch').id;
+  threadId = threadsStore.createThread().id;
 });
 
 describe('the live thread-state deps reach the stores the chips read', () => {
@@ -228,7 +228,7 @@ describe('the live thread-state deps reach the stores the chips read', () => {
   });
 
   it('a panel write for a thread that is not open leaves the status bar alone', async () => {
-    const other = threadsStore.createThread('Other').id;
+    const other = threadsStore.createThread().id;
     threadsStore.selectThread(other);
     (api.getThreadContextStats as Mock).mockResolvedValue(stats(threadId, 'claude-configured', 40));
     (api.getThreadConfig as Mock).mockResolvedValue(config(threadId, 'claude-configured'));

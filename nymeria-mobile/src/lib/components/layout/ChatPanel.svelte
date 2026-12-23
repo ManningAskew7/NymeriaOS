@@ -4,6 +4,7 @@
   import { runLiveTypedCommand } from '$lib/services/liveThreadState';
   import Icon from '$lib/components/common/Icon.svelte';
   import { ChatContainer, InputBar, ContextStatusBar, QueuedPromptsBar, MessageActionSheet } from '$lib/components/chat';
+  import StarterQuestion from '$lib/components/chat/StarterQuestion.svelte';
   import { ThreadSettingsPanel } from '$lib/components/threads';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
@@ -20,6 +21,7 @@
   import { skillsStore } from '$lib/stores/skills.svelte';
   import { configStore } from '$lib/stores/config.svelte';
   import { keepHeaderStoresLoaded } from '$lib/stores/headerStoreLoads.svelte';
+  import { keepNewChatPage } from '$lib/stores/newChat.svelte';
   import { api } from '$lib/services/api.svelte';
   import { humanizeErrorText, isConnectivityError } from '$lib/services/api/humanizeError';
   import { isTodoTool } from '$lib/utils/todoTools';
@@ -27,8 +29,35 @@
   import { untrack } from 'svelte';
   import type { DispatchInfo, FileAttachment, QueuedBatch, RestoredPrompt, SSEEvent, ThreadStatus } from '$lib/types';
 
-  let currentTitle = $derived(threadsStore.currentThread?.title ?? 'New Thread');
-  let showThreadSettings = $state(false);
+  let currentTitle = $derived(threadsStore.pageThread.title);
+  // The thread the settings panel is open for; null when it is closed. Its
+  // form is that thread's, so the panel closes when the page moves on to
+  // another (deleted elsewhere, say) rather than offer to save it there.
+  let settingsThreadId = $state<string | null>(null);
+  $effect(() => {
+    if (settingsThreadId !== threadsStore.pageThreadId) settingsThreadId = null;
+  });
+
+  // --- New-chat page ---
+  // While nothing has been said here, a question in the thread's own voice
+  // takes the transcript's place. The composer stays at the bottom, in reach
+  // of the thumb, and does not take the focus: that would bring up the
+  // keyboard over the page.
+  let composing = $state(false);
+  let composer = $state<{ begin: (text: string) => void }>();
+  const newChatPage = keepNewChatPage(() => ({ shown: chatStore.isBlank, composing }));
+
+  // Something on the new-chat page may have written to its thread (a setting
+  // saved, a slash command). The backend knows; if it did, the thread is
+  // listed now and becomes the open one.
+  function adoptStartedThread() {
+    if (threadsStore.currentThreadId === null) void threadsStore.syncFromBackend();
+  }
+
+  function closeThreadSettings() {
+    settingsThreadId = null;
+    adoptStartedThread();
+  }
 
   // Load global stores for header badges, again after a connection switch
   // resets them (#242).
@@ -36,9 +65,8 @@
 
   // Load thread config when thread changes
   $effect(() => {
-    const tid = threadsStore.currentThreadId;
-    const thread = threadsStore.currentThread;
-    if (tid && !thread?.recovered) {
+    const tid = threadsStore.pageThreadId;
+    if (!threadsStore.pageThread.recovered) {
       untrack(() => {
         threadConfigStore.loadConfig(tid).catch((err) => {
           console.warn('[ChatPanel] Failed to load thread config:', err);
@@ -48,9 +76,7 @@
   });
 
   const currentThreadConfig = $derived(
-    threadsStore.currentThreadId
-      ? threadConfigStore.getConfig(threadsStore.currentThreadId) ?? null
-      : null
+    threadConfigStore.getConfig(threadsStore.pageThreadId) ?? null
   );
 
   const effectiveModel = $derived.by(() => {
@@ -119,16 +145,12 @@
   let callableRequestId = 0;
 
   $effect(() => {
-    const threadId = threadsStore.currentThreadId;
+    const threadId = threadsStore.pageThreadId;
     const enabledSkillsKey = (currentThreadConfig?.enabledSkills ?? []).join('\x1f');
     const disabledSkillsKey = (currentThreadConfig?.disabledSkills ?? []).join('\x1f');
     const globalSkillsKey = skillsStore.enabledGlobal.join('\x1f');
     const requestId = ++activeSkillRequestId;
     activeSkillCount = null;
-
-    if (!threadId) {
-      return;
-    }
 
     api.getThreadActiveSkills(threadId)
       .then((response) => {
@@ -147,7 +169,7 @@
   });
 
   $effect(() => {
-    const threadId = threadsStore.currentThreadId;
+    const threadId = threadsStore.pageThreadId;
     const disabledToolsKey = (currentThreadConfig?.disabledTools ?? []).join('\x1f');
     const callableTeamKey = `${currentThreadConfig?.callableTeamId ?? ''}\x1f${currentThreadConfig?.callableTeamName ?? ''}`;
     const callableStateKey = `${currentThreadConfig?.callable ?? false}\x1f${currentThreadConfig?.callableName ?? ''}`;
@@ -156,10 +178,6 @@
       .join('\x1f');
     const requestId = ++callableRequestId;
     callableCount = null;
-
-    if (!threadId) {
-      return;
-    }
 
     api.getThreadCallableTools(threadId)
       .then((response) => {
@@ -179,9 +197,7 @@
   });
 
   const triggerCount = $derived(
-    threadsStore.currentThreadId
-      ? triggersStore.triggers.filter(t => t.enabled && t.thread_id === threadsStore.currentThreadId).length
-      : 0
+    triggersStore.triggers.filter(t => t.enabled && t.thread_id === threadsStore.pageThreadId).length
   );
 
   const hasInstructions = $derived(!!currentThreadConfig?.instructions);
@@ -229,15 +245,13 @@
     }
 
     if (trimmed.startsWith('/') && !isChatStreamCommand && (!attachments || attachments.length === 0)) {
-      if (!threadsStore.currentThreadId) {
-        const thread = threadsStore.createThread();
-        threadsStore.selectThread(thread.id);
-      }
-      const threadId = threadsStore.currentThreadId || undefined;
       // Result card, then a refresh of what the command may have changed
       // (stats, thread config, server settings), so the header badges and
       // the status bar update now rather than at a later turn (#440).
-      await runLiveTypedCommand(trimmed, threadId, slashRoot);
+      // On the new-chat page the command is about the thread that page will
+      // start; only one that writes to it (`/model X thread`) starts it.
+      await runLiveTypedCommand(trimmed, threadsStore.pageThreadId, slashRoot);
+      adoptStartedThread();
       return;
     }
 
@@ -255,12 +269,7 @@
     // /continue re-drive (backlog #27) adds nothing to the conversation.
     const echoUser = opts.echoUser !== false;
     // Create thread if needed
-    if (!threadsStore.currentThreadId) {
-      const thread = threadsStore.createThread();
-      threadsStore.selectThread(thread.id);
-    }
-
-    const threadId = threadsStore.currentThreadId!;
+    const threadId = threadsStore.currentThreadId ?? threadsStore.createThread().id;
 
     if (echoUser) {
       // Auto-title from first message
@@ -1116,7 +1125,7 @@
       <div class="header-title">
         <span class="title-text">{currentTitle}</span>
       </div>
-      {#if threadsStore.currentThreadId && hasBadges}
+      {#if hasBadges}
         <div class="header-badges">
           {#if effectiveModel}
             <span
@@ -1168,15 +1177,13 @@
     </div>
 
     <div class="header-actions">
-      {#if threadsStore.currentThreadId}
-        <button
-          class="header-btn"
-          onclick={() => (showThreadSettings = true)}
-          aria-label="Thread Settings"
-        >
-          <Icon name="settings" size={20} />
-        </button>
-      {/if}
+      <button
+        class="header-btn"
+        onclick={() => (settingsThreadId = threadsStore.pageThreadId)}
+        aria-label="Thread Settings"
+      >
+        <Icon name="settings" size={20} />
+      </button>
       <button
         class="header-btn"
         onclick={() => uiStore.goToPanel('right')}
@@ -1189,7 +1196,21 @@
 
   <!-- Messages area -->
   <div class="messages-area">
-    <ChatContainer />
+    <ChatContainer>
+      {#snippet newChat()}
+        <div class="new-chat">
+          <StarterQuestion
+            starter={newChatPage.starter}
+            disabled={composing}
+            onPick={(starter) => composer?.begin(starter.prompt)}
+            onHold={(held) => { newChatPage.held = held; }}
+          />
+          {#if newChatPage.accountLine}
+            <p class="account-line">{newChatPage.accountLine}</p>
+          {/if}
+        </div>
+      {/snippet}
+    </ChatContainer>
   </div>
 
   <!-- Context stats (model, tokens, usage) -->
@@ -1199,19 +1220,19 @@
 
   <!-- Input bar -->
   <InputBar
+    bind:this={composer}
+    bind:composing
     onSend={handleSend}
     disabled={!configStore.isConfigured}
     filesEnabled={configStore.isConfigured}
   />
 </div>
 
-{#if threadsStore.currentThreadId}
-  <ThreadSettingsPanel
-    open={showThreadSettings}
-    threadId={threadsStore.currentThreadId}
-    onClose={() => (showThreadSettings = false)}
-  />
-{/if}
+<ThreadSettingsPanel
+  open={settingsThreadId === threadsStore.pageThreadId}
+  threadId={threadsStore.pageThreadId}
+  onClose={closeThreadSettings}
+/>
 
 <!-- Long-press action sheet for user bubbles (edit / rewind). -->
 <MessageActionSheet />
@@ -1387,5 +1408,23 @@
     flex: 1;
     min-height: 0;
     overflow: hidden;
+  }
+
+  .new-chat {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--spacing-md);
+    min-height: 100%;
+    padding: var(--spacing-lg);
+    text-align: center;
+  }
+
+  .account-line {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--font-size-sm);
+    line-height: 1.5;
   }
 </style>
