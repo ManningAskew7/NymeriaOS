@@ -133,22 +133,11 @@ class CLIState:
         self.thread_id = new_thread_id
         self.thread_is_draft = False
 
-    def new_thread(self, title: Optional[str] = None) -> str:
-        """Create a new thread and switch to it."""
+    def reserve_thread(self) -> None:
+        """Hold a new id for the thread the next message starts."""
 
-        if self.agent is None:
-            raise RuntimeError("Local agent is not available in API/disconnected CLI mode")
-        new_id = str(uuid.uuid4())[:8]
-        self.thread_id = new_id
-        self.thread_is_draft = False
-        if title:
-            self.thread_metadata_manager.upsert_thread(
-                self.user_id,
-                new_id,
-                title=title,
-                title_source="user",
-            )
-        return new_id
+        self.thread_id = str(uuid.uuid4())[:8]
+        self.thread_is_draft = True
 
 
 __all__ = [

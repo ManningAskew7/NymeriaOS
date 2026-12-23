@@ -44,6 +44,7 @@ from .repl_runtime import (
     _RichReplRuntime,
     _disconnected_notice_text,
     _repl_prompt_style,
+    typed_text,
 )
 from .header import (
     CLIHeaderSnapshot,
@@ -57,6 +58,7 @@ from .rendering.plain import PlainRenderer, strip_ansi
 from .rendering.rich_repl import RichReplRenderer
 from .state import CLIState, create_initial_state
 from .statusbar_config import StatusBarLayout
+from .steering import CANCELLED
 from .terminal_title import APP_TITLE, TerminalTitle, clean_title, terminal_title_for
 from .theme import CLITheme, DEFAULT_TOOL_ICON, load_cli_theme, load_tool_icon
 from .transport.base import AgentClient, Attachment
@@ -70,6 +72,10 @@ _RENDERER_FALLBACK_REASONS = {
     "stdin-not-tty": "stdin is not a terminal",
 }
 
+# How long a first message waits for its thread to be registered: the send
+# makes the thread too, only unlabelled.
+THREAD_CLAIM_TIMEOUT_SECONDS = 5.0
+
 if TYPE_CHECKING:
     from ...core.agent import NymeriaAgent
     from .commands import CommandResult
@@ -81,6 +87,10 @@ logger = logging.getLogger(__name__)
 TransportMode = Literal["api", "local", "auto"]
 RendererMode = Literal["rich", "plain", "auto"]
 ColorMode = Literal["auto", "always", "never"]
+
+
+class _MessageTakenBack(Exception):
+    """A stop reached the message before any of it was sent."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +183,11 @@ class CLIApp:
         self._header_snapshot: CLIHeaderSnapshot | None = None
         self._header_refresh_pending = False
         self._startup_history_thread_id: str | None = None
+        # A first message whose thread is still being registered: nothing of
+        # it is sent yet, so a stop takes it back (take_back_unsent_message).
+        self._unsent_message: str | None = None
+        self._thread_claim: asyncio.Future[Any] | None = None
+        self._chain_submission: Any | None = None
         self.theme = load_cli_theme()
         self.tool_icon = load_tool_icon()
         self._register_all_commands()
@@ -582,26 +597,68 @@ class CLIApp:
         """Register this session's thread, right before its first message.
 
         The claim is what files the thread as a terminal one; the send alone
-        would create it too, unlabelled, so a claim that fails never holds the
-        message back. It is then tried again with the next one.
+        would create it too, unlabelled, so a claim that fails or hangs never
+        holds the message back. It is then tried again (_settle_draft_thread).
+        """
+
+        state = self.state
+        client, user_id, thread_id = self._client, state.user_id, state.thread_id
+        if not state.thread_is_draft or client is None or is_disconnected_client(client):
+            return
+        create_thread_attr = getattr(client, "create_thread", None)
+        if not callable(create_thread_attr):
+            return
+        create_thread: Any = create_thread_attr
+        claim = asyncio.ensure_future(create_thread(user_id, thread_id=thread_id))
+        self._thread_claim = claim
+        try:
+            await asyncio.wait({claim}, timeout=THREAD_CLAIM_TIMEOUT_SECONDS)
+        finally:
+            self._thread_claim = None
+            answered = claim.done()
+            claim.cancel()
+        if not answered or claim.cancelled() or claim.exception() is not None:
+            logger.debug("Failed to register the new thread")
+            return
+        # The thread is this user's, on this backend: a session that moved on
+        # meanwhile has another one ahead of it.
+        if (client, user_id, thread_id) == (self._client, state.user_id, state.thread_id):
+            state.thread_is_draft = False
+
+    def take_back_unsent_message(self) -> str | None:
+        """Stop a first message whose thread is still being registered.
+
+        Returns it as typed: nothing of it was sent, so nothing runs that a
+        stop could reach. None when no message waits.
+        """
+
+        message, self._unsent_message = self._unsent_message, None
+        if message is not None and self._thread_claim is not None:
+            self._thread_claim.cancel()
+        return message
+
+    @property
+    def thread_has_started(self) -> bool:
+        """Whether the backend holds this session's thread."""
+
+        return not self.state.thread_is_draft or bool(
+            getattr(self._header_snapshot, "thread_exists", False)
+        )
+
+    async def _settle_draft_thread(self) -> None:
+        """Take the reserved thread as begun once anything has written to it.
+
+        A command can (``/notepad write``, ``/todos add``), and so does a
+        message whose claim failed. Only the backend knows, so it is asked
+        after each of them until the thread is there.
         """
 
         if not self.state.thread_is_draft:
             return
-        if self._client is None or is_disconnected_client(self._client):
-            return
-        create_thread_attr = getattr(self._client, "create_thread", None)
-        if not callable(create_thread_attr):
-            return
-        create_thread: Any = create_thread_attr
-        thread_id = self.state.thread_id
-        try:
-            await create_thread(self.state.user_id, thread_id=thread_id)
-        except Exception:  # noqa: BLE001 - the message still goes out.
-            logger.debug("Failed to register the new thread", exc_info=True)
-            return
-        if self.state.thread_id == thread_id:
-            self.state.thread_is_draft = False
+        if not self.thread_has_started:
+            await self._refresh_header_snapshot_async()
+        if self.thread_has_started:
+            await self._start_draft_thread()
 
     async def _render_startup_thread_list_async(
         self,
@@ -946,6 +1003,8 @@ class CLIApp:
         )
         result = asyncio.run(self.registry.dispatch_async(context, raw_input))
         self._apply_repl_command_result(result, capabilities)
+        if self.state.thread_is_draft and self.state.running:
+            asyncio.run(self._settle_draft_thread())
 
         chat_stream_command = _chat_stream_command_from_result(result)
         if chat_stream_command:
@@ -1012,6 +1071,8 @@ class CLIApp:
             await self._render_command_messages_above_prompt(output_sink.messages, runtime)
         if runtime is not None:
             await self._refresh_and_render_pending_header_async(runtime)
+        if self.state.thread_is_draft and self.state.running:
+            await self._settle_draft_thread()
 
         chat_stream_command = _chat_stream_command_from_result(result)
         if chat_stream_command:
@@ -1054,6 +1115,9 @@ class CLIApp:
         elif action_type == "switch_user":
             user_id = str(action.get("user_id") or self.state.user_id)
             self.state.user_id = user_id
+            if self.state.thread_is_draft:
+                # The id may be the other user's thread by now.
+                self.state.reserve_thread()
             self._repl_thread_label = None
             self._repl_model_label = None
             if self._local_client is not None:
@@ -1517,6 +1581,7 @@ class CLIApp:
         ran_turn = False
         try:
             while current is not None:
+                self._chain_submission = current
                 ran_turn = await self._send_message_async(
                     current.message,
                     renderer,
@@ -1539,6 +1604,7 @@ class CLIApp:
                     break
                 current = runtime.next_queued_submission()
         finally:
+            self._chain_submission = None
             runtime.clear_queued_notice_if_idle()
             runtime.current_turn_task = None
         return ran_turn
@@ -1642,6 +1708,8 @@ class CLIApp:
                 await self._render_steered_turns(renderer, runtime=runtime)
         finally:
             runtime.set_busy(False)
+        if ran_turn:
+            await self._settle_draft_thread()
         self._send_what_waited_locally(renderer, runtime=runtime)
         return ran_turn
 
@@ -1694,6 +1762,11 @@ class CLIApp:
             )
         except asyncio.CancelledError:
             raise
+        except _MessageTakenBack:
+            await runtime.end_open_turn(
+                ErrorEvent(code=CANCELLED), DoneEvent(status=CANCELLED), opened=opened
+            )
+            return False
         except Exception as exc:  # noqa: BLE001 - keep the interactive prompt alive.
             failure = f"Stream failed: {exc or exc.__class__.__name__}"
             runtime.set_status_notice(failure, level="error")
@@ -1733,28 +1806,29 @@ class CLIApp:
         events: AsyncIterator[Any] | None = None,
         thread_id: str | None = None,
     ) -> None:
-        assert self._client is not None
-        # The thread this request runs on: the user can switch away while
-        # its stream lasts.
+        # Whose request this is and the thread it runs on: the user can
+        # switch away while the thread is registered or its stream lasts.
+        client, user_id = self._client, self.state.user_id
         held_thread = thread_id or self.state.thread_id
-        if events is None:
-            await self._start_draft_thread()
+        assert client is not None
+        if events is None and self.state.thread_is_draft:
+            await self._start_thread_for(message)
         if runtime is None:
             if events is None:
-                events = self._client.stream_chat(
+                events = client.stream_chat(
                     message,
                     held_thread,
-                    self.state.user_id,
+                    user_id,
                     attachments=attachments,
                 )
             await renderer.render_async_events(events)
             return
 
         if events is None:
-            events = self._client.stream_chat(
+            events = client.stream_chat(
                 message,
                 held_thread,
-                self.state.user_id,
+                user_id,
                 attachments=attachments,
                 mark_thread_taken=True,
             )
@@ -1796,6 +1870,19 @@ class CLIApp:
                 await runtime.render_event_above_prompt(event)
         finally:
             runtime.stream_ended(stream)
+
+    async def _start_thread_for(self, message: str) -> None:
+        """Register the thread ``message`` starts; a stop meanwhile raises."""
+
+        typed = self._chain_submission
+        self._unsent_message = message if typed is None else typed_text(typed)
+        try:
+            await self._start_draft_thread()
+            taken_back = self._unsent_message is None
+        finally:
+            self._unsent_message = None
+        if taken_back:
+            raise _MessageTakenBack
 
     def _reset_active_repl_state(self) -> None:
         renderer = self._active_repl_renderer

@@ -13,6 +13,7 @@ from rich.rule import Rule
 from rich.text import Text
 
 from ..header import CLIHeaderSnapshot
+from ..terminal_title import printable
 from ..theme import CLITheme, DEFAULT_CLI_THEME
 from .markdown import truncate_cell_width
 
@@ -221,9 +222,15 @@ def _snapshot_info_lines(
         lines.append(("Todos", _label_summary(snapshot.todo_labels, snapshot.todo_count)))
         lines.append(("Triggers", _label_summary(snapshot.trigger_labels, snapshot.trigger_count)))
     elif snapshot.thread_total is not None:
-        lines.append(("Threads", _threads_line(snapshot)))
-        lines.append(("Todos", _account_todos_line(snapshot)))
-        lines.append(("Triggers", f"{snapshot.trigger_count} on" if snapshot.trigger_count else "none"))
+        triggers = f"{snapshot.trigger_count} on" if snapshot.trigger_count else "none"
+        account = {
+            "Threads": _threads_line(snapshot),
+            "Todos": _account_todos_line(snapshot),
+            "Triggers": triggers,
+        }
+        # What could not be read is named in the warning, not told as none.
+        failed = {name.casefold() for name in snapshot.failures}
+        lines.extend(row for row in account.items() if row[0].casefold() not in failed)
 
     if snapshot.callable_team:
         lines.append(("Team", snapshot.callable_team))
@@ -454,7 +461,8 @@ def _count_text(value: int | None) -> str:
 
 
 def _fit(value: str, width: int) -> str:
-    return truncate_cell_width(str(value or ""), max(1, width))
+    # Titles, tasks and names in the panel are written by users and agents.
+    return truncate_cell_width(printable(str(value or "")), max(1, width))
 
 
 def _center(text: str, width: int) -> str:

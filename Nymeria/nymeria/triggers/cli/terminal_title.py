@@ -35,14 +35,26 @@ _POP_TITLE = "\x1b[23;0t"
 # Terminal families that print a title sequence instead of acting on it
 # (the first part of `TERM`, so `linux-16color` counts).
 _TITLELESS_TERM_FAMILIES = frozenset({"linux", "eterm"})
-# Control characters become spaces, so the words either side stay apart.
-# (The Unicode line and paragraph separators are whitespace already, which
-# the cleaning collapses.)
-_BREAKING_CATEGORIES = frozenset({"Cc"})
+# Control characters and the Unicode line and paragraph separators become
+# spaces, so the words either side stay apart.
+_BREAKING_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 # Dropped outright. A lone surrogate can leave Python as a raw control byte
 # (stdout encodes it with `surrogateescape` under a C locale), and format
 # characters include the direction overrides that make a title read backwards.
 _DROPPED_CATEGORIES = frozenset({"Cs", "Cf"})
+
+
+def printable(text: str) -> str:
+    """``text`` on one line, with nothing a terminal would act on."""
+
+    kept: list[str] = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category in _BREAKING_CATEGORIES:
+            kept.append(" ")
+        elif category not in _DROPPED_CATEGORIES:
+            kept.append(char)
+    return "".join(kept)
 
 
 def clean_title(title: str) -> str:
@@ -53,14 +65,7 @@ def clean_title(title: str) -> str:
     the terminal as commands, so none may pass.
     """
 
-    printable: list[str] = []
-    for char in str(title or ""):
-        category = unicodedata.category(char)
-        if category in _BREAKING_CATEGORIES:
-            printable.append(" ")
-        elif category not in _DROPPED_CATEGORIES:
-            printable.append(char)
-    text = " ".join("".join(printable).split())
+    text = " ".join(printable(str(title or "")).split())
     if len(text) > _MAX_TITLE_CHARS:
         text = text[: _MAX_TITLE_CHARS - 3].rstrip() + "..."
     return text

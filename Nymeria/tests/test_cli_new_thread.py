@@ -12,6 +12,7 @@ import copy
 import io
 import json
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -278,8 +279,7 @@ class SlowToRegister(FakeAgentClient):
 def rich_session(client: FakeAgentClient) -> tuple[CLIApp, _RichReplRuntime]:
     app = CLIApp(
         agent=None,
-        user_id="alice",
-        runtime_config=CLIRuntimeConfig(renderer="rich", transport="api"),
+        runtime_config=CLIRuntimeConfig(renderer="rich", transport="api", user_id="alice"),
     )
     app._client = client  # type: ignore[assignment]
     renderer = RichReplRenderer(
@@ -320,18 +320,171 @@ def test_switching_threads_while_the_new_one_registers_does_not_redirect_the_mes
     assert app.state.thread_id == "thread-2"
 
 
-def test_leaving_names_the_thread_to_come_back_to_only_when_there_is_one(
-    backend, tmp_path
-) -> None:
-    app, runtime = rich_session(FakeAgentClient())
-    app._client = run(make_app()._select_agent_client())
-    shell = _RichReplPromptToolkitShell(
+def test_a_change_of_user_or_backend_meanwhile_does_not_split_the_message() -> None:
+    """The one who registers the thread is the one who speaks in it."""
+
+    async def exercise(action: str) -> tuple[str, SlowToRegister, FakeAgentClient, CLIApp]:
+        client, other = SlowToRegister(), FakeAgentClient()
+        app, runtime = rich_session(client)
+        reserved = app.state.thread_id
+        sending = asyncio.create_task(
+            app._render_message_stream("hello", runtime.renderer, runtime=runtime)
+        )
+        await client.asked.wait()
+        if action == "user":
+            await app._dispatch_repl_action({"type": "switch_user", "user_id": "bob"})
+        else:
+            app._client = other  # type: ignore[assignment]
+        client.answer.set()
+        await sending
+        return reserved, client, other, app
+
+    for action in ("user", "backend"):
+        reserved, client, other, app = run(exercise(action))
+        sent = [(request.thread_id, request.user_id) for request in client.chat_requests]
+        assert sent == [(reserved, "alice")], action
+        assert other.chat_requests == [], action
+        # The session's own thread is still to come.
+        assert app.state.thread_is_draft, action
+        assert (app.state.thread_id == reserved) is (action == "backend")
+
+
+def test_a_registration_that_hangs_does_not_hold_the_message(monkeypatch) -> None:
+    monkeypatch.setattr("nymeria.triggers.cli.app.THREAD_CLAIM_TIMEOUT_SECONDS", 0.01)
+
+    async def exercise() -> SlowToRegister:
+        client = SlowToRegister()
+        app, runtime = rich_session(client)
+        sending = app._render_message_stream("hello", runtime.renderer, runtime=runtime)
+        await asyncio.wait_for(sending, timeout=5)
+        return client
+
+    assert [request.message for request in run(exercise()).chat_requests] == ["hello"]
+
+
+def shell_for(app: CLIApp, runtime: _RichReplRuntime, tmp_path) -> _RichReplPromptToolkitShell:
+    return _RichReplPromptToolkitShell(
         cli_app=app,
         renderer=runtime.renderer,
         capabilities=runtime.capabilities,
         runtime=runtime,
         history_path=tmp_path / "history",
     )
+
+
+def test_a_stop_before_the_thread_is_registered_takes_the_message_back(tmp_path) -> None:
+    async def exercise() -> tuple[SlowToRegister, str, str, CLIApp, _RichReplRuntime]:
+        client = SlowToRegister()
+        app, runtime = rich_session(client)
+        shell = shell_for(app, runtime, tmp_path)
+        composer = SimpleNamespace(text="", cursor_position=0)
+        runtime.composer_controller = SimpleNamespace(  # type: ignore[assignment]
+            text_area=SimpleNamespace(buffer=composer)
+        )
+        app._start_submission_chain(
+            SimpleNamespace(message="read this", attachments=(), raw_text="read this @notes.md"),
+            runtime.renderer,
+            runtime=runtime,
+        )
+        chain = runtime.current_turn_task
+        assert chain is not None
+        await client.asked.wait()
+        await shell._stop_current_turn()
+        await asyncio.wait_for(chain, timeout=5)
+        notice = runtime._status_notice
+        return client, composer.text, notice.message if notice else "", app, runtime
+
+    client, composer, notice, app, runtime = run(exercise())
+
+    assert client.chat_requests == []
+    assert client.stop_requests == [], "nothing ran for a stop to reach"
+    assert "read this" in composer
+    assert "@notes.md" in composer, "as typed, its file included"
+    assert notice == "Stopped before it was sent; 1 message returned to the composer."
+    assert not runtime.turn_open_on_screen(), "and its turn is over on screen"
+    assert app.state.thread_is_draft
+
+
+class Written:
+    """A command that writes to the thread to be, and says nothing of it."""
+
+    def __init__(self, app: CLIApp, backend: Backend) -> None:
+        self.app, self.backend = app, backend
+
+    async def __call__(self, _context: Any, _line: str) -> CommandResult:
+        self.backend.exists.add(self.app.state.thread_id)
+        return CommandResult()
+
+
+@pytest.mark.parametrize("claim_status", [200, 503])
+def test_a_command_that_started_the_thread_leaves_one_to_come_back_to(
+    backend, tmp_path, monkeypatch, claim_status: int
+) -> None:
+    backend.claim_status = claim_status
+    app, runtime = rich_session(FakeAgentClient())
+    app._client = run(make_app()._select_agent_client())
+    shell = shell_for(app, runtime, tmp_path)
+    reserved = app.state.thread_id
+
+    def type_command(line: str, dispatch: Any) -> None:
+        monkeypatch.setattr(app.registry, "dispatch_async", dispatch)
+        run(
+            app._dispatch_command_async(
+                line, runtime.capabilities, runtime.renderer, runtime=runtime
+            )
+        )
+
+    async def read(_context: Any, _line: str) -> CommandResult:
+        return CommandResult()
+
+    type_command("/help", read)
+    assert backend.writes == [], "reading starts nothing"
+    assert shell._resume_hint_text() is None
+    assert "new thread" in runtime.status_text()
+
+    type_command("/notepad write x", Written(app, backend))
+
+    # Filed as a terminal's thread, and there to come back to even when that
+    # could not be done.
+    assert [path for path, _body in backend.writes] == [f"/threads/{reserved}/claim"]
+    assert f"--resume {reserved} " in (shell._resume_hint_text() or "")
+    assert "new thread" not in runtime.status_text()
+
+
+def test_the_plain_terminal_files_a_thread_a_command_started(backend, monkeypatch) -> None:
+    type_lines(monkeypatch, "/notepad write x")
+    app = make_app()
+    monkeypatch.setattr(app.registry, "dispatch_async", Written(app, backend))
+
+    launch(app)
+
+    claim = f"/threads/{app.state.thread_id}/claim"
+    assert [(path, body["platform"]) for path, body in backend.writes] == [(claim, "cli")]
+
+
+def test_a_message_whose_thread_was_never_registered_leaves_one_to_come_back_to(
+    backend, tmp_path
+) -> None:
+    backend.claim_status = 503
+    app, runtime = rich_session(FakeAgentClient())
+    app._client = run(make_app()._select_agent_client())
+    shell = shell_for(app, runtime, tmp_path)
+    reserved = app.state.thread_id
+    # The send makes the thread too.
+    backend.exists.add(reserved)
+
+    run(app._send_message_async("hello", runtime.renderer, runtime=runtime))
+
+    assert "/chat" in [path for path, _body in backend.writes]
+    assert f"--resume {reserved} " in (shell._resume_hint_text() or "")
+
+
+def test_leaving_names_the_thread_to_come_back_to_only_when_there_is_one(
+    backend, tmp_path
+) -> None:
+    app, runtime = rich_session(FakeAgentClient())
+    app._client = run(make_app()._select_agent_client())
+    shell = shell_for(app, runtime, tmp_path)
     app._refresh_header_snapshot(FakeTerminalCapabilities(width=100))
     assert shell._resume_hint_text() is None
 
@@ -494,6 +647,32 @@ def test_a_command_that_wrote_to_the_new_thread_makes_the_panel_its_own(backend)
     assert "A new thread starts" not in text
 
 
+def test_what_agents_wrote_stays_on_its_row_and_reaches_no_terminal_code(backend) -> None:
+    hostile = "Pay\x1b[2J the\nrent\x1b]0;owned\x07\u202e now"
+    backend.account["todos"]["next_scheduled_item"]["task"] = hostile
+    backend.account["starters"] = [{"question": hostile, "prompt": hostile}]
+
+    text = panel(make_app(), width=100)
+
+    assert not re.search(r"[\x00-\x09\x0b-\x1f\x7f\u202e]", text)
+    assert "Pay [2J the rent" in rows(text)["Todos"]
+    assert "Triggers" in rows(text), "the rows after it are where they were"
+
+
+@pytest.mark.parametrize("section", ["threads", "todos", "triggers"])
+def test_a_figure_that_could_not_be_read_is_not_told_as_none(backend, section: str) -> None:
+    backend.account["section_errors"] = {section: "disk on fire"}
+    backend.account["threads"] = {"total_count": 0, "working_count": 0}
+    backend.account["todos"] = {"active_count": 0}
+    backend.account["triggers"] = {"enabled_count": 0}
+
+    text = panel(make_app())
+
+    missing = {"Threads", "Todos", "Triggers"} - set(rows(text))
+    assert missing == {section.title()}
+    assert f"fetch incomplete: {section}" in text
+
+
 def test_a_session_on_a_thread_never_asks_for_the_account(backend) -> None:
     backend.exists.add("thread-9")
 
@@ -518,7 +697,13 @@ def test_clear_shows_the_thread_once_it_has_started(backend, monkeypatch) -> Non
     assert app._header_snapshot.thread_title == "Supplier emails"
 
 
-def test_the_next_task_is_told_in_local_time() -> None:
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="the zone is set by TZ on POSIX only")
+@pytest.mark.parametrize("zone", ["Australia/Sydney", "America/Los_Angeles"])
+def test_the_next_task_is_told_in_local_time(monkeypatch, request, zone: str) -> None:
+    monkeypatch.setenv("TZ", zone)
+    time.tzset()
+    request.addfinalizer(time.tzset)
+    request.addfinalizer(monkeypatch.undo)
     now = datetime.now(timezone.utc).astimezone().replace(hour=9, minute=0)
     today = now.replace(hour=14, minute=30)
     thursday = datetime(2031, 5, 1, 8, 5).astimezone()

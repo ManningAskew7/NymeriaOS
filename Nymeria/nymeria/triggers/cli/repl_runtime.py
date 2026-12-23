@@ -533,7 +533,7 @@ class _RichReplRuntime:
         into attachments, and a message returned without them would be
         resent without its files.
         """
-        drained = [_typed_text(submission) for submission in self._pending_submissions]
+        drained = [typed_text(submission) for submission in self._pending_submissions]
         self._pending_submissions.clear()
         self.clear_queued_notice_if_idle()
         self.invalidate()
@@ -554,7 +554,7 @@ class _RichReplRuntime:
         )
         self.clear_queued_notice_if_idle()
         self.invalidate()
-        return [_typed_text(submission) for submission in taken]
+        return [typed_text(submission) for submission in taken]
 
     def clear_status_notice(self, message: str) -> None:
         """Drop the status notice if it still reads ``message``."""
@@ -1050,7 +1050,7 @@ class _RichReplRuntime:
     def _thread_label(self) -> str:
         if self.app._repl_thread_label:
             return self.app._repl_thread_label
-        if self.app.state.thread_is_draft:
+        if not self.app.thread_has_started:
             return "new thread"
         with suppress(Exception):
             return self.app.state.get_thread_title()
@@ -2318,17 +2318,14 @@ class _RichReplPromptToolkitShell:
     def _resume_hint_text(self) -> str | None:
         """How to come back to this thread, or None when there is none.
 
-        A new thread nothing was sent to exists only if a command wrote to it
-        (``/model <id> thread``), which the last header read saw.
+        A new thread nothing was sent to exists only if a command wrote to it.
         """
 
         state = self.cli_app.state
         thread_id = str(getattr(state, "thread_id", "") or "").strip()
         if not thread_id:
             return None
-        if state.thread_is_draft and not getattr(
-            self.cli_app._header_snapshot, "thread_exists", False
-        ):
+        if not self.cli_app.thread_has_started:
             return None
         return f"Use nymeria cli --resume {thread_id} to return to this thread."
 
@@ -2445,7 +2442,13 @@ class _RichReplPromptToolkitShell:
     async def _stop_current_turn(self) -> None:
         self.runtime.set_status_notice("Stopping...")
         self.runtime.steering.begin_stop()
-        result = await self.cli_app._stop_current_turn_async()
+        # A first message still waiting for its thread runs nowhere yet.
+        unsent = self.cli_app.take_back_unsent_message()
+        result = (
+            await self.cli_app._stop_current_turn_async()
+            if unsent is None
+            else {"status": "unsent"}
+        )
 
         # Hand queued messages back instead of auto-sending them
         # (backlog #16): the backend returns what it had queued (messages
@@ -2463,6 +2466,8 @@ class _RichReplPromptToolkitShell:
             if isinstance(result, Mapping)
             else []
         )
+        if unsent is not None:
+            restored.insert(0, unsent)
         controller = self.runtime.composer_controller
         buffer = getattr(getattr(controller, "text_area", None), "buffer", None)
         if buffer is not None:
@@ -2485,14 +2490,17 @@ class _RichReplPromptToolkitShell:
         if not isinstance(result, Mapping):
             outcome = "Could not reach the backend to stop the turn"
             level = "warning"
+        elif unsent is not None:
+            outcome = "Stopped before it was sent"
         elif result.get("status") == "idle":
             outcome = "Nothing is running on this thread"
         else:
             outcome = "Stop requested"
         if count:
+            kind = "message" if unsent is not None else "queued message"
             plural = "s" if count != 1 else ""
             self.runtime.set_status_notice(
-                f"{outcome}; {count} queued message{plural} returned to the composer.",
+                f"{outcome}; {count} {kind}{plural} returned to the composer.",
                 level=level,
             )
         else:
@@ -2613,7 +2621,7 @@ def _pending(task: asyncio.Task[Any] | None) -> bool:
     return task is not None and not task.done()
 
 
-def _typed_text(submission: Any) -> str:
+def typed_text(submission: Any) -> str:
     """A queued submission's text as the user typed it, ``@file`` tokens included."""
 
     return str(getattr(submission, "raw_text", "") or "").strip() or str(
