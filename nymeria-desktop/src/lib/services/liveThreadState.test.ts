@@ -125,6 +125,24 @@ describe('the live thread-state deps reach the stores the chips read', () => {
     expect(serverSettingsStore.model).toBe('global-y');
   });
 
+  it('one typed on the new-chat page, where no thread is open, lands too', async () => {
+    threadsStore.startNewThread();
+    const reserved = threadsStore.pageThreadId;
+    (api.executeCommand as Mock).mockResolvedValue({
+      success: true,
+      markdown: 'Model for this thread set to claude-x.',
+      command: 'model',
+      level: 'success',
+    });
+    (api.getThreadContextStats as Mock).mockResolvedValue(stats(reserved, 'claude-x', 0));
+    (api.getThreadConfig as Mock).mockResolvedValue(config(reserved, 'claude-x'));
+
+    await runLiveTypedCommand('/model claude-x', reserved, '/model');
+
+    expect(chatStore.activeModel).toBe('claude-x');
+    expect(threadConfigStore.getConfig(threadsStore.pageThreadId)?.llmConfig?.model).toBe('claude-x');
+  });
+
   it('a latched server-settings failure stays latched: commands and panel writes add no request and no toast', async () => {
     // #381: a failed GET /settings toasts ONCE and latches; only a
     // reconnect, a settings save or an explicit refresh re-arms it. The

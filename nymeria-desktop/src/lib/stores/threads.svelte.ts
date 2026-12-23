@@ -33,9 +33,10 @@ let syncAgain = false;
 
 /**
  * Where a starting app looks for the thread it had open. A window keeps its
- * thread through a reload; opening the app starts on the new-chat page. The
- * Outlook add-in is the exception: Outlook tears its pane down and builds a
- * new one with every email, and to the user it is one pane.
+ * thread through a reload (and hands it to a window it pops out); opening the
+ * app starts on the new-chat page. The Outlook add-in is the exception:
+ * Outlook tears its pane down and builds a new one with every email, and to
+ * the user it is one pane.
  */
 function openThreadStorage(): Storage | null {
   if (outlookStore.isOutlookMode) return typeof localStorage === 'undefined' ? null : localStorage;
@@ -203,10 +204,12 @@ function createThreadsStore() {
       messageCount: 0,
     };
   }
-  // Threads begun here that no backend list has shown yet. A list requested
-  // before the first message arrived does not know its thread, and must not
-  // drop it, and the reply streaming into it, when it lands.
-  const unlisted = new Set<string>();
+  // Threads begun here that no backend list has shown yet, each with the last
+  // list request that may not know it: any, until the backend has answered
+  // for the thread. Such a list must not drop it, and the reply streaming into
+  // it, when it lands. A later one is right: the thread was deleted elsewhere.
+  const unlisted = new Map<string, number>();
+  let listsAsked = 0;
 
   // Memoized: the sidebar reads it from several template sites per render
   // and the builder allocates maps and sorts per call.
@@ -326,30 +329,30 @@ function createThreadsStore() {
 
   /**
    * Remember the open thread twice: for this window (what a reload brings
-   * back) and for the backend + account (what switching back to it reopens).
+   * back, whatever it is) and for the backend + account (what switching back
+   * to it, or the Outlook pane, reopens).
    */
   function saveCurrentThreadId(id: string | null): void {
     if (typeof localStorage === 'undefined') return;
-    const stores = [localStorage, openThreadStorage()].filter((s) => s !== null);
+    const save = (store: Storage, value: string | null) =>
+      value ? store.setItem(CURRENT_THREAD_KEY(), value) : store.removeItem(CURRENT_THREAD_KEY());
     try {
-      if (id) {
-        // Use metadata platform if available, fall back to ID-prefix detection
-        const thread = threads.find(t => t.id === id);
-        const platform = thread?.platform || detectThreadPlatform(id);
-        const platformNativeId = isPlatformNativeThreadId(id);
-        // Only skip native platform threads. A desktop-created UUID can still
-        // render as Telegram after a chat-app binding and should restore.
-        if (platform !== 'desktop' && platform !== 'callable' && platformNativeId) {
-          for (const store of stores) store.removeItem(CURRENT_THREAD_KEY());
-          return;
-        }
-        for (const store of stores) store.setItem(CURRENT_THREAD_KEY(), id);
-      } else {
-        for (const store of stores) store.removeItem(CURRENT_THREAD_KEY());
-      }
+      if (typeof sessionStorage !== 'undefined') save(sessionStorage, id);
+      save(localStorage, id && isReopenable(id) ? id : null);
     } catch (e) {
       console.error('Failed to save current thread ID:', e);
     }
+  }
+
+  /**
+   * A thread that is a chat app's own (its id says so) is not one to come
+   * back to. A desktop-created UUID can still render as Telegram after a
+   * chat-app binding, and is.
+   */
+  function isReopenable(id: string): boolean {
+    // Use metadata platform if available, fall back to ID-prefix detection
+    const platform = threads.find((t) => t.id === id)?.platform || detectThreadPlatform(id);
+    return platform === 'desktop' || platform === 'callable' || !isPlatformNativeThreadId(id);
   }
 
   return {
@@ -466,13 +469,21 @@ function createThreadsStore() {
     createThread(): Thread {
       const thread = draftThread();
       draftId = generateId();
-      unlisted.add(thread.id);
+      unlisted.set(thread.id, Infinity);
 
       threads = [thread, ...threads];
       currentThreadId = thread.id;
       saveCurrentThreadId(currentThreadId);
       saveThreads(threads);
       return thread;
+    },
+
+    /**
+     * The backend has answered for a thread, so it holds it: every list asked
+     * for from here on shows it, or it is gone.
+     */
+    threadAnswered(id: string) {
+      if (unlisted.has(id)) unlisted.set(id, listsAsked);
     },
 
     selectThread(id: string) {
@@ -688,6 +699,7 @@ function createThreadsStore() {
       syncInProgress = true;
       lastSyncError = null;
       try {
+        const list = ++listsAsked;
         const response = await api.listThreadsWithMetadata();
         if (generation !== syncGeneration) return;
         // Teams first: applying threads auto-files spawned ones into a
@@ -695,7 +707,7 @@ function createThreadsStore() {
         await this.loadThreadTeams();
         if (generation !== syncGeneration) return;
         // Backend is authoritative for the thread list, titles, and pins.
-        this._applyBackendThreads(response.threads);
+        this._applyBackendThreads(response.threads, list);
       } catch (e) {
         if (generation !== syncGeneration) return;
         lastSyncError = e instanceof Error ? e.message : String(e);
@@ -714,7 +726,8 @@ function createThreadsStore() {
 
     /**
      * Apply backend thread data to the local store.
-     * Backend is authoritative — local data is replaced.
+     * Backend is authoritative — local data is replaced. `list` is which
+     * request it answers (see `unlisted`).
      */
     _applyBackendThreads(backendThreads: Array<{
       thread_id: string;
@@ -729,7 +742,7 @@ function createThreadsStore() {
       recovered?: boolean;
       recovery_sources?: string[];
       shared?: boolean;
-    }>) {
+    }>, list: number) {
       // Build a map of local threads for preserving UI-only state
       const localMap = new Map(threads.map((t) => [t.id, t]));
 
@@ -759,7 +772,8 @@ function createThreadsStore() {
 
       const listed = new Set(merged.map((t) => t.id));
       for (const id of listed) unlisted.delete(id);
-      threads = [...threads.filter((t) => unlisted.has(t.id)), ...merged];
+      const tooEarly = (id: string) => list <= (unlisted.get(id) ?? 0);
+      threads = [...threads.filter((t) => tooEarly(t.id)), ...merged];
       if (currentThreadId && !threads.some((t) => t.id === currentThreadId)) {
         currentThreadId = null;
         saveCurrentThreadId(null);

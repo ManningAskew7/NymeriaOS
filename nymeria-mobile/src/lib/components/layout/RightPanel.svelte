@@ -15,15 +15,11 @@
   import { threadsStore } from '$lib/stores/threads.svelte';
   import { switchToThread } from '$lib/stores/navigation.svelte';
 
-  let activeTab = $state<'thread' | 'global'>('thread');
   let currentThreadId = $derived(threadsStore.currentThreadId);
-
-  // Auto-switch to Global tab when no thread is selected
-  $effect(() => {
-    if (activeTab === 'thread' && !currentThreadId) {
-      activeTab = 'global';
-    }
-  });
+  // The user's tab, and the one on show: with no thread open (the new-chat
+  // page) that is Global, and theirs is back as soon as there is one.
+  let chosenTab = $state<'thread' | 'global'>('thread');
+  let activeTab = $derived(currentThreadId ? chosenTab : 'global');
 
   // Build thread title lookup for global view
   let threadTitleMap = $derived(
@@ -32,7 +28,7 @@
 
   // Navigate to a thread (for clicking activity/todo items in global view)
   async function navigateToThread(threadId: string) {
-    activeTab = 'thread';
+    chosenTab = 'thread';
     const title = threadTitleMap[threadId] || threadId;
     await switchToThread(threadId, { ensureTitle: title });
   }
@@ -72,7 +68,8 @@
       id="dashboard-tab-thread"
       class="tab-btn"
       class:active={activeTab === 'thread'}
-      onclick={() => (activeTab = 'thread')}
+      onclick={() => (chosenTab = 'thread')}
+      disabled={!currentThreadId}
       type="button"
       role="tab"
       aria-selected={activeTab === 'thread'}
@@ -84,7 +81,7 @@
       id="dashboard-tab-global"
       class="tab-btn"
       class:active={activeTab === 'global'}
-      onclick={() => (activeTab = 'global')}
+      onclick={() => (chosenTab = 'global')}
       type="button"
       role="tab"
       aria-selected={activeTab === 'global'}
@@ -241,6 +238,10 @@
 
   .tab-btn:active {
     background: var(--bg-hover);
+  }
+
+  .tab-btn:disabled {
+    opacity: 0.5;
   }
 
   .tab-btn.active {

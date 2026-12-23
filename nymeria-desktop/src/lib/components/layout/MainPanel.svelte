@@ -149,6 +149,7 @@
   // The composer glides between its two places instead of jumping.
   let composerArea = $state<HTMLDivElement>();
   let composerTop: number | null = null;
+  let glide: Animation | undefined;
   $effect.pre(() => {
     void isNewChat;
     composerTop = untrack(() => composerArea)?.getBoundingClientRect().top ?? null;
@@ -156,10 +157,13 @@
   $effect(() => {
     void isNewChat;
     const area = untrack(() => composerArea);
+    // One still under way is part of where the composer was, not of where it
+    // is going (an edited first message goes there and straight back).
+    glide?.cancel();
     if (composerTop === null || !area || prefersReducedMotion()) return;
     const moved = composerTop - area.getBoundingClientRect().top;
     if (Math.abs(moved) < 1) return;
-    area.animate([{ transform: `translateY(${moved}px)` }, { transform: 'none' }], {
+    glide = area.animate([{ transform: `translateY(${moved}px)` }, { transform: 'none' }], {
       duration: 260,
       easing: 'cubic-bezier(0.4, 0, 0.2, 1)', // --ease-emphasis: layout shifts
     });
@@ -215,8 +219,11 @@
   }
 
   function closeThreadSettings() {
+    const closedFor = settingsThreadId;
     settingsThreadId = null;
-    adoptStartedThread();
+    // A connection switch closes the panel too, and the page has moved on by
+    // then: asking now would file the old backend's threads under the new one.
+    if (closedFor === threadsStore.pageThreadId) adoptStartedThread();
   }
 
   function closeAttachmentWarningModal() {
@@ -294,7 +301,10 @@
     try {
       recovering = await consumeTurnStream(
         api.chatStream(message, threadId, attachments, forceUnsupportedAttachments),
-        (event) => { if (ownsTurn(threadId, generation)) handleSSEEvent(event); },
+        (event) => {
+          if (event.threadId) threadsStore.threadAnswered(event.threadId);
+          if (ownsTurn(threadId, generation)) handleSSEEvent(event);
+        },
         (turnId) => { activeTurnId = turnId; },
         (turnId) => { if (threadId && ownsTurn(threadId, generation)) void recoverInterruptedTurn(threadId, turnId, generation); }
       );

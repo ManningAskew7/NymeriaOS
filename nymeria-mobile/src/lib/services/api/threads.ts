@@ -15,19 +15,6 @@ import type { AccountOverview } from '$lib/utils/newChat';
 import { ChatApi } from './chat';
 
 export class ThreadsApi extends ChatApi {
-  async listThreads(): Promise<{ thread_id: string; platform: string }[]> {
-    const response = await fetch(`${this.getBaseUrl()}/threads`, {
-      headers: this.getHeaders()
-    });
-
-    if (!response.ok) {
-      throw new Error(`API error: ${response.status}`);
-    }
-
-    const data = await response.json();
-    return data.threads || [];
-  }
-
   /**
    * List all threads with full metadata (titles, pins, platform info).
    * This is the primary method for syncing thread state from the backend.

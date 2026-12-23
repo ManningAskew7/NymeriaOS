@@ -380,7 +380,7 @@ desktop modal and mobile full-screen layouts are different.
 | **Preferences** | localStorage only | localStorage + Capacitor Preferences backup |
 | **Health polling** | Not started here | `healthStore.startPolling()` on mount |
 | **Notification polling** | Not started here | `notificationStore.startPolling()` on mount |
-| **What a launch opens** | The new-chat page. The open thread is kept in sessionStorage, so only a reload of the same window (or the Outlook pane, which uses localStorage) brings it back. A copy in localStorage is what a switch back to that connection reopens. Validates platform, falls back | The last thread, from localStorage: Android closing the app in the background and the user opening it look the same. Direct load |
+| **What a launch opens** | The new-chat page. The open thread is kept in sessionStorage, so only a reload of the same window (or the Outlook pane, which uses localStorage) brings it back, whichever thread it is. A copy in localStorage is what a switch back to that connection reopens; a chat app's own thread (`telegram_…`) is not kept there | The last thread, from localStorage: Android closing the app in the background and the user opening it look the same |
 | **SSE delay** | 500ms delay before connecting | Immediate |
 | **Autonomous SSE transport** | `fetch()` + `ReadableStream`, Bearer auth header, `client_id`, idle timeout reconnect, reconnect catch-up | `fetch()` + `ReadableStream`, Bearer auth header, `client_id`, idle timeout reconnect, reconnect catch-up, legacy query-token compatibility, Capacitor Network offline/online reconnect, mobile lifecycle reconnect |
 | **Debug logging** | Extensive `console.log` | Minimal |

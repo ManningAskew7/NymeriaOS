@@ -45,7 +45,7 @@ async function settle() {
 /** Mount the page's state as the chat panel does, and let its load land. */
 async function open() {
   stop = $effect.root(() => {
-    page = keepNewChatPage(() => inputs);
+    page = keepNewChatPage(() => ({ shown: inputs.shown, composing: inputs.composing }));
   });
   await settle();
 }
@@ -173,6 +173,15 @@ describe('what the backend said', () => {
     await settle();
     expect(getOverview).toHaveBeenCalledTimes(3);
     expect(page.accountLine).toBe('5 threads working');
+  });
+
+  it('does not ask again as a message is begun, or taken back', async () => {
+    await open();
+    for (const composing of [true, false, true]) {
+      inputs.composing = composing;
+      await settle();
+    }
+    expect(getOverview).toHaveBeenCalledTimes(1);
   });
 
   it('asks nothing before anyone is signed in', async () => {

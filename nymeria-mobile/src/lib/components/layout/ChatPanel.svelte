@@ -55,8 +55,12 @@
   }
 
   function closeThreadSettings() {
+    const closedFor = settingsThreadId;
     settingsThreadId = null;
-    adoptStartedThread();
+    // The panel also reports closed on every connection switch, open or not,
+    // and the page has moved on by then: asking now would file the old
+    // backend's threads under the new one.
+    if (closedFor === threadsStore.pageThreadId) adoptStartedThread();
   }
 
   // Load global stores for header badges, again after a connection switch
@@ -289,7 +293,10 @@
     try {
       recovering = await consumeTurnStream(
         api.chatStream(message, threadId, attachments),
-        (event) => { if (ownsTurn(threadId, generation)) handleSSEEvent(event, threadId); },
+        (event) => {
+          if (event.threadId) threadsStore.threadAnswered(event.threadId);
+          if (ownsTurn(threadId, generation)) handleSSEEvent(event, threadId);
+        },
         (turnId) => { activeTurnId = turnId; },
         (turnId) => { if (threadId && ownsTurn(threadId, generation)) void recoverInterruptedTurn(threadId, turnId, generation); }
       );

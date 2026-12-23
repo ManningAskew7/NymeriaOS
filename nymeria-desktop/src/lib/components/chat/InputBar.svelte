@@ -154,7 +154,10 @@
   let canSend = $derived(
     isStreaming
       ? !disabled && canSendWhileStreaming
-      : (inputValue.trim().length > 0 || pendingFiles.length > 0) && !disabled
+      : (inputValue.trim().length > 0 || pendingFiles.length > 0) &&
+        !disabled &&
+        // The transcript on its way would land over what was sent.
+        !chatStore.isLoadingHistory
   );
 
   // Per-model attachment caps fetched once per thread. Default to the

@@ -31,7 +31,7 @@ function memoryStorage() {
   };
 }
 
-const THREADS = ['one', 'two'].map((id) => ({
+const THREADS = ['one', 'two', 'telegram_42'].map((id) => ({
   id,
   title: id,
   createdAt: '2026-12-01T00:00:00Z',
@@ -61,13 +61,33 @@ describe('the thread a starting app opens', () => {
     const next = await start({ newWindow: true });
 
     expect(next.currentThreadId).toBeNull();
-    expect(next.threads.map((t) => t.id)).toEqual(['one', 'two']);
+    expect(next.threads.map((t) => t.id)).toEqual(['one', 'two', 'telegram_42']);
     // A connection switch still knows it: it reopens each backend's last one.
     expect(next.savedCurrentThreadId()).toBe('two');
   });
 
   it('is the one this window had, after a reload', async () => {
     (await start()).selectThread('two');
+
+    expect((await start()).currentThreadId).toBe('two');
+  });
+
+  it('is a chat app`s own thread too, after a reload, but not on coming back to its backend', async () => {
+    (await start()).selectThread('telegram_42');
+
+    const after = await start();
+
+    expect(after.currentThreadId).toBe('telegram_42');
+    expect(after.savedCurrentThreadId()).toBeNull();
+  });
+
+  it('is the one on show, in a window popped out of the Outlook pane', async () => {
+    outlook.on = true;
+    (await start()).selectThread('two');
+
+    // The browser hands the new window a copy of this one's session, and
+    // Outlook is not in it.
+    outlook.on = false;
 
     expect((await start()).currentThreadId).toBe('two');
   });

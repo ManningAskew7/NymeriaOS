@@ -2,7 +2,7 @@
   import { slide } from 'svelte/transition';
   import { Icon } from '$lib/components/common';
   import { notificationStore } from '$lib/stores/notifications.svelte';
-  import { threadsStore } from '$lib/stores/threads.svelte';
+  import { switchToThread } from '$lib/stores/navigation.svelte';
   import { DROPDOWN_TRANSITION } from '$lib/utils/transitions';
   import NotificationItem from './NotificationItem.svelte';
 
@@ -59,7 +59,7 @@
   function handleNotificationClick(notification: { threadId?: string; id: string }) {
     // Navigate to thread if available
     if (notification.threadId) {
-      threadsStore.selectThread(notification.threadId);
+      void switchToThread(notification.threadId);
     }
     // Mark as read
     notificationStore.markRead(notification.id);

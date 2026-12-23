@@ -10,8 +10,9 @@
   import { healthStore } from '$lib/stores/health.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { autonomousStore } from '$lib/stores/autonomous.svelte';
+  import { loadOpenThread } from '$lib/stores/navigation.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
-  import { api, probeConnection } from '$lib/services/api.svelte';
+  import { probeConnection } from '$lib/services/api.svelte';
   import { initLifecycle, destroyLifecycle, backupToPreferences, restoreFromPreferences } from '$lib/utils/lifecycle';
   import {
     extractTokenFromHash,
@@ -29,8 +30,8 @@
   completeSetupIfConfigured();
 
   // The app is coming back to the thread it had open: say so from the first
-  // frame. Without it the new-chat page would show, and take a message, until
-  // the backend has confirmed the thread.
+  // frame. Without it the new-chat page would show, and the composer send,
+  // until the backend has confirmed the thread.
   if (configStore.isConfigured && threadsStore.currentThreadId) chatStore.setLoadingHistory(true);
 
   // First-run token handoff (`#token=nym_...` fragment planted by the setup
@@ -67,38 +68,6 @@
       // something above throw: a stuck flag would brick boot on this path.
       consumingTokenHandoff = false;
     }
-  }
-
-  function loadThreadHistory(threadId: string) {
-    chatStore.clearMessages();
-    chatStore.setLoadingHistory(true);
-    Promise.all([
-      api.getThreadHistory(threadId),
-      api.getThreadContextStats(threadId),
-    ])
-      .then(([history, stats]) => {
-        if (threadsStore.currentThreadId === threadId && !chatStore.isStreaming) {
-          chatStore.setMessages(history.messages);
-          chatStore.setContextStats(stats);
-          chatStore.setActiveModel(stats?.model ?? null);
-          chatStore.setLoadingHistory(false);
-        }
-      })
-      .catch((err) => {
-        console.error('[Page] Failed to load thread history:', err);
-        if (threadsStore.currentThreadId === threadId) {
-          chatStore.setLoadingHistory(false);
-          if (isNotFoundError(err)) {
-            threadsStore.clearCurrent();
-            chatStore.clearMessages();
-            void threadsStore.syncFromBackend();
-          }
-        }
-      });
-  }
-
-  function isNotFoundError(error: unknown): boolean {
-    return error instanceof Error && /\b404\b/.test(error.message);
   }
 
   function handleBackButton() {
@@ -188,7 +157,7 @@
         // the app was starting: loading would cut off its reply.
         const initialThreadId = threadsStore.currentThreadId;
         if (initialThreadId && chatStore.messages.length === 0) {
-          loadThreadHistory(initialThreadId);
+          void loadOpenThread(initialThreadId);
         } else {
           chatStore.setLoadingHistory(false);
         }

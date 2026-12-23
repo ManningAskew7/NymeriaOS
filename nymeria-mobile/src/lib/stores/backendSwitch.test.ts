@@ -102,6 +102,7 @@ import { configStore, currentIdentityScope, scopedKey } from './config.svelte';
 import { serverSettingsStore } from './serverSettings.svelte';
 import { threadsStore } from './threads.svelte';
 import { chatStore } from './chat.svelte';
+import { switchToThread } from './navigation.svelte';
 import { autonomousStore } from './autonomous.svelte';
 import { healthStore } from './health.svelte';
 import { notificationStore } from './notifications.svelte';
@@ -206,6 +207,18 @@ describe('Save with a changed connection runs the full switch', () => {
     // Review C-LOW-1: the switch reopens the thread this backend + account
     // last had open when it still exists (it used to land on none).
     expect(threadsStore.currentThreadId).toBe('a-thread');
+  });
+
+  it('a thread still loading on A is not waited for on B', async () => {
+    threadsStore.clearCurrent();
+    (api.getThreadHistory as Mock).mockReturnValue(new Promise(() => undefined));
+    void switchToThread('a-thread');
+    expect(chatStore.setLoadingHistory).toHaveBeenLastCalledWith(true);
+
+    (api.listThreadsWithMetadata as Mock).mockResolvedValue({ threads: [threadRow('b-thread')] });
+    await saveConnection(B, 'nym_b');
+
+    expect(chatStore.setLoadingHistory).toHaveBeenLastCalledWith(false);
   });
 
   it('a refused token does not reconnect the stream or polling, and says so', async () => {

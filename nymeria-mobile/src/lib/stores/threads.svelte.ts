@@ -157,10 +157,12 @@ function createThreadsStore() {
       messageCount: 0,
     };
   }
-  // Threads begun here that no backend list has shown yet. A list requested
-  // before the first message arrived does not know its thread, and must not
-  // drop it, and the reply streaming into it, when it lands.
-  const unlisted = new Set<string>();
+  // Threads begun here that no backend list has shown yet, each with the last
+  // list request that may not know it: any, until the backend has answered
+  // for the thread. Such a list must not drop it, and the reply streaming into
+  // it, when it lands. A later one is right: the thread was deleted elsewhere.
+  const unlisted = new Map<string, number>();
+  let listsAsked = 0;
 
   // Gates the UI on the first sync attempt so cached localStorage threads
   // don't render as authoritative before /me + syncFromBackend complete.
@@ -403,13 +405,21 @@ function createThreadsStore() {
     createThread(): Thread {
       const thread = draftThread();
       draftId = generateId();
-      unlisted.add(thread.id);
+      unlisted.set(thread.id, Infinity);
 
       threads = [thread, ...threads];
       currentThreadId = thread.id;
       saveCurrentThreadId(currentThreadId);
       saveThreads(threads);
       return thread;
+    },
+
+    /**
+     * The backend has answered for a thread, so it holds it: every list asked
+     * for from here on shows it, or it is gone.
+     */
+    threadAnswered(id: string) {
+      if (unlisted.has(id)) unlisted.set(id, listsAsked);
     },
 
     selectThread(id: string) {
@@ -604,10 +614,11 @@ function createThreadsStore() {
       syncInProgress = true;
       lastSyncError = null;
       try {
+        const list = ++listsAsked;
         const response = await api.listThreadsWithMetadata();
         if (generation !== syncGeneration) return;
         // Backend is authoritative for the thread list, titles, and pins.
-        this._applyBackendThreads(response.threads);
+        this._applyBackendThreads(response.threads, list);
       } catch (e) {
         if (generation !== syncGeneration) return;
         lastSyncError = e instanceof Error ? e.message : String(e);
@@ -626,7 +637,8 @@ function createThreadsStore() {
 
     /**
      * Apply backend thread data to the local store.
-     * Backend is authoritative — local data is replaced.
+     * Backend is authoritative — local data is replaced. `list` is which
+     * request it answers (see `unlisted`).
      */
     _applyBackendThreads(backendThreads: Array<{
       thread_id: string;
@@ -641,7 +653,7 @@ function createThreadsStore() {
       recovered?: boolean;
       recovery_sources?: string[];
       shared?: boolean;
-    }>) {
+    }>, list: number) {
       // Build a map of local threads for preserving UI-only state
       const localMap = new Map(threads.map((t) => [t.id, t]));
 
@@ -671,7 +683,8 @@ function createThreadsStore() {
 
       const listed = new Set(merged.map((t) => t.id));
       for (const id of listed) unlisted.delete(id);
-      threads = [...threads.filter((t) => unlisted.has(t.id)), ...merged];
+      const tooEarly = (id: string) => list <= (unlisted.get(id) ?? 0);
+      threads = [...threads.filter((t) => tooEarly(t.id)), ...merged];
       if (currentThreadId && !threads.some((t) => t.id === currentThreadId)) {
         currentThreadId = null;
         saveCurrentThreadId(null);

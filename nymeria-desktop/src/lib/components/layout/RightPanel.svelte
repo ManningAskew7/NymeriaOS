@@ -20,8 +20,11 @@
 
   let isCollapsed = $derived(uiStore.rightPanelCollapsed);
 
-  let activeTab = $state<'thread' | 'global'>('thread');
   let currentThreadId = $derived(threadsStore.currentThreadId);
+  // The user's tab, and the one on show: with no thread open (the new-chat
+  // page) that is Global, and theirs is back as soon as there is one.
+  let chosenTab = $state<'thread' | 'global'>('thread');
+  let activeTab = $derived(currentThreadId ? chosenTab : 'global');
 
   // Create flows are launched from the always-visible section headers, so the
   // modals live here at the panel level rather than inside the collapsible
@@ -47,13 +50,6 @@
     }
   });
 
-  // Auto-switch to Global tab when no thread is selected
-  $effect(() => {
-    if (activeTab === 'thread' && !currentThreadId) {
-      activeTab = 'global';
-    }
-  });
-
   // Build thread title lookup for global view
   let threadTitleMap = $derived(
     Object.fromEntries(threadsStore.threads.map(t => [t.id, t.title]))
@@ -61,7 +57,7 @@
 
   // Navigate to a thread (for clicking activity/todo items in global view)
   async function navigateToThread(threadId: string) {
-    activeTab = 'thread';
+    chosenTab = 'thread';
     const title = threadTitleMap[threadId] || threadId;
     await switchToThread(threadId, { ensureTitle: title });
   }
@@ -71,7 +67,7 @@
   <header class="panel-header">
     <h2 class="panel-title">Dashboard</h2>
     <!-- "This Thread" is only meaningful when a thread is selected; without
-         one the panel is pinned to Global (see the auto-switch effect above),
+         one the panel is pinned to Global (see `activeTab` above),
          so the tab is disabled rather than bouncing selection back. -->
     <SegmentedTabs
       ariaLabel="Dashboard view"
@@ -81,7 +77,7 @@
         { id: 'global', label: 'Global', domId: 'dashboard-tab-global' },
       ]}
       active={activeTab}
-      onSelect={(id) => (activeTab = id as 'thread' | 'global')}
+      onSelect={(id) => (chosenTab = id as 'thread' | 'global')}
     />
   </header>
 

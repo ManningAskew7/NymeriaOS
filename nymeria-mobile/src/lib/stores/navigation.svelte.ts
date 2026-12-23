@@ -11,6 +11,10 @@ function isNotFoundError(error: unknown): boolean {
   return error instanceof Error && /\b404\b/.test(error.message);
 }
 
+// Several loads can be under way (one thread after another tapped); the last
+// one started is the one the pane waits for.
+let newestLoad = 0;
+
 /**
  * Shared thread-switch pipeline for mobile.
  * Navigates to the chat panel after switching, unless `navigate` is false
@@ -30,11 +34,31 @@ export async function switchToThread(
     threadsStore.ensureThread(threadId, options.ensureTitle);
   }
   threadsStore.selectThread(threadId);
-  chatStore.prepareForThreadSwitch();
-  chatStore.setLoadingHistory(true);
+  // Only a listed thread can be opened (an old notification may name one that
+  // was deleted since). The pane keeps what it shows.
+  if (threadsStore.currentThreadId !== threadId) {
+    return { success: false, error: 'That thread is no longer in your list.' };
+  }
 
   // Navigate to chat panel immediately
   if (navigate) uiStore.goToChat();
+  return loadOpenThread(threadId);
+}
+
+/**
+ * Bring the open thread's history into the pane, and join a turn it has
+ * running: the second half of a thread switch, and what a starting app does
+ * for the thread it comes back to. The composer sends nothing meanwhile (it
+ * would answer over the transcript on its way), so every end of this lets
+ * go of `isLoadingHistory` unless a newer load has taken it over.
+ */
+export async function loadOpenThread(threadId: string): Promise<SwitchResult> {
+  const load = ++newestLoad;
+  const letGo = () => {
+    if (load === newestLoad) chatStore.setLoadingHistory(false);
+  };
+  chatStore.prepareForThreadSwitch();
+  chatStore.setLoadingHistory(true);
 
   try {
     const [history, stats, status] = await Promise.all([
@@ -45,14 +69,16 @@ export async function switchToThread(
       api.getThreadStatus(threadId).catch(() => null),
     ]);
 
-    // Stale navigation guard. Leave isLoadingHistory alone: whichever
-    // thread the user ended up on owns it now.
-    if (threadsStore.currentThreadId !== threadId) return { success: true };
+    // Stale navigation guard: the user has left this thread meanwhile.
+    if (threadsStore.currentThreadId !== threadId) {
+      letGo();
+      return { success: true };
+    }
 
     chatStore.setMessages(history.messages);
     chatStore.setContextStats(stats);
     chatStore.setActiveModel(stats?.model ?? null);
-    chatStore.setLoadingHistory(false);
+    letGo();
 
     // Stream recovery for active interactive streams.
     // Only reuse the last assistant message when it is still streaming;
@@ -82,9 +108,9 @@ export async function switchToThread(
     return { success: true };
   } catch (error) {
     console.error('Failed to load thread history:', error);
+    letGo();
     if (threadsStore.currentThreadId !== threadId) return { success: true };
     chatStore.clearMessages();
-    chatStore.setLoadingHistory(false);
     if (isNotFoundError(error)) {
       threadsStore.clearCurrent();
       await threadsStore.syncFromBackend();

@@ -101,6 +101,8 @@ import { createConnectionsStore } from './connections.svelte';
 import { configStore, currentIdentityScope, scopedKey } from './config.svelte';
 import { serverSettingsStore } from './serverSettings.svelte';
 import { threadsStore } from './threads.svelte';
+import { chatStore } from './chat.svelte';
+import { switchToThread } from './navigation.svelte';
 import { threadConfigStore } from './threadConfig.svelte';
 import { uiPromptStore } from './uiPrompt.svelte';
 import { authPromptStore } from './authPrompt.svelte';
@@ -373,6 +375,20 @@ describe('a switch reopens the backend`s last open thread when it still exists t
     await connections.applyConnection(A, 'nym_a');
     expect(threadsStore.currentThreadId).toBe('desk-a');
     expect(api.getThreadHistory).toHaveBeenCalledWith('desk-a');
+  });
+
+  it('one still loading on A is not waited for on B', async () => {
+    (api.listThreadsWithMetadata as Mock).mockResolvedValue(onA);
+    (api.getThreadHistory as Mock).mockReturnValue(new Promise(() => undefined));
+    await connections.applyConnection(A, 'nym_a');
+    threadsStore.clearCurrent();
+    void switchToThread('desk-a');
+    expect(chatStore.setLoadingHistory).toHaveBeenLastCalledWith(true);
+
+    (api.listThreadsWithMetadata as Mock).mockResolvedValue(onB);
+    await connections.applyConnection(B, 'nym_b');
+
+    expect(chatStore.setLoadingHistory).toHaveBeenLastCalledWith(false);
   });
 
   it('a thread the backend no longer has is not reopened', async () => {

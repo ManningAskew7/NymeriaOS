@@ -64,4 +64,19 @@ describe('the new-chat page', () => {
     expect(threadsStore.currentThreadId).toBeNull();
     expect(chatStore.isBlank).toBe(true);
   });
+
+  it('opens over a reply still streaming, which goes on without the page', () => {
+    const { id } = threadsStore.createThread();
+    chatStore.addUserMessage('hello');
+    chatStore.addAssistantMessage();
+    const generation = chatStore.beginStream(id);
+    chatStore.setCompacting(true, 'Compacting');
+
+    openNewChat();
+
+    expect(chatStore.ownsStream(generation)).toBe(false);
+    expect(chatStore.isStreaming).toBe(false);
+    expect(chatStore.isCompacting).toBe(false);
+    expect(chatStore.isBlank).toBe(true);
+  });
 });

@@ -36,7 +36,7 @@ describe('platform (shared-channel) threads in the list', () => {
         title_source: 'user',
       }),
       backendRow({ thread_id: 'twitch_nova', title: 'twitch_nova', platform: 'twitch', shared: true }),
-    ]);
+    ], 1);
 
     const byId = new Map(threadsStore.threads.map((t) => [t.id, t]));
     expect(byId.get('personal')?.shared).toBe(false);

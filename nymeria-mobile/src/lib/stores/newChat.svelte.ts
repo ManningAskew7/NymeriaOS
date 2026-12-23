@@ -59,16 +59,17 @@ export interface NewChatPage {
 
 export function keepNewChatPage(inputs: () => NewChatInputs): NewChatPage {
   let held = $state(false);
+  // On its own: the page asks when it opens, not when the user starts typing.
+  const shown = $derived(inputs().shown);
 
   // Asked again each time the page opens, since its line is about right now.
   $effect(() => {
-    if (!inputs().shown || !configStore.isConfigured || !configStore.identity) return;
+    if (!shown || !configStore.isConfigured || !configStore.identity) return;
     untrack(() => void load());
   });
 
   $effect(() => {
-    const { shown, composing } = inputs();
-    if (!shown || composing || held || !settled) return;
+    if (!shown || inputs().composing || held || !settled) return;
     if (startersFrom(overview).length < 2 || prefersReducedMotion()) return;
     const timer = setInterval(() => {
       // A window in the background would run through the list unseen.

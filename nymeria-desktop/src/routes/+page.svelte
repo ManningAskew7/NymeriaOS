@@ -21,8 +21,8 @@
   import { threadsStore } from '$lib/stores/threads.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
   import { connectionsStore } from '$lib/stores/connections.svelte';
-  import { openNewChat } from '$lib/stores/navigation.svelte';
-  import { startSyncPoll, stopSyncPoll } from '$lib/stores/syncPoll.svelte';
+  import { loadOpenThread } from '$lib/stores/navigation.svelte';
+  import { stopSyncPoll } from '$lib/stores/syncPoll.svelte';
   import { api, probeConnection } from '$lib/services/api.svelte';
   import { debugLog } from '$lib/utils/debug';
   import { createInitGate } from '$lib/utils/appInit';
@@ -44,8 +44,8 @@
   }
 
   // This window is coming back to the thread it had open: say so from the
-  // first frame. Without it the new-chat page would show, and take a message,
-  // until the backend has confirmed the thread.
+  // first frame. Without it the new-chat page would show, and the composer
+  // send, until the backend has confirmed the thread.
   if (configStore.isConfigured && threadsStore.currentThreadId) chatStore.setLoadingHistory(true);
 
   // First-run token handoff: `nymeria init` opens the served web UI with a
@@ -153,111 +153,6 @@
     }
   }
 
-  /**
-   * Load history for a thread ID, guarding against stale applies.
-   * Only updates chat state if the user hasn't navigated away.
-   */
-  function loadThreadHistory(threadId: string) {
-    chatStore.clearMessages();
-    chatStore.setLoadingHistory(true);
-    stopSyncPoll();
-    Promise.all([
-      api.getThreadHistory(threadId),
-      api.getThreadContextStats(threadId),
-      api.getThreadStatus(threadId),
-    ]).then(([history, stats, status]) => {
-      // Only apply if the user hasn't switched threads or started streaming
-      if (threadsStore.currentThreadId === threadId && !chatStore.isStreaming) {
-        chatStore.setMessages(history.messages);
-        chatStore.setContextStats(stats);
-        chatStore.setActiveModel(stats?.model ?? null);
-        chatStore.setLoadingHistory(false);
-
-        // Start the cross-client sync poller
-        startSyncPoll(threadId, status);
-      } else {
-        // Stale: another loader now owns the flag, don't touch it.
-      }
-    }).catch((err) => {
-      console.error('[Page] Failed to load thread history:', err);
-      if (threadsStore.currentThreadId === threadId) {
-        chatStore.setLoadingHistory(false);
-        if (isNotFoundError(err)) {
-          threadsStore.clearCurrent();
-          chatStore.clearMessages();
-          void threadsStore.syncFromBackend();
-        }
-      }
-    });
-  }
-
-  function isNotFoundError(error: unknown): boolean {
-    return error instanceof Error && /\b404\b/.test(error.message);
-  }
-
-  function fallbackRestorableThread(
-    backendThreads: { thread_id: string; platform: string }[],
-    excludeId?: string
-  ) {
-    const restorableIds = new Set(
-      backendThreads
-        .filter((t) => t.platform === 'desktop' || t.platform === 'cli' || t.platform === 'callable')
-        .map((t) => t.thread_id)
-    );
-    return threadsStore.threads
-      .filter((t) => t.id !== excludeId && restorableIds.has(t.id))
-      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0];
-  }
-
-  function selectFallbackOrClear(
-    backendThreads: { thread_id: string; platform: string }[],
-    excludeId?: string
-  ) {
-    const fallback = fallbackRestorableThread(backendThreads, excludeId);
-    if (fallback) {
-      threadsStore.selectThread(fallback.id);
-      debugLog('[Page] Switched to fallback thread:', fallback.id);
-      loadThreadHistory(fallback.id);
-    } else {
-      openNewChat();
-      debugLog('[Page] No restorable threads available, showing the new-chat page');
-    }
-  }
-
-  /**
-   * Validate the restored thread against the backend and load its history.
-   * If the restored thread is native-platform-only (trigger, webhook), switch
-   * to the most recent personal thread instead.
-   */
-  function restoreThread(restoredId: string) {
-    api.listThreads().then((backendThreads) => {
-      // Bail if user already navigated away during the request
-      if (threadsStore.currentThreadId !== restoredId) return;
-
-      const match = backendThreads.find((t) => t.thread_id === restoredId);
-      if (!match) {
-        debugLog(`[Page] Restored thread ${restoredId} is no longer listed, clearing stale selection`);
-        selectFallbackOrClear(backendThreads, restoredId);
-        return;
-      }
-
-      if (match.platform !== 'desktop' && match.platform !== 'cli' && match.platform !== 'callable') {
-        debugLog(`[Page] Restored thread ${restoredId} is ${match.platform}, finding personal thread`);
-        selectFallbackOrClear(backendThreads, restoredId);
-        return;
-      }
-
-      // Thread is restorable — load it
-      loadThreadHistory(restoredId);
-    }).catch((err) => {
-      console.warn('[Page] Backend thread validation failed, loading directly:', err);
-      // Backend unreachable — load the restored thread as-is
-      if (threadsStore.currentThreadId === restoredId) {
-        loadThreadHistory(restoredId);
-      }
-    });
-  }
-
   // Run the post-config init sequence exactly once, the first time the client
   // is configured. Reacting to configStore.isConfigured (rather than a one-shot
   // onMount) covers all three arrival points: credentials cached at mount,
@@ -349,7 +244,7 @@
       const initialThreadId = threadsStore.currentThreadId;
       if (initialThreadId && chatStore.messages.length === 0) {
         debugLog('[Page] Restoring thread:', initialThreadId);
-        restoreThread(initialThreadId);
+        void loadOpenThread(initialThreadId);
       } else {
         chatStore.setLoadingHistory(false);
       }

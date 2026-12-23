@@ -39,7 +39,11 @@ EXACT_MATCH: set[str] = {
     "lib/components/chat/StarterQuestion.svelte",
     "lib/stores/newChat.svelte.ts",
     "lib/stores/newChat.svelte.test.ts",
+    "lib/services/api/threads.test.ts",
     "lib/stores/openNewChat.test.ts",
+    # Opening a thread, by a click or on coming back to it (the shared half
+    # of the per-app navigation stores).
+    "lib/stores/openThread.test.ts",
     "lib/stores/threads.draft.test.ts",
     "lib/utils/newChat.ts",
     "lib/utils/newChat.test.ts",
