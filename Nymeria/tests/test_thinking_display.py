@@ -831,7 +831,7 @@ def test_the_overview_of_a_real_thread_carries_the_three_fields():
     from nymeria.api.thread_overview import _llm_section
 
     agent = SimpleNamespace(
-        _get_llm_config_for_thread=lambda thread_id: LLMConfig(
+        _get_llm_config_for_thread=lambda thread_id, user_id: LLMConfig(
             provider="anthropic",
             model="claude-fable-5-2",
             base_url="https://litellm.internal/v1",
@@ -839,7 +839,7 @@ def test_the_overview_of_a_real_thread_carries_the_three_fields():
         )
     )
 
-    section = _llm_section(agent, _Settings(), "thread-1", None)
+    section = _llm_section(agent, _Settings(), "user-1", "thread-1", None)
 
     # Asked for, and not served on this unmeasured gateway.
     assert section["thinking_display"] == "updates"

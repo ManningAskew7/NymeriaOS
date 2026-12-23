@@ -407,6 +407,9 @@ def test_list_threads_owned_only_for_regular_user_returns_owned_only(
 
     agent.accounts_repo.claim_thread("owned", "u")
     agent.thread_metadata_manager.upsert_thread("u", "owned", title="Owned")
+    # Just begun: claimed by its first message, nothing else written yet. The
+    # apps drop a thread their list leaves out, with the user still in it.
+    agent.accounts_repo.claim_thread("begun", "u")
     # A lingering metadata row with no owner — would normally appear as a
     # recovered thread in the default response.
     agent.thread_metadata_manager.upsert_thread("u", "lingering", title="Lingering")
@@ -417,7 +420,7 @@ def test_list_threads_owned_only_for_regular_user_returns_owned_only(
 
     assert owned_response.status_code == 200
     ids = {row["thread_id"] for row in owned_response.json()["threads"]}
-    assert ids == {"owned"}
+    assert ids == {"owned", "begun"}
 
 
 def _insert_checkpoint_thread(api_client_builder, tmp_path: Path, thread_id: str) -> None:
