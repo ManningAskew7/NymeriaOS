@@ -109,9 +109,15 @@ export function firstRunSurface(input: {
    * Optional so web builds, which only run the origin probe, pass nothing.
    */
   serverProbe?: OriginProbe;
+  /**
+   * A returning user whose token has not been read from the keychain yet. The
+   * setup surface stays up once it has mounted, so it must not mount for them.
+   */
+  tokenPending?: boolean;
 }): FirstRunSurface {
   if (input.setupActive) return 'setup';
   if (!input.needsSetup) return 'app';
+  if (input.tokenPending) return 'probing';
   // Hold a connecting state rather than flashing the hub and swapping it for
   // the sign-in card when a probe lands (same reasoning as the token
   // handoff splash).

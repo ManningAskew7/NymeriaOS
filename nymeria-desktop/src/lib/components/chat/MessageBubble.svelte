@@ -11,6 +11,7 @@
   import { THINKING_UPDATE_LABEL, transcriptStepView } from '$lib/utils/reasoningEffort';
   import { threadConfigStore } from '$lib/stores/threadConfig.svelte';
   import { threadsStore } from '$lib/stores/threads.svelte';
+  import { switchToThread } from '$lib/stores/navigation.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
   import { errorsStore } from '$lib/stores/errors.svelte';
   import { api } from '$lib/services/api.svelte';
@@ -639,7 +640,7 @@
         <button
           type="button"
           class="dispatch-badge"
-          onclick={() => message.dispatchInfo && threadsStore.selectThread(message.dispatchInfo.threadId)}
+          onclick={() => message.dispatchInfo && void switchToThread(message.dispatchInfo.threadId)}
           title="Open this thread"
           aria-label={`Open thread: ${message.dispatchInfo.title || message.dispatchInfo.threadId}`}
         >

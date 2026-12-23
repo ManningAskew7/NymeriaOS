@@ -18,6 +18,9 @@ export class ThreadsApi extends ChatApi {
   /**
    * List all threads with full metadata (titles, pins, platform info).
    * This is the primary method for syncing thread state from the backend.
+   * `owned_only` is what makes it complete: the plain list leaves out a
+   * thread that has an owner and nothing else yet, and the stores drop what
+   * a list leaves out.
    */
   async listThreadsWithMetadata(): Promise<{
     threads: Array<{

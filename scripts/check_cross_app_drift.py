@@ -45,6 +45,10 @@ EXACT_MATCH: set[str] = {
     # of the per-app navigation stores).
     "lib/stores/openThread.test.ts",
     "lib/stores/threads.draft.test.ts",
+    "lib/utils/composerSend.ts",
+    "lib/utils/composerSend.test.ts",
+    "lib/utils/threadDelete.ts",
+    "lib/utils/threadDelete.test.ts",
     "lib/utils/newChat.ts",
     "lib/utils/newChat.test.ts",
     "lib/components/chat/QueuedBatch.svelte",

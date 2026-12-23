@@ -7,6 +7,7 @@
   import { renderMarkdown, renderMarkdownStreaming } from '$lib/utils/markdown';
   import { THINKING_UPDATE_LABEL, reasoningText, transcriptStepView } from '$lib/utils/reasoningEffort';
   import { threadsStore } from '$lib/stores/threads.svelte';
+  import { switchToThread } from '$lib/stores/navigation.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
   import { errorsStore } from '$lib/stores/errors.svelte';
   import { api } from '$lib/services/api.svelte';
@@ -498,7 +499,7 @@
         <button
           type="button"
           class="dispatch-badge"
-          onclick={() => message.dispatchInfo && threadsStore.selectThread(message.dispatchInfo.threadId)}
+          onclick={() => message.dispatchInfo && void switchToThread(message.dispatchInfo.threadId)}
           aria-label={`Open thread: ${message.dispatchInfo.title || message.dispatchInfo.threadId}`}
         >
           <Icon name="info" size={14} />

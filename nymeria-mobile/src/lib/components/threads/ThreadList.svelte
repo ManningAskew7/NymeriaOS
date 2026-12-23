@@ -1,6 +1,6 @@
 <script lang="ts">
   import { threadsStore } from '$lib/stores/threads.svelte';
-  import { switchToThread } from '$lib/stores/navigation.svelte';
+  import { removeThreadsAndSettlePane, switchToThread } from '$lib/stores/navigation.svelte';
   import ThreadItem from './ThreadItem.svelte';
   import Icon from '$lib/components/common/Icon.svelte';
 
@@ -28,7 +28,7 @@
 
   function handleDelete(threadId: string) {
     if (confirm('Delete this thread?')) {
-      threadsStore.deleteThread(threadId);
+      removeThreadsAndSettlePane([threadId], (id) => threadsStore.deleteThread(id));
     }
   }
 

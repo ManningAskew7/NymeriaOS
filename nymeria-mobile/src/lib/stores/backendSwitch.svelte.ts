@@ -22,7 +22,7 @@ import { threadsStore } from './threads.svelte';
 import { autonomousStore } from './autonomous.svelte';
 import { healthStore } from './health.svelte';
 import { notificationStore } from './notifications.svelte';
-import { switchToThread } from './navigation.svelte';
+import { abandonThreadLoad, switchToThread } from './navigation.svelte';
 import { probeConnection } from '$lib/services/api.svelte';
 import { backupToPreferences } from '$lib/utils/lifecycle';
 import { normalizeBackendUrl } from '$lib/utils/identityScope';
@@ -52,8 +52,8 @@ export async function switchBackend(apiUrl: string, apiKey: string): Promise<Swi
 
   // 2. Clear the open transcript (bumps the stream generation, withdraws pending prompts).
   chatStore.clearMessages();
-  // A history load in flight belongs to the old backend and lands nowhere.
-  chatStore.setLoadingHistory(false);
+  // A history load in flight belongs to the old backend.
+  abandonThreadLoad();
 
   // 3. Drop every backend-scoped store's state BEFORE the api client targets
   //    the new backend: nothing the old one served is readable, or postable

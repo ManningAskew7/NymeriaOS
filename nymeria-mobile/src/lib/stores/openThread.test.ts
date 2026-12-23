@@ -21,17 +21,22 @@ vi.mock('$lib/services/api.svelte', () => ({
     getThreadStatus: vi.fn(),
     listThreadsWithMetadata: vi.fn(),
     listThreadTeams: vi.fn().mockResolvedValue([]),
+    deleteThread: vi.fn().mockResolvedValue(undefined),
   },
 }));
 
 import { chatStore } from './chat.svelte';
-import { loadOpenThread, switchToThread } from './navigation.svelte';
+import {
+  removeThreadsAndSettlePane,
+  restoreOpenThread,
+  switchToThread,
+} from './navigation.svelte';
 import { threadsStore } from './threads.svelte';
 import { api } from '$lib/services/api.svelte';
 
 const mocked = api as unknown as Record<string, Mock>;
 
-/** Each thread's history request, answered when the test says so. */
+/** Each thread's newest history request, answered when the test says so. */
 let answers: Record<string, { land: () => void; fail: (error: Error) => void }> = {};
 const texts = () => chatStore.messages.map((m) => m.content);
 
@@ -88,18 +93,41 @@ describe('opening a thread', () => {
     expect(chatStore.isLoadingHistory).toBe(false);
   });
 
+  it.each<[string, (request: (typeof answers)[string]) => void]>([
+    ['lands', (request) => request.land()],
+    ['fails', (request) => request.fail(new Error('API error: 404'))],
+  ])('keeps what was said since, when an old request for the same thread %s', async (_name, answer) => {
+    // The first one hangs; away and back again is how a user retries it.
+    const hung = switchToThread('one');
+    const old = answers.one;
+    void switchToThread('two');
+    const retried = switchToThread('one');
+    answers.one.land();
+    await retried;
+    chatStore.addUserMessage('and since');
+
+    answer(old);
+    await hung;
+
+    expect(threadsStore.currentThreadId).toBe('one');
+    expect(texts()).toEqual(['said in one', 'and since']);
+  });
+
   it.each([
     ['lands', () => answers.one.land()],
     ['fails', () => answers.one.fail(new Error('API error: 404'))],
-  ])('takes messages again when the thread went away before its history %s', async (_name, answer) => {
+  ])('is the new-chat page when the thread went away before its history %s', async (_name, answer) => {
+    const before = switchToThread('two');
+    answers.two.land();
+    await before;
     const opened = switchToThread('one');
     threadsStore.clearCurrent();
 
     answer();
 
     expect(await opened).toEqual({ success: true });
-    expect(texts()).toEqual([]);
-    expect(chatStore.isLoadingHistory).toBe(false);
+    // Not the transcript of the thread before it, with none open.
+    expect(chatStore.isBlank).toBe(true);
   });
 
   it('that the list does not have leaves the page alone', async () => {
@@ -117,10 +145,15 @@ describe('opening a thread', () => {
 });
 
 describe('coming back to the thread that was open', () => {
-  beforeEach(() => threadsStore.selectThread('one'));
+  beforeEach(() => {
+    // As a starting app has it: selected, and said to be loading from the
+    // first frame.
+    threadsStore.selectThread('one');
+    chatStore.setLoadingHistory(true);
+  });
 
   it('loads it, although it is the open one already', async () => {
-    const loaded = loadOpenThread('one');
+    const loaded = restoreOpenThread();
     expect(chatStore.isLoadingHistory).toBe(true);
     answers.one.land();
     await loaded;
@@ -128,18 +161,24 @@ describe('coming back to the thread that was open', () => {
     expect(chatStore.isLoadingHistory).toBe(false);
   });
 
-  it('joins the turn it has running', async () => {
+  it('joins the turn it has running, even when its messages are in already', async () => {
+    // The event stream catches up on the open thread as soon as it connects.
+    chatStore.addUserMessage('from the event stream');
     mocked.getThreadStatus.mockResolvedValue({
       turn: { turnId: 'turn-1', state: 'live', truncated: false, userMessageId: 'g-1' },
     });
-    const loaded = loadOpenThread('one');
+    const loaded = restoreOpenThread();
     answers.one.land();
     await loaded;
     expect(chatStore.viewerAttachRequest).toMatchObject({ threadId: 'one', turnId: 'turn-1' });
   });
 
   it('is the new-chat page when the backend no longer has it', async () => {
-    const loaded = loadOpenThread('one');
+    // Still in the list, as a list read a moment earlier would have it.
+    mocked.listThreadsWithMetadata.mockResolvedValue({
+      threads: [{ thread_id: 'one', title: 'One', pinned: false, platform: 'desktop', platform_meta: null }],
+    });
+    const loaded = restoreOpenThread();
     answers.one.fail(new Error('API error: 404'));
     await loaded;
     expect(threadsStore.currentThreadId).toBeNull();
@@ -147,10 +186,64 @@ describe('coming back to the thread that was open', () => {
   });
 
   it('stays on it when the backend cannot be reached', async () => {
-    const loaded = loadOpenThread('one');
+    const loaded = restoreOpenThread();
     answers.one.fail(new TypeError('Failed to fetch'));
-    expect(await loaded).toEqual({ success: false, error: 'Failed to fetch' });
+    await loaded;
     expect(threadsStore.currentThreadId).toBe('one');
     expect(chatStore.isLoadingHistory).toBe(false);
+  });
+});
+
+describe('a starting app with no thread to come back to', () => {
+  it('is on the new-chat page, also when the backend has forgotten the one it had', async () => {
+    chatStore.setLoadingHistory(true);
+    await restoreOpenThread();
+    expect(chatStore.isBlank).toBe(true);
+    expect(mocked.getThreadHistory).not.toHaveBeenCalled();
+  });
+
+  it('leaves alone what was sent from there meanwhile', async () => {
+    threadsStore.createThread();
+    chatStore.addUserMessage('sent while starting');
+    await restoreOpenThread();
+    expect(mocked.getThreadHistory).not.toHaveBeenCalled();
+    expect(texts()).toEqual(['sent while starting']);
+  });
+});
+
+describe('deleting a thread', () => {
+  const remove = (id: string) =>
+    removeThreadsAndSettlePane([id], (threadId) => threadsStore.deleteThread(threadId));
+
+  beforeEach(async () => {
+    const opened = switchToThread('two');
+    answers.two.land();
+    await opened;
+  });
+
+  it('that is open brings up the next one, with its own messages', async () => {
+    remove('two');
+    expect(threadsStore.currentThreadId).toBe('one');
+    answers.one.land();
+    await vi.waitFor(() => expect(texts()).toEqual(['said in one']));
+    expect(chatStore.isLoadingHistory).toBe(false);
+  });
+
+  it('that is still loading, the last one there is, leaves the new-chat page at once', () => {
+    remove('one');
+    threadsStore.clearCurrent();
+    void switchToThread('two');
+    expect(chatStore.isLoadingHistory).toBe(true);
+
+    remove('two');
+
+    expect(threadsStore.currentThreadId).toBeNull();
+    expect(chatStore.isBlank).toBe(true);
+  });
+
+  it('that is not open leaves the page alone', () => {
+    remove('one');
+    expect(threadsStore.currentThreadId).toBe('two');
+    expect(texts()).toEqual(['said in two']);
   });
 });

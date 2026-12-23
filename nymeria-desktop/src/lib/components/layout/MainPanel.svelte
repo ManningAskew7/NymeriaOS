@@ -1366,7 +1366,7 @@
     <QuickActions
       onAction={(msg) => handleSendMessage(msg)}
       onInsert={(text) => { pendingInsertText = text; }}
-      disabled={chatStore.isStreaming}
+      disabled={chatStore.isStreaming || chatStore.isLoadingHistory}
     />
   {/if}
 

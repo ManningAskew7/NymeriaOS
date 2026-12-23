@@ -5,7 +5,7 @@ import { threadsStore } from '$lib/stores/threads.svelte';
 import { autonomousStore } from '$lib/stores/autonomous.svelte';
 import { notificationStore } from '$lib/stores/notifications.svelte';
 import { stopSyncPoll } from '$lib/stores/syncPoll.svelte';
-import { switchToThread } from '$lib/stores/navigation.svelte';
+import { abandonThreadLoad, switchToThread } from '$lib/stores/navigation.svelte';
 import { uiPromptStore } from '$lib/stores/uiPrompt.svelte';
 import { authPromptStore } from '$lib/stores/authPrompt.svelte';
 import { browserLoginStore } from '$lib/stores/browserLogin.svelte';
@@ -228,8 +228,8 @@ export function createConnectionsStore() {
     //    exception: it is only closed here and stays open on its backend
     //    (switching away is not a refusal; `/auth` finds it again).
     chatStore.clearMessages();
-    // A history load in flight belongs to the old backend and lands nowhere.
-    chatStore.setLoadingHistory(false);
+    // A history load in flight belongs to the old backend.
+    abandonThreadLoad();
     uiPromptStore.cancelActive();
     authPromptStore.closeActive();
     browserLoginStore.cancelActive();

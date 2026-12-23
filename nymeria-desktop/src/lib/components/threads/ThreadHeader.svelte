@@ -85,7 +85,9 @@
 
   function popOut() {
     const url = window.location.origin + window.location.pathname;
-    window.open(url, 'nymeria-popout', 'width=900,height=700,resizable=yes,scrollbars=yes');
+    // A new window each time: it is given a copy of this one's session, and so
+    // the open thread, only when it is made.
+    window.open(url, '_blank', 'width=900,height=700,resizable=yes,scrollbars=yes');
   }
 
   const effectiveModel = $derived.by(() => {

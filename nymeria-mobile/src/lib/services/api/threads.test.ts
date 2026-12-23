@@ -24,6 +24,21 @@ function serve(status: number, body: unknown) {
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe('ThreadsApi.listThreadsWithMetadata', () => {
+  it('asks for every thread the user owns: the plain list leaves out one with nothing but an owner', async () => {
+    const fetchMock = serve(200, { threads: [{ thread_id: 'one' }], total: 1 });
+
+    const { threads } = await new ThreadsApi().listThreadsWithMetadata();
+
+    expect(threads.map((t) => t.thread_id)).toEqual(['one']);
+    const asked = new URL(fetchMock.mock.calls[0][0]);
+    expect(asked.pathname).toBe('/threads');
+    expect(asked.searchParams.get('owned_only')).toBe('true');
+    // Which on its own would hide the channels the chat bots drive.
+    expect(asked.searchParams.get('include_platform')).toBe('true');
+  });
+});
+
 describe('ThreadsApi.getAccountOverview', () => {
   it('reads the account`s overview, as the signed-in user', async () => {
     const overview = { threads: { working_count: 2 }, starters: [] };

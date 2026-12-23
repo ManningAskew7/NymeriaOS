@@ -265,6 +265,8 @@ function createConfigStore() {
   // Tracks the token last written to secure storage so routine config saves
   // (theme toggles, etc.) don't issue a redundant keychain write every time.
   let lastPersistedApiKey: string | null = null;
+  // The stored token has been read (or there is none).
+  let apiKeyHydrated = $state(false);
 
   function persistApiKeySecret() {
     if (apiKey === lastPersistedApiKey) return;
@@ -577,7 +579,7 @@ function createConfigStore() {
   // Kick off async token hydration from the keychain (migrated installs start
   // with apiKey == '' until this resolves; the +page boot effect reacts to the
   // resulting isConfigured change).
-  void hydrateApiKeySecret();
+  void hydrateApiKeySecret().finally(() => (apiKeyHydrated = true));
 
   return {
     get apiUrl() {
@@ -599,6 +601,13 @@ function createConfigStore() {
     },
     get needsSetup() {
       return !setupCompleted || apiUrl.trim().length === 0 || apiKey.trim().length === 0;
+    },
+    /**
+     * Signed in, and the token is still on its way from the keychain. For
+     * that moment `needsSetup` is true for a returning user as well.
+     */
+    get tokenPending() {
+      return setupCompleted && !apiKeyHydrated;
     },
     get isFirstRun() {
       return !setupCompleted && !apiKey;

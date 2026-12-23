@@ -64,6 +64,14 @@ describe('firstRunSurface', () => {
     );
   });
 
+  it('holds it for a returning user until the token has been read, then opens the app', () => {
+    const returning = { setupActive: false, probe: 'skipped' as const };
+    expect(firstRunSurface({ ...returning, needsSetup: true, tokenPending: true })).toBe('probing');
+    expect(firstRunSurface({ ...returning, needsSetup: false, tokenPending: false })).toBe('app');
+    // Signed in once, and the keychain has lost the token since.
+    expect(firstRunSurface({ ...returning, needsSetup: true, tokenPending: false })).toBe('setup');
+  });
+
   it('shows the setup surface once the probe has settled or was never applicable', () => {
     for (const probe of ['skipped', 'served', 'unserved'] as const) {
       expect(firstRunSurface({ needsSetup: true, setupActive: false, probe })).toBe('setup');

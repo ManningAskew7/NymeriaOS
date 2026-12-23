@@ -10,7 +10,7 @@
   import { healthStore } from '$lib/stores/health.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { autonomousStore } from '$lib/stores/autonomous.svelte';
-  import { loadOpenThread } from '$lib/stores/navigation.svelte';
+  import { restoreOpenThread } from '$lib/stores/navigation.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { probeConnection } from '$lib/services/api.svelte';
   import { initLifecycle, destroyLifecycle, backupToPreferences, restoreFromPreferences } from '$lib/utils/lifecycle';
@@ -153,14 +153,8 @@
           console.warn('[Page] refreshIdentity failed, continuing with cached scope:', e);
         }
         await threadsStore.syncFromBackend();
-        // Bring back the thread that was open. Not over a message sent while
-        // the app was starting: loading would cut off its reply.
-        const initialThreadId = threadsStore.currentThreadId;
-        if (initialThreadId && chatStore.messages.length === 0) {
-          void loadOpenThread(initialThreadId);
-        } else {
-          chatStore.setLoadingHistory(false);
-        }
+        // Bring back the thread that was open.
+        void restoreOpenThread();
       }
     }
 

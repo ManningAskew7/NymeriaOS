@@ -1,6 +1,7 @@
 import { threadsStore } from './threads.svelte';
 import { chatStore } from './chat.svelte';
 import { api, hasActiveStreamForThread } from '$lib/services/api.svelte';
+import { deleteAndSettlePane } from '$lib/utils/threadDelete';
 import { uiStore } from './ui.svelte';
 
 export type SwitchResult =
@@ -46,16 +47,35 @@ export async function switchToThread(
 }
 
 /**
+ * Stop waiting for whatever thread is loading: the pane has moved on (the
+ * new-chat page, another backend), and nothing else would take the spinner
+ * down before that answer is in.
+ */
+export function abandonThreadLoad(): void {
+  newestLoad += 1;
+  chatStore.setLoadingHistory(false);
+}
+
+/**
  * Bring the open thread's history into the pane, and join a turn it has
  * running: the second half of a thread switch, and what a starting app does
  * for the thread it comes back to. The composer sends nothing meanwhile (it
- * would answer over the transcript on its way), so every end of this lets
- * go of `isLoadingHistory` unless a newer load has taken it over.
+ * would answer over the transcript on its way), so every end of the newest
+ * load lets go of `isLoadingHistory`.
  */
 export async function loadOpenThread(threadId: string): Promise<SwitchResult> {
   const load = ++newestLoad;
-  const letGo = () => {
-    if (load === newestLoad) chatStore.setLoadingHistory(false);
+  /** The answer is in: whether the pane still waits for it. */
+  const isWanted = () => {
+    // Not after a later one, for the same thread too: what has been said in
+    // it since that one landed would go.
+    if (load !== newestLoad) return false;
+    chatStore.setLoadingHistory(false);
+    if (threadsStore.currentThreadId === threadId) return true;
+    // The thread went away meanwhile (deleted elsewhere), which leaves none
+    // open. What the pane still holds is of the one before it.
+    chatStore.clearMessages();
+    return false;
   };
   chatStore.prepareForThreadSwitch();
   chatStore.setLoadingHistory(true);
@@ -69,16 +89,11 @@ export async function loadOpenThread(threadId: string): Promise<SwitchResult> {
       api.getThreadStatus(threadId).catch(() => null),
     ]);
 
-    // Stale navigation guard: the user has left this thread meanwhile.
-    if (threadsStore.currentThreadId !== threadId) {
-      letGo();
-      return { success: true };
-    }
+    if (!isWanted()) return { success: true };
 
     chatStore.setMessages(history.messages);
     chatStore.setContextStats(stats);
     chatStore.setActiveModel(stats?.model ?? null);
-    letGo();
 
     // Stream recovery for active interactive streams.
     // Only reuse the last assistant message when it is still streaming;
@@ -108,8 +123,7 @@ export async function loadOpenThread(threadId: string): Promise<SwitchResult> {
     return { success: true };
   } catch (error) {
     console.error('Failed to load thread history:', error);
-    letGo();
-    if (threadsStore.currentThreadId !== threadId) return { success: true };
+    if (!isWanted()) return { success: true };
     chatStore.clearMessages();
     if (isNotFoundError(error)) {
       threadsStore.clearCurrent();
@@ -121,6 +135,20 @@ export async function loadOpenThread(threadId: string): Promise<SwitchResult> {
 }
 
 /**
+ * A starting app, once its thread list is in: load the thread it had open.
+ * Not over a message sent while the app was starting, which only the new-chat
+ * page takes: loading would cut off its reply.
+ */
+export async function restoreOpenThread(): Promise<void> {
+  const threadId = threadsStore.currentThreadId;
+  if (threadId && (chatStore.isLoadingHistory || chatStore.messages.length === 0)) {
+    await loadOpenThread(threadId);
+  } else {
+    chatStore.setLoadingHistory(false);
+  }
+}
+
+/**
  * Leave the open thread for the new-chat page. Nothing is created here, nor
  * by looking at the page (`threadsStore.startNewThread`).
  */
@@ -128,8 +156,27 @@ export function openNewChat(): void {
   threadsStore.startNewThread();
   chatStore.prepareForThreadSwitch();
   chatStore.clearMessages();
-  // A history load still on its way is for the thread just left: it lands
-  // nowhere, so nothing else would take its spinner down.
-  chatStore.setLoadingHistory(false);
+  abandonThreadLoad();
   uiStore.goToChat();
+}
+
+/**
+ * Remove threads (through `remove`) and keep the chat pane truthful: the
+ * store moves on to another thread, which has to be loaded. Every path that
+ * deletes a thread goes through here; the rule is in utils/threadDelete.ts.
+ * The user stays in the list they deleted from.
+ */
+export function removeThreadsAndSettlePane(
+  ids: readonly string[],
+  remove: (threadId: string) => void
+): void {
+  deleteAndSettlePane(ids, remove, {
+    currentThreadId: () => threadsStore.currentThreadId,
+    clearMessages: () => {
+      chatStore.clearMessages();
+      abandonThreadLoad();
+    },
+    clearCurrent: () => threadsStore.clearCurrent(),
+    openThread: (threadId) => void switchToThread(threadId, { navigate: false }),
+  });
 }

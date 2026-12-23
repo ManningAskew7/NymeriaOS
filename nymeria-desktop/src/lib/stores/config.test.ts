@@ -95,6 +95,37 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('a token read from the keychain after the app has started', () => {
+  beforeEach(() => vi.resetModules());
+
+  it.each([
+    ['is there', 'nym_stored', false],
+    ['is gone', null, true],
+  ])('is waited for by a signed-in app, whether it %s', async (_name, stored, needsSetup) => {
+    seedConfig(A, 'default', '');
+    const { secureGet } = await import('$lib/services/secureStorage');
+    let answer: (token: string | null) => void = () => undefined;
+    vi.mocked(secureGet).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const { configStore } = await import('./config.svelte');
+
+    expect(configStore.needsSetup).toBe(true);
+    expect(configStore.tokenPending).toBe(true);
+
+    answer(stored);
+    await vi.waitFor(() => expect(configStore.tokenPending).toBe(false));
+    expect(configStore.needsSetup).toBe(needsSetup);
+  });
+
+  it('is not waited for on a first run', async () => {
+    seedSignedOut(A);
+    const { secureGet } = await import('$lib/services/secureStorage');
+    vi.mocked(secureGet).mockImplementationOnce(() => new Promise(() => undefined));
+    const { configStore } = await import('./config.svelte');
+    expect(configStore.tokenPending).toBe(false);
+    expect(configStore.needsSetup).toBe(true);
+  });
+});
+
 describe('refreshIdentity: when the reload hooks fire', () => {
   it('a switch to another backend whose owner is also `default` fires every hook exactly once', async () => {
     seedConfig(A, 'default');

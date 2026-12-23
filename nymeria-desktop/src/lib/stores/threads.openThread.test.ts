@@ -81,6 +81,17 @@ describe('the thread a starting app opens', () => {
     expect(after.savedCurrentThreadId()).toBeNull();
   });
 
+  it('is none after a switch that left none open, though the backend`s last one is kept', async () => {
+    const before = await start();
+    before.selectThread('two');
+
+    before.reset();
+
+    const after = await start();
+    expect(after.currentThreadId).toBeNull();
+    expect(after.savedCurrentThreadId()).toBe('two');
+  });
+
   it('is the one on show, in a window popped out of the Outlook pane', async () => {
     outlook.on = true;
     (await start()).selectThread('two');

@@ -658,18 +658,20 @@ function createThreadsStore() {
     /**
      * In-memory reset for a connection switch: the switched-to backend's
      * thread list comes from the resync that follows, and no thread is open
-     * until the orchestrator reopens `savedCurrentThreadId()`. Nothing is
-     * persisted. Storage is namespaced per backend + account (#242), so the
+     * until the orchestrator reopens `savedCurrentThreadId()`. Nothing in
+     * localStorage is touched. Storage is namespaced per backend + account (#242), so the
      * folders, team-UI, sort mode and open thread saved for the new scope are
      * kept, and the previous scope's are left intact for a switch back. (This
      * used to persist `[]` under the new scope's keys, wiping its local-only
-     * folders on every switch.)
+     * folders on every switch.) The window's own copy of the open thread goes:
+     * what a reload brings back is what the switch leaves open.
      */
     reset() {
       syncGeneration += 1;
       threads = [];
       threadTeams = [];
       currentThreadId = null;
+      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(CURRENT_THREAD_KEY());
       draftId = generateId();
       unlisted.clear();
       threadTaskCounts = {};

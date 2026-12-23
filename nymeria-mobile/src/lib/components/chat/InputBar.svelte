@@ -3,6 +3,7 @@
   import { Button, Icon } from '$lib/components/common';
   import { api } from '$lib/services/api.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
+  import { canSendFrom } from '$lib/utils/composerSend';
   import { commandsStore } from '$lib/stores/commands.svelte';
   import { threadsStore } from '$lib/stores/threads.svelte';
   import {
@@ -73,17 +74,14 @@
   let isStreaming = $derived(chatStore.isStreaming);
   let isStopping = $derived(chatStore.isStopping);
   let pendingImageCount = $derived(pendingFiles.filter((f) => f.type === 'image').length);
-  // After Phase B, non-image attachments are sandboxed at ingress and ride
-  // inside the message text (which queues fine). Only image attachments still
-  // can't be queued (PendingPrompt schema doesn't carry image_url blocks).
-  let canSendWhileStreaming = $derived(inputValue.trim().length > 0 && pendingImageCount === 0);
   let canSend = $derived(
-    isStreaming
-      ? !disabled && canSendWhileStreaming
-      : (inputValue.trim().length > 0 || pendingFiles.length > 0) &&
-        !disabled &&
-        // The transcript on its way would land over what was sent.
-        !chatStore.isLoadingHistory
+    canSendFrom({
+      text: inputValue,
+      files: pendingFiles,
+      disabled,
+      streaming: isStreaming,
+      loading: chatStore.isLoadingHistory,
+    })
   );
 
   // Per-model attachment caps fetched once per thread. Default to the

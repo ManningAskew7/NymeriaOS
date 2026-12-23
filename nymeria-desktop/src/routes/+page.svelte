@@ -21,7 +21,7 @@
   import { threadsStore } from '$lib/stores/threads.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
   import { connectionsStore } from '$lib/stores/connections.svelte';
-  import { loadOpenThread } from '$lib/stores/navigation.svelte';
+  import { restoreOpenThread } from '$lib/stores/navigation.svelte';
   import { stopSyncPoll } from '$lib/stores/syncPoll.svelte';
   import { api, probeConnection } from '$lib/services/api.svelte';
   import { debugLog } from '$lib/utils/debug';
@@ -45,8 +45,9 @@
 
   // This window is coming back to the thread it had open: say so from the
   // first frame. Without it the new-chat page would show, and the composer
-  // send, until the backend has confirmed the thread.
-  if (configStore.isConfigured && threadsStore.currentThreadId) chatStore.setLoadingHistory(true);
+  // send, until the backend has confirmed the thread. (`isConfigured` comes
+  // too late: the desktop app's token arrives from the keychain after this.)
+  if (configStore.setupCompleted && threadsStore.currentThreadId) chatStore.setLoadingHistory(true);
 
   // First-run token handoff: `nymeria init` opens the served web UI with a
   // one-shot `#token=nym_...` fragment once the backend is healthy. Detected
@@ -87,6 +88,7 @@
       setupActive: onboardingStore.active,
       probe: configStore.originProbe,
       serverProbe: configStore.serverProbe,
+      tokenPending: configStore.tokenPending,
     })
   );
 
@@ -239,15 +241,9 @@
       // Identity settled. Now safe to read scoped state and kick off backend sync.
       await threadsStore.syncFromBackend();
 
-      // Bring back the thread this window had open. Not over a message sent
-      // while the app was starting: loading would cut off its reply.
-      const initialThreadId = threadsStore.currentThreadId;
-      if (initialThreadId && chatStore.messages.length === 0) {
-        debugLog('[Page] Restoring thread:', initialThreadId);
-        void loadOpenThread(initialThreadId);
-      } else {
-        chatStore.setLoadingHistory(false);
-      }
+      // Bring back the thread this window had open.
+      debugLog('[Page] Restoring thread:', threadsStore.currentThreadId);
+      void restoreOpenThread();
 
       debugLog('[Page] Config ready, connecting to SSE in 500ms');
       setTimeout(() => {
@@ -292,8 +288,9 @@
       <p>Connecting to your Nymeria server...</p>
     </div>
   {:else if firstRun === 'probing'}
-    <!-- Origin probe in flight (bounded, 1.5s): hold a connecting state rather
-         than flashing the setup hub and swapping it for the sign-in card. -->
+    <!-- Origin probe in flight (bounded, 1.5s), or the token on its way from
+         the keychain: hold a connecting state rather than flashing the setup
+         hub and swapping it for the sign-in card (or never leaving it). -->
     <div class="token-handoff" role="status">
       <Spinner size="lg" />
       <p>Checking this Nymeria server...</p>
