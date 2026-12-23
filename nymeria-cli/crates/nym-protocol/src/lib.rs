@@ -19,7 +19,7 @@ pub use error::{Delivery, Error, Rejection, without_os_code};
 pub use stream::{EventStream, Payload, StreamItem};
 pub use version::{MIN_BACKEND_VERSION, VersionWarning};
 pub use wire::{
-    Attachment, CommandLevel, CommandOutcome, Health, History, Identity, IssuedToken,
-    RestoredPrompt, Section, StopOutcome, StopStatus, ThreadOverview, ThreadStatus, ThreadSummary,
-    ThreadTeam, TokenInfo, TurnState, TurnStatus,
+    Attachment, CommandLevel, CommandOutcome, Health, History, Identity, IssuedToken, Overview,
+    RestoredPrompt, Section, StopOutcome, StopStatus, ThreadStatus, ThreadSummary, ThreadTeam,
+    TokenInfo, TurnState, TurnStatus,
 };

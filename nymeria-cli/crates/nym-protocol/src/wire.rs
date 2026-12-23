@@ -192,15 +192,17 @@ impl<'de> Deserialize<'de> for History {
     }
 }
 
-/// One section of the thread overview. The server types each section as a
-/// free-form object, so the client does too.
+/// One section of an overview. The server types each section as a free-form
+/// object, so the client does too.
 pub type Section = Map<String, Value>;
 
-/// `GET /threads/{id}/overview`: the resolved read model behind the status
-/// bar.
+/// `GET /threads/{id}/overview`, the resolved read model of one thread, and
+/// `GET /overview`, its twin for the account while no thread is open. The
+/// server writes both in the same section shapes; a section only the other
+/// one has stays empty.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct ThreadOverview {
+pub struct Overview {
     #[serde(deserialize_with = "lenient")]
     pub thread: Section,
     #[serde(deserialize_with = "lenient")]
@@ -221,6 +223,13 @@ pub struct ThreadOverview {
     pub triggers: Section,
     #[serde(deserialize_with = "lenient")]
     pub user: Section,
+    /// The account's: how many threads it has, and how many are working.
+    #[serde(deserialize_with = "lenient")]
+    pub threads: Section,
+    /// The account's: ways to begin a new thread, each a `question` in the
+    /// thread's own voice and a `prompt`, the opening of a message.
+    #[serde(deserialize_with = "lenient_list")]
+    pub starters: Vec<Section>,
     /// Sections the server could not build, with its reason for each.
     #[serde(deserialize_with = "lenient")]
     pub section_errors: BTreeMap<String, String>,

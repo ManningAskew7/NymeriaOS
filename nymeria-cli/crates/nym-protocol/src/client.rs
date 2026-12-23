@@ -34,7 +34,7 @@ use crate::sse::DEFAULT_MAX_LINE;
 use crate::stream::EventStream;
 use crate::wire::{
     Attachment, ChatRequest, CommandOutcome, CommandRequest, Health, History, Identity,
-    IssuedToken, Rewound, StopOutcome, ThreadList, ThreadOverview, ThreadStatus, ThreadSummary,
+    IssuedToken, Overview, Rewound, StopOutcome, ThreadList, ThreadStatus, ThreadSummary,
     ThreadTeam, ThreadTeams, TokenInfo,
 };
 
@@ -379,9 +379,24 @@ impl Client {
     /// # Errors
     ///
     /// As [`Client::history`].
-    pub async fn overview(&self, thread_id: &str) -> Result<ThreadOverview, Error> {
+    pub async fn overview(&self, thread_id: &str) -> Result<Overview, Error> {
         self.get_json(&format!("{}/overview", thread_path(thread_id)?), &[])
             .await
+    }
+
+    /// `GET /overview`: what a new thread would start with, and the
+    /// account's threads, todos and triggers as a whole. `None` from a
+    /// backend older than the route, which answers 404.
+    ///
+    /// # Errors
+    ///
+    /// Any other [`Error`].
+    pub async fn account_overview(&self) -> Result<Option<Overview>, Error> {
+        match self.get_json("/overview", &[]).await {
+            Ok(overview) => Ok(Some(overview)),
+            Err(Error::Rejected(rejection)) if rejection.status == 404 => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// `GET /threads/{id}/status`.

@@ -38,7 +38,7 @@ is judged.
 | [D15](deviations/D15-escape-acts-quickly.md) | Input | About 50 ms on every terminal, not configurable |
 | [D16](deviations/D16-quit-mid-turn-asks.md) | Lifecycle | Ask once: leave it running, stop and leave, or stay; an "always" answer is kept in `cli.json`; a signal never asks |
 | [D17](deviations/D17-startup-errors-exit-nonzero.md) | Lifecycle | Exit non-zero; a history that cannot be read ends the launch |
-| [D18](deviations/D18-thread-claimed-on-first-send.md) | Lifecycle | Claimed on first send; a refused claim sends nothing |
+| [D18](deviations/D18-thread-claimed-on-first-send.md) | Lifecycle | A new thread that cannot be claimed is sent nothing (both clients claim with the first message) |
 | [D19](deviations/D19-api-only.md) | Transport | API only |
 | [D20](deviations/D20-local-sign-in-helper.md) | Auth | Runs `nymeria cli-token`; never opens the account store |
 | [D21](deviations/D21-history-file-location.md) | Files | Client-owned path |
@@ -50,7 +50,7 @@ is judged.
 | [D27](deviations/D27-copy-over-ssh.md) | Clipboard | `/copy` through the terminal (OSC 52), so over SSH too; the route from the environment (`NYM_CLIPBOARD=osc52` overrides a refusal), the size bounded; on this machine, where the terminal is unknown or refuses it, a clipboard program first (`wl-copy`, `xclip`, `xsel`, `pbcopy`, `clip.exe`; `NYM_CLIPBOARD=native` asks for it, `terminal` refuses it), never over SSH or inside GNU screen, given only the variables it needs |
 | [D28](deviations/D28-path-completion-menu-and-history-search.md) | Input | Completion menu; real history search |
 | [D29](deviations/D29-large-paste-placeholder.md) | Input | A paste over 1,000 characters or 10 lines is one element drawn as `[pasted text #N: ...]`, sent, queued, edited and remembered in full; what comes back is text |
-| [D30](deviations/D30-status-labels-from-overview.md) | Status bar | Overview only |
+| [D30](deviations/D30-status-labels-from-overview.md) | Status bar | Overview only: the thread's, or the account's while none is open |
 | [D31](deviations/D31-reference-definitions-shown-as-text.md) | Rendering | Shown as text; references do not resolve |
 | [D32](deviations/D32-raw-html-shown-as-text.md) | Rendering | Literal text |
 | [D33](deviations/D33-ctrl-d-exits-only-when-empty.md) | Input | Exit when empty, else delete forward |
@@ -79,7 +79,7 @@ is judged.
 | [D56](deviations/D56-settled-entries-never-change.md) | State | Settled entries never change; output after a finished turn opens a new reply |
 | [D57](deviations/D57-notices-carry-no-clock-time.md) | Rendering | `System` rules and autonomous headers show no time |
 | [D58](deviations/D58-stream-error-is-one-block.md) | Rendering | One indented `Error:` block in the reply, plain text, nothing on standard error |
-| [D59](deviations/D59-welcome-panel-fits-and-leaves-out-what-is-missing.md) | Rendering | Fits any width; facts without data (failed sections included) have no row; ends with what to do |
+| [D59](deviations/D59-welcome-panel-fits-and-leaves-out-what-is-missing.md) | Rendering | Fits any width; facts without data (failed sections included) have no row; ends with what to do; with no thread open, the next todo without its time and nothing in place of an account overview that is missing |
 | [D60](deviations/D60-status-bar-fitting-glyphs-and-startup-values.md) | Status bar | A short notice that fits shows; the server's words beside the activity are cut at 30 cells; `#`/`-` bar in ASCII; title, reasoning and context from the overview at startup |
 | [D61](deviations/D61-live-and-replayed-rows-are-the-same.md) | Rendering | Tool rows carry their artifacts; verbose reasoning as one document; a tool reload is one line under the reply; no payload rows, live or replayed |
 | [D62](deviations/D62-one-shot-interrupts-and-exit-statuses.md) | One-shot | Ctrl+C stops the turn, or takes back a message only queued; shell exit statuses; a lost stream is rejoined, or said when it cannot be; `list` ends quietly on a closed pipe too |

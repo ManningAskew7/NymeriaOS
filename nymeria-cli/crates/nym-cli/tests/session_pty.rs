@@ -109,11 +109,93 @@ fn a_bare_launch_connects_shows_the_welcome_and_asks_only_who_it_is() {
     assert_eq!(session.emu().count("Resume with"), 0);
 
     let mut paths: Vec<String> = backend.requests().into_iter().map(|r| r.path).collect();
-    // It asks who it is, then reads the command catalog and listens to the
-    // account's feed, in either order; it creates nothing (EB5).
-    paths[2..].sort();
-    assert_eq!(paths, ["/health", "/me", "/autonomous/stream", "/commands"]);
+    // It asks who it is and about the account, then reads the command
+    // catalog and listens to the account's feed, in either order; it creates
+    // nothing (EB5).
+    paths[3..].sort();
+    assert_eq!(
+        paths,
+        [
+            "/health",
+            "/me",
+            "/overview",
+            "/autonomous/stream",
+            "/commands"
+        ]
+    );
     assert!(writes(&backend).is_empty(), "{:?}", writes(&backend));
+    // This backend is older than `GET /overview`: no counts, no warning.
+    let all = session.emu().all_text().join("\n");
+    assert_eq!(
+        session
+            .emu()
+            .count("A new thread starts with your first message."),
+        1,
+        "{all}"
+    );
+    for absent in ["Thread", "Model", "Todos", "Warning"] {
+        assert!(!all.contains(&format!("  {absent} ")), "{absent}: {all}");
+    }
+}
+
+#[test]
+fn a_bare_launch_shows_the_account_and_a_way_to_begin() {
+    // R1: the account's facts and the default model, before any thread is
+    // there, and still nothing but reads.
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    backend.respond(
+        "GET",
+        "/overview",
+        Reply::json(
+            200,
+            include_str!("../../nym-render/tests/fixtures/account_overview.json"),
+        ),
+    );
+    let session = start_connected("account", &backend, "", 100, 45);
+    session.wait_for_text(READY, WAIT);
+    let all = session.emu().all_text().join("\n");
+    for shown in [
+        "Provider   cliproxy Claude",
+        "Tools      23 tools",
+        "Threads    42 · 1 working now",
+        "Todos      4 open · next: Draft supplier scorecard",
+        "Triggers   1 on",
+        "User       Ada · admin",
+        "A new thread starts with your first message.",
+    ] {
+        assert!(all.contains(shown), "{shown:?} in {all}");
+    }
+    assert!(!all.contains("  Thread "), "no thread is named: {all}");
+    assert!(!all.contains("Context"), "{all}");
+    // Once in the panel, once in the bar.
+    assert_eq!(session.emu().count("claude-opus-5-5"), 2, "{all}");
+    support::leave(session);
+    assert!(writes(&backend).is_empty(), "{:?}", writes(&backend));
+}
+
+#[test]
+fn an_account_that_cannot_be_read_is_a_warning_and_the_session_goes_on() {
+    // R2.
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    backend.respond(
+        "GET",
+        "/overview",
+        Reply::json(500, r#"{"detail": "overview exploded"}"#),
+    );
+    let mut session = start_connected("account-fails", &backend, "", 100, 45);
+    session.wait_for_text(READY, WAIT);
+    let all = session.emu().all_text().join("\n");
+    assert!(
+        all.contains("could not read the account: HTTP 500: overview exploded"),
+        "{all}"
+    );
+    assert!(all.contains("Owner") && !all.contains("Threads"), "{all}");
+    session.send(b"a draft");
+    session.wait_for_text("a draft", WAIT);
+    session.send(b"\x15");
+    support::leave(session);
 }
 
 #[test]

@@ -1,0 +1,165 @@
+{
+  "backend": {
+    "version": "0.2.0-beta.8"
+  },
+  "llm": {
+    "provider": "anthropic",
+    "provider_label": "cliproxy Claude",
+    "model": "claude-opus-5-5",
+    "api_mode": null,
+    "api_mode_label": "messages/v1",
+    "thinking_label": "adaptive (high)",
+    "extended_thinking": true,
+    "reasoning_effort": "high",
+    "reasoning_effort_effective": "high",
+    "thinking_display": "summarized",
+    "thinking_display_supported": true,
+    "thinking_display_effective": "summarized",
+    "temperature": null,
+    "max_tokens": null,
+    "use_model_defaults": true,
+    "base_url_configured": true,
+    "api_key_configured": true,
+    "reasoning_passback": {
+      "mechanism": "anthropic_thinking_blocks",
+      "mechanism_label": "Anthropic thinking blocks",
+      "fidelity": "full",
+      "scope": "turn",
+      "reasoning_enabled": true,
+      "status": "confirmed",
+      "verified": true,
+      "caveats": [],
+      "last_confirmed_at": "2026-12-18T22:13:58+00:00"
+    },
+    "overrides": {}
+  },
+  "tools": {
+    "default_tool_names": [
+      "bash_execute",
+      "notify"
+    ],
+    "core_tool_names": [
+      "bash_execute",
+      "notify"
+    ],
+    "disabled_names": [],
+    "enabled_optional_names": [],
+    "live_temporary_tools": [],
+    "mcp_override_count": 0,
+    "effective_builtin_count": 23,
+    "effective_mcp_count": 4,
+    "effective_callable_count": 2,
+    "total_effective_count": 29,
+    "high_count_warning": false,
+    "role": "user"
+  },
+  "skills": {
+    "installed_count": 5,
+    "globally_enabled_names": [
+      "trigger-management"
+    ],
+    "thread_enabled_names": [],
+    "thread_disabled_names": [],
+    "active_names": [
+      "trigger-management",
+      "meeting-notes",
+      "kit-skill"
+    ],
+    "active_skill_count": 3,
+    "active_skill_kit_count": 1,
+    "required_tools": [
+      "web_search"
+    ],
+    "skill_kits": [
+      {
+        "name": "kit-skill",
+        "required_tools": [
+          "web_search"
+        ],
+        "tool_ttl": "30m"
+      }
+    ]
+  },
+  "threads": {
+    "total_count": 42,
+    "working_count": 1
+  },
+  "todos": {
+    "total_count": 6,
+    "active_count": 4,
+    "pending_count": 4,
+    "in_progress_count": 0,
+    "done_count": 2,
+    "scheduled_count": 1,
+    "recurring_count": 0,
+    "next_scheduled_item": {
+      "id": "63df5e3e",
+      "task": "Draft supplier scorecard",
+      "status": "pending",
+      "scheduled_for": "2026-12-23T05:44:22.961100+00:00",
+      "recurrence": null
+    },
+    "first_labels": [
+      "Chase the Q3 invoices",
+      "Draft supplier scorecard"
+    ]
+  },
+  "triggers": {
+    "total_count": 1,
+    "enabled_count": 1,
+    "degraded_count": 0,
+    "failing_count": 0,
+    "triggers": [
+      {
+        "id": "f9008ff1",
+        "name": "Morning brief",
+        "source_type": "webhook",
+        "enabled": true,
+        "health_status": "healthy",
+        "last_fired": null,
+        "fire_count": 0,
+        "consecutive_errors": 0,
+        "last_error": null
+      }
+    ],
+    "first_labels": [
+      "Morning brief"
+    ]
+  },
+  "user": {
+    "id": "default",
+    "display_name": "Ada",
+    "role": "admin"
+  },
+  "starters": [
+    {
+      "question": "What's my role?",
+      "prompt": "Your role in this thread: "
+    },
+    {
+      "question": "How should I be configured?",
+      "prompt": "Set yourself up with the model, tools and instructions you need to "
+    },
+    {
+      "question": "What should I remember?",
+      "prompt": "Remember this for all my threads: "
+    },
+    {
+      "question": "What should I do while you're away?",
+      "prompt": "Every weekday at 8 am, "
+    },
+    {
+      "question": "What should I keep an eye on?",
+      "prompt": "Let me know when "
+    },
+    {
+      "question": "Who should I work with?",
+      "prompt": "Start a few threads with their own roles to help you "
+    },
+    {
+      "question": "What should I check with you first?",
+      "prompt": "Always ask me before you "
+    }
+  ],
+  "section_errors": {}
+}

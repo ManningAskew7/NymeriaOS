@@ -17,7 +17,7 @@ use nym_core::row::Row;
 use nym_core::script::Snapshot;
 use nym_core::state::{CommandExchange, Entry, Notice, NoticeKind};
 use nym_core::text::{one_line, short_id};
-use nym_protocol::ThreadOverview;
+use nym_protocol::Overview;
 use nym_render::composer::{PromptState, composer_rows, composer_text_width};
 use nym_render::footer::{
     FooterCtx, FooterParts, composer_max_rows, footer_rows, live_region, panel_room,
@@ -423,10 +423,11 @@ pub fn window_title(chat: &Chat) -> String {
         .unwrap_or_else(|| APP_TITLE.to_owned())
 }
 
-/// What the server said about the open thread when it was opened.
+/// What the server said about the open thread when it was opened, or about
+/// what a new one starts with.
 fn overview_input(chat: &Chat) -> StatusInput {
-    match (&chat.thread, &chat.overview) {
-        (Some(_), Some(Ok(overview))) => StatusInput::from_overview(&sections(overview)),
+    match chat.overview.as_ref().or(chat.account.as_ref()) {
+        Some(Ok(overview)) => StatusInput::from_overview(&sections(overview)),
         _ => StatusInput::default(),
     }
 }
@@ -512,11 +513,12 @@ fn welcome(chat: &Chat) -> WelcomeInfo {
             failures: vec![format!("this thread's details: {reason}")],
             ..WelcomeInfo::default()
         },
-        _ => WelcomeInfo {
+        (Some(_), None) => WelcomeInfo {
             backend_url,
             connection,
             ..WelcomeInfo::default()
         },
+        (None, _) => account_welcome(chat, &backend_url, connection),
     };
     // The thread list already named it.
     if info.title.is_none()
@@ -540,8 +542,28 @@ fn welcome(chat: &Chat) -> WelcomeInfo {
     info
 }
 
+/// The panel with no thread open: what the account's overview says, or why
+/// it says nothing.
+fn account_welcome(chat: &Chat, backend_url: &str, connection: Connection) -> WelcomeInfo {
+    let nothing = Overview::default();
+    let (overview, failure) = match &chat.account {
+        Some(Ok(overview)) => (overview, None),
+        Some(Err(reason)) => (&nothing, Some(format!("the account: {reason}"))),
+        None => (&nothing, None),
+    };
+    let mut info = WelcomeInfo::from_account(
+        &sections(overview),
+        chat.thread_or_new().unwrap_or_default(),
+        backend_url,
+        &chat.backend_version,
+        connection,
+    );
+    info.failures.extend(failure);
+    info
+}
+
 /// The sections of an overview the welcome panel and the status bar read.
-fn sections(overview: &ThreadOverview) -> OverviewSections<'_> {
+fn sections(overview: &Overview) -> OverviewSections<'_> {
     OverviewSections {
         thread: &overview.thread,
         context: &overview.context,
@@ -553,6 +575,8 @@ fn sections(overview: &ThreadOverview) -> OverviewSections<'_> {
         todos: &overview.todos,
         triggers: &overview.triggers,
         user: &overview.user,
+        threads: &overview.threads,
+        starters: &overview.starters,
         section_errors: &overview.section_errors,
     }
 }
@@ -609,8 +633,18 @@ mod tests {
         Duration::from_millis(millis)
     }
 
-    /// Connected with no thread open, with these warnings as launch notes.
+    /// Connected with no thread open, with these warnings as launch notes,
+    /// to a backend with no overview of the account.
     fn connect(chat: &mut Chat, warnings: &[&str]) {
+        connect_to_account(chat, warnings, None);
+    }
+
+    /// The same with what the backend said of the account.
+    fn connect_to_account(
+        chat: &mut Chat,
+        warnings: &[&str],
+        account: Option<Result<Overview, String>>,
+    ) {
         chat.phase = Phase::Connecting;
         let effects = chat.connected(
             Connected {
@@ -619,7 +653,8 @@ mod tests {
                 latency_ms: 1,
                 warnings: warnings.iter().map(|text| (*text).to_owned()).collect(),
                 opened: None,
-                backend_version: String::new(),
+                account,
+                backend_version: "0.2.0-beta.8".to_owned(),
             },
             Duration::ZERO,
         );
@@ -1843,6 +1878,7 @@ mod tests {
                         |value| Ok(serde_json::from_value(value).expect("an overview")),
                     ),
                 }),
+                account: None,
                 backend_version: String::new(),
             },
             Duration::ZERO,
@@ -1998,6 +2034,7 @@ mod tests {
                     status: Some(nym_core::watch::Status { turn: Some(turn) }),
                     overview: Err("not asked".to_owned()),
                 }),
+                account: None,
                 backend_version: String::new(),
             },
             Duration::ZERO,
@@ -2005,5 +2042,108 @@ mod tests {
         assert!(chat.busy.is_none(), "no turn of its own");
         assert_eq!(snapshot(&screen, &chat)["thread"]["id"], json!("thread-1"));
         assert_eq!(snapshot(&screen, &chat)["busy"], json!(true));
+    }
+
+    /// What `GET /overview` answers on a backend in use.
+    fn account() -> Overview {
+        let read = include_str!("../../../nym-render/tests/fixtures/account_overview.json");
+        serde_json::from_str(read).expect("the fixture")
+    }
+
+    /// R1: the panel of a session with no thread, and the same one again on
+    /// a replay, its starter included.
+    #[test]
+    fn with_no_thread_open_the_welcome_is_about_the_account() {
+        let (mut screen, mut chat) = screen_and_chat();
+        connect_to_account(&mut chat, &[], Some(Ok(account())));
+        let mut emu = Emu::new(80, 60);
+        emu.feed(&screen.frame(&mut chat, Duration::ZERO).bytes);
+        let printed = emu.all_text();
+        let row = |label: &str| {
+            let of = |row: &&String| row.starts_with(&format!("│   {label} "));
+            printed.iter().find(of).map(|row| row.trim_end())
+        };
+        assert_eq!(row("Thread"), None, "{printed:#?}");
+        assert_eq!(row("Context"), None);
+        assert!(row("Model").is_some_and(|row| row.contains("claude-opus-5-5 (Adaptive High)")));
+        assert!(row("Threads").is_some_and(|row| row.contains("42 · 1 working now")));
+        assert!(row("Backend").is_some_and(|row| row.contains("v0.2.0-beta.8")));
+        assert_eq!(emu.count("A new thread starts with your first message."), 1);
+        // The one the new thread's id (`id` here) draws, and no other.
+        let asked = |emu: &Emu| {
+            let starters = account().starters.into_iter();
+            starters
+                .filter_map(|starter| starter["question"].as_str().map(str::to_owned))
+                .filter(|question| emu.count(question) > 0)
+                .collect::<Vec<_>>()
+        };
+        let first = asked(&emu);
+        assert_eq!(first, ["What should I remember?"]);
+        emu.feed(&screen.replay(&mut chat, Duration::ZERO).bytes);
+        assert_eq!(asked(&emu), first, "a replay does not draw again");
+    }
+
+    /// R2: nothing known of the account leaves its rows out, and only a
+    /// failure is said.
+    #[test]
+    fn an_account_that_cannot_be_read_leaves_its_rows_out_and_says_why() {
+        let (_, mut chat) = screen_and_chat();
+        connect(&mut chat, &[]);
+        let quiet = welcome(&chat);
+        assert_eq!(
+            quiet,
+            WelcomeInfo {
+                backend_url: "http://backend.test".to_owned(),
+                connection: Connection::Ok {
+                    latency_ms: Some(1)
+                },
+                user: quiet.user.clone(),
+                account: Some(nym_render::welcome::AccountInfo {
+                    version: "0.2.0-beta.8".to_owned(),
+                    ..Default::default()
+                }),
+                ..WelcomeInfo::default()
+            }
+        );
+        let (_, mut chat) = screen_and_chat();
+        let why = "HTTP 500: overview exploded".to_owned();
+        connect_to_account(&mut chat, &[], Some(Err(why)));
+        assert_eq!(
+            welcome(&chat),
+            WelcomeInfo {
+                failures: vec!["the account: HTTP 500: overview exploded".to_owned()],
+                ..quiet
+            }
+        );
+        assert_eq!(status_input(&chat, None, Duration::ZERO).model, None);
+    }
+
+    /// The bar names what a new thread starts with; the thread the first
+    /// message makes keeps it until its turn reports its own, and has the
+    /// panel a thread has.
+    #[test]
+    fn the_bar_shows_the_default_model_until_the_new_threads_turn_names_one() {
+        let (_, mut chat) = screen_and_chat();
+        connect_to_account(&mut chat, &[], Some(Ok(account())));
+        let bar = |chat: &Chat| {
+            let input = status_input(chat, None, Duration::ZERO);
+            (input.thread, input.model, input.reasoning)
+        };
+        let named = |text: &str| Some(text.to_owned());
+        let (model, reasoning) = (named("claude-opus-5-5"), named("think high"));
+        assert_eq!(bar(&chat), (None, model.clone(), reasoning.clone()));
+        assert_eq!(window_title(&chat), "Nymeria");
+        send(&mut chat, "hello", ms(1));
+        chat.turn(TurnUpdate::Claimed, ms(2));
+        assert_eq!(bar(&chat), (named("id"), model, reasoning.clone()));
+        let panel = welcome(&chat);
+        assert_eq!((panel.account, panel.title), (None, named("New Chat")));
+        chat.turn(event(&json!({"type": "done", "model": "m"})), ms(3));
+        assert_eq!(bar(&chat), (named("id"), named("m"), reasoning));
+        // Another thread's overview that could not be read says nothing of
+        // its model, so nothing is claimed.
+        chat.overview = Some(Err("not read".to_owned()));
+        chat.session.model.clear();
+        assert_eq!(bar(&chat), (named("id"), None, None));
     }
 }

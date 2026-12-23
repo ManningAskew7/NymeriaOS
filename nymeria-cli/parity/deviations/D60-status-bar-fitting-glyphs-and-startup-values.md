@@ -9,14 +9,14 @@
 - A notice that has to be placed after dropping segments is left out when three cells or fewer remain for it, even when it is that short and fits whole.
 - The server's words beside the activity (a compaction's own message, who holds the thread) are shown at any length (`status_bar.py` `activity_segment`); a long one leaves no room for the notice.
 - The `context_bar` segment draws `█` and `░` on every terminal, ASCII-only ones included.
-- At startup the bar shows a thread label from the thread lookup that opened the thread (its title, or `New Chat`), or the id's first eight characters for a new thread; no reasoning segment until `/think` runs in this session; no context figures until the first turn ends or reports its usage.
+- At startup the bar shows a thread label from the thread lookup that opened the thread (its title, or `New Chat`), or `new thread` while none is open; no reasoning segment until `/think` runs in this session; no context figures until the first turn ends or reports its usage.
 
 ## Rust client
 
 - A notice that fits whole in what remains is shown; a longer one still needs four cells.
 - The words beside the activity are cut at 30 cells, as the thread title is, so an error said meanwhile still shows.
 - On an ASCII terminal the context bar draws `#` and `-`.
-- At startup the bar takes from the thread overview what it knows: the title (a new thread shows `New Chat`, the server's default title), the model, the reasoning setting labelled as `/think` labels it (`think high`, `think on` for adaptive thinking at the model's own effort), and the context figures. The last turn's rate and price still wait for a turn this session sees. Where the overview has no title (it could not be read, or its thread section failed) the thread list's stands in, and only without that one the id's first eight characters.
+- At startup the bar takes from the thread overview what it knows: the title (a new thread shows `New Chat`, the server's default title), the model, the reasoning setting labelled as `/think` labels it (`think high`, `think on` for adaptive thinking at the model's own effort), and the context figures. The last turn's rate and price still wait for a turn this session sees. Where the overview has no title (it could not be read, or its thread section failed) the thread list's stands in, and only without that one the id's first eight characters. While no thread is open the bar names none, and the model and reasoning are those a new one starts with (D30).
 
 ## Why
 

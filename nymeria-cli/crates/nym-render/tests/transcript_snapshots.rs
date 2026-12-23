@@ -22,7 +22,8 @@ use nym_render::status::{
     Activity, ActivityPhase, Connection, Cwd, NoticeLevel, StatusNotice, UsageFigures,
 };
 use nym_render::welcome::{
-    CallableInfo, LabelCount, SkillCounts, ToolCounts, UserInfo, WelcomeContext,
+    AccountInfo, CallableInfo, LabelCount, SkillCounts, Starter, ThreadCounts, ToolCounts,
+    UserInfo, WelcomeContext,
 };
 use nym_render::{
     BarCtx, RenderCaps, StatusInput, TranscriptOptions, WelcomeInfo, render_transcript, status_bar,
@@ -541,6 +542,39 @@ fn full_welcome() -> WelcomeInfo {
             "team ops".to_owned(),
         ],
         failures: vec!["mcp".to_owned()],
+        account: None,
+    }
+}
+
+/// No thread open, on a backend that says everything of the account.
+fn account_welcome() -> WelcomeInfo {
+    WelcomeInfo {
+        thread_id: String::new(),
+        title: None,
+        platform: None,
+        pinned: false,
+        callable: None,
+        context: None,
+        triggers: Some(LabelCount {
+            count: 2,
+            labels: vec!["Inbox".to_owned()],
+        }),
+        flags: Vec::new(),
+        failures: vec!["skills".to_owned()],
+        account: Some(AccountInfo {
+            threads: Some(ThreadCounts {
+                total: 1_042,
+                working: 3,
+            }),
+            next_todo: Some("Morning digest".to_owned()),
+            version: "0.2.0-beta.8".to_owned(),
+            starter: Some(Starter {
+                question: "How should I be configured?".to_owned(),
+                prompt: "Set yourself up with the model, tools and instructions you need to "
+                    .to_owned(),
+            }),
+        }),
+        ..full_welcome()
     }
 }
 
@@ -558,6 +592,7 @@ fn welcome_panels_render_as_reviewed() {
         for (label, info) in [
             ("full", full_welcome()),
             ("disconnected", disconnected.clone()),
+            ("account", account_welcome()),
         ] {
             for width in [20, 40, 80, 120] {
                 let rows = welcome_panel(&info, width, caps);

@@ -428,6 +428,26 @@ fn another_backend_or_identity_starts_a_new_thread_and_hands_back_what_waited() 
 }
 
 #[test]
+fn a_new_place_brings_its_own_account_for_the_welcome() {
+    // R1: what the panel says is the account's the session is on now.
+    let about = |total: u64| {
+        let read = json!({"threads": {"total_count": total}});
+        Some(Ok(serde_json::from_value(read).expect("an overview")))
+    };
+    let mut chat = signed_in();
+    for (user, total) in [("robin", 7), ("kim", 9)] {
+        run(&mut chat, &format!("/account switch {user}"), at(1));
+        let mut outcome = proven("http://backend.test", user, user, None);
+        if let LinkOutcome::Linked(linked) = &mut outcome {
+            linked.connected.account = about(total);
+        }
+        chat.linked(outcome, at(2));
+        assert!(chat.thread.is_none());
+        assert_eq!(chat.account, about(total), "{user}");
+    }
+}
+
+#[test]
 fn what_waited_for_the_connection_before_is_counted_by_what_it_is() {
     let said = |waiting: &[&str]| {
         let mut chat = signed_in();

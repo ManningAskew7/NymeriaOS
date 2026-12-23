@@ -14,7 +14,7 @@ Shorthand in the evidence column: "differential" is `nym-core/tests/differential
 | Section | same | deviation | gap | dropped | Rows |
 | --- | --- | --- | --- | --- | --- |
 | [1. Launch flags and environment variables](#1-launch-flags-and-environment-variables) | 20 | 23 | 0 | 6 | 49 |
-| [2. Modes](#2-modes) | 11 | 19 | 0 | 1 | 31 |
+| [2. Modes](#2-modes) | 12 | 18 | 0 | 1 | 31 |
 | [3. Connection, sign-in and accounts](#3-connection-sign-in-and-accounts) | 14 | 13 | 0 | 0 | 27 |
 | [4. The client's own commands](#4-the-clients-own-commands) | 12 | 33 | 0 | 0 | 45 |
 | [5. Server commands](#5-server-commands) | 13 | 15 | 1 | 2 | 31 |
@@ -23,7 +23,7 @@ Shorthand in the evidence column: "differential" is `nym-core/tests/differential
 | [8. Forms](#8-forms) | 26 | 21 | 0 | 0 | 47 |
 | [9. Chat stream event types](#9-chat-stream-event-types) | 43 | 15 | 0 | 0 | 58 |
 | [10. Account feed event types](#10-account-feed-event-types) | 10 | 13 | 0 | 0 | 23 |
-| [11. Rendering](#11-rendering) | 42 | 30 | 0 | 2 | 74 |
+| [11. Rendering](#11-rendering) | 42 | 31 | 0 | 2 | 75 |
 | [12. The status bar](#12-the-status-bar) | 26 | 10 | 0 | 2 | 38 |
 | [13. Messages during a turn](#13-messages-during-a-turn) | 17 | 10 | 0 | 0 | 27 |
 | [14. Attachments](#14-attachments) | 11 | 11 | 0 | 0 | 22 |
@@ -32,7 +32,7 @@ Shorthand in the evidence column: "differential" is `nym-core/tests/differential
 | [17. Lifecycle](#17-lifecycle) | 3 | 16 | 0 | 0 | 19 |
 | [18. Terminal handling](#18-terminal-handling) | 6 | 9 | 0 | 3 | 18 |
 | [19. Platforms](#19-platforms) | 2 | 6 | 3 | 1 | 12 |
-| **Total** | **311** | **309** | **4** | **18** | **642** |
+| **Total** | **312** | **309** | **4** | **18** | **643** |
 
 Closing sections: [Gap index](#gap-index), [Differences with no deviation file](#differences-with-no-deviation-file), [Expected behaviors with no test](#expected-behaviors-with-no-test), [Not established](#not-established), [Register notes](#register-notes).
 
@@ -78,7 +78,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | LF36 | `NYMERIA_CLI_RICH_SCROLL_REGION` toggles the scroll-region footer | dropped | No scroll regions; PLAN.md 4.14 drops the matching flag; not read |
 | LF37 | `NYMERIA_CLI_SYNC_OUTPUT` on, off (`0`, `false`, `no`, `off`) or auto decides idle repaints by a DECRQM probe (capabilities.py:411-428) | deviation | D183 (no probe: TH08); `nym-term/src/caps.rs::synchronized_output_can_be_switched_off` |
 | LF38 | `NYMERIA_CLI_ANIMATION=0\|false\|no\|off` stops animation (capabilities.py:612) | same | `nym-term/src/caps.rs::animation_can_be_switched_off_from_the_environment`, `nym-cli/src/look.rs::animation_stops_for_the_flag_or_the_environment`, `nym-cli/tests/terminal_pty.rs::the_spinner_turns`, `::the_animation_variable_stops_the_spinner`, `::the_no_animation_flag_stops_the_spinner` |
-| LF39 | `NYMERIA_HEADER_TIMEOUT` bounds the startup header fetch, 5 s (header.py:23) | dropped | D71 (not read: nothing waits on the header); `nym-cli/tests/session_pty.rs::an_overview_that_cannot_be_read_is_a_warning_not_the_end` |
+| LF39 | `NYMERIA_HEADER_TIMEOUT` bounds the startup header fetch, 5 s (header.py:23) | dropped | D71 (not read: facts that fail are a warning, and the account's are given up after 3 s); `nym-cli/tests/session_pty.rs::an_overview_that_cannot_be_read_is_a_warning_not_the_end` |
 | LF40 | `NO_COLOR` turns color off | same | `nym-term/src/caps.rs::no_color_beats_every_other_color_signal` |
 | LF41 | `NO_COLOR` counts even when empty, `FORCE_COLOR` beats it, and it also stops animation (capabilities.py:147, 192-200, 636) | deviation | D161; `nym-term/src/caps.rs::no_color_beats_every_other_color_signal`, `nym-term/src/caps.rs::force_color_levels_follow_the_convention` |
 | LF42 | `FORCE_COLOR` (else `CLICOLOR_FORCE`): `1`, `true`, `yes`, `on` give 16 colors, `2` 256, `3` 24-bit, another truthy value the `TERM` depth (or 16); `0`, `false`, `no`, `off` only do not force (capabilities.py:148, 668-677) | deviation | D161 (Rust: `0` and `false` turn color off, any other value gives 24-bit); `nym-term/src/caps.rs::force_color_levels_follow_the_convention`, `nym-term/src/caps.rs::color_depth_follows_colorterm_term_and_force_color` |
@@ -123,7 +123,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | MD27 | A resumed thread's history is replayed above the prompt | same | `nym-cli/tests/session_pty.rs::resuming_a_thread_shows_the_welcome_its_history_and_a_status_bar_until_quit` (how it reads: D50) |
 | MD28 | A history that cannot be loaded prints one warning and the session goes on (app.py:1271-1280) | deviation | D17; `nym-cli/tests/session_pty.rs::a_history_that_cannot_be_read_ends_the_launch_with_the_reason` |
 | MD29 | Thread facts the header cannot read do not stop the session | same | `nym-cli/tests/session_pty.rs::an_overview_that_cannot_be_read_is_a_warning_not_the_end` |
-| MD30 | A bare launch claims a new thread (eight hex digits) before anything is sent | deviation | D18; `nym-cli/src/threads.rs::a_new_id_is_eight_hex_digits_and_differs_each_time`, `nym-cli/tests/chat_pty.rs::a_new_thread_is_claimed_before_its_first_message` |
+| MD30 | A bare launch claims nothing; the first message claims a new thread (eight hex digits) and is sent | same | `nym-cli/src/threads.rs::a_new_id_is_eight_hex_digits_and_differs_each_time`, `nym-cli/tests/session_pty.rs::a_bare_launch_connects_shows_the_welcome_and_asks_only_who_it_is`, `nym-cli/tests/chat_pty.rs::a_new_thread_is_claimed_before_its_first_message` (a refused claim: D18) |
 | MD31 | The prompt appears once connected or given up; a message sent while disconnected is refused | deviation | D71; `nym-cli/tests/chat_pty.rs::the_composer_is_there_before_the_backend_answers_and_early_messages_go_out_in_order` |
 
 ## 3. Connection, sign-in and accounts
@@ -539,6 +539,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | RN61 | Welcome panel: boxed, titled, the wolf, clamped to 79 columns | same | `nym-render/tests/transcript_snapshots.rs::welcome_panels_render_as_reviewed` (`transcript_snapshots__welcome_*`), `nym-render/tests/transcript_properties.rs::the_welcome_panel_fits_at_every_width` |
 | RN62 | Welcome rows Thread to Backend, then CONFIG and WARNING rows | deviation | D59 (rows without data are left out, `Config` and `Warning`, a last row that says how to begin), D197 (the words); `nym-render/tests/overview_inputs.rs::the_fixture_overview_fills_the_panel_in_the_python_clients_order`, `transcript_snapshots__welcome_*` |
 | RN63 | Welcome panel details that differ | deviation | D59 |
+| RN75 | With no thread open the panel is about the account, and ends with one way to begin | deviation | D59 (no time on the next todo, no rows without `GET /overview`); `nym-render/tests/overview_inputs.rs::with_no_thread_open_the_panel_is_about_the_account`, `nym-render/tests/overview_inputs.rs::the_new_threads_id_draws_the_starter_and_every_one_is_drawn`, `nym-cli/tests/session_pty.rs::a_bare_launch_shows_the_account_and_a_way_to_begin` |
 | RN64 | Provider, thinking and context labels fall back to the backend configuration | deviation | D30 |
 | RN65 | Command output: aligned rows, tables, fences, lists, the level glyph, the error voice | same | `nym-render/tests/exchange_output.rs::aligned_rows_tables_fences_and_lists_are_drawn_as_the_python_client_draws_them`, `nym-render/tests/exchange_output.rs::an_error_result_shows_in_the_error_voice_and_the_level_is_the_fallback`, `transcript_snapshots__command_exchanges_*` |
 | RN66 | Command output details (glyph wrap, bare `**Done.**`, links, fences drawn as markdown, indented first line as code) | deviation | D90 |

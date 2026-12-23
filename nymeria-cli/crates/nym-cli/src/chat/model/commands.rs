@@ -20,7 +20,7 @@ use nym_core::hints::{self, Hint};
 use nym_core::state::{CommandExchange, CommandLevel, Session};
 use nym_core::steering::Message;
 use nym_core::text::counted;
-use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, ThreadOverview};
+use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, Overview};
 use serde_json::Value;
 
 use super::turn::keeps_running;
@@ -623,7 +623,7 @@ impl Chat {
         &mut self,
         thread_id: &str,
         context: bool,
-        result: Result<ThreadOverview, String>,
+        result: Result<Overview, String>,
     ) -> bool {
         let open = self.thread.as_ref().map(|thread| thread.id.as_str());
         let Ok(overview) = result else {

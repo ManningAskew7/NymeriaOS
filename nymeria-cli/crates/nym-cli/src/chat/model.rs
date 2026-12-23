@@ -50,7 +50,7 @@ use nym_core::event::JsonMap;
 use nym_core::state::Session;
 use nym_core::steering::{Message, MessageId, Steering, Ticket};
 use nym_core::watch::{self, Watch};
-use nym_protocol::{Identity, ThreadOverview};
+use nym_protocol::{Identity, Overview};
 use nym_render::status::{LayoutChange, StatusBarLayout, StatusNotice};
 use nym_render::theme::DEFAULT_TOOL_ICON;
 use nym_render::{Theme, TranscriptOptions};
@@ -269,7 +269,7 @@ pub struct Opened {
     pub thread: ThreadRef,
     pub history: Value,
     pub status: Option<watch::Status>,
-    pub overview: Result<ThreadOverview, String>,
+    pub overview: Result<Overview, String>,
 }
 
 /// A command of this client's out on work of its own: a connection change,
@@ -350,7 +350,12 @@ pub struct Chat {
     /// named the thread, the feed reported a rename); `None` while what the
     /// server said when the thread was opened still stands.
     pub title: Option<String>,
-    pub overview: Option<Result<ThreadOverview, String>>,
+    pub overview: Option<Result<Overview, String>>,
+    /// What the server said about the account when the session connected
+    /// with no thread open: the welcome panel's facts while there is none,
+    /// and the bar's model and reasoning also for the thread made since,
+    /// which starts with them.
+    pub account: Option<Result<Overview, String>>,
     pub session: Session,
     pub composer: Composer,
     /// Every message typed for the thread until it is a turn, or back in
@@ -508,6 +513,7 @@ impl Chat {
             thread: None,
             title: None,
             overview: None,
+            account: None,
             session: Session::new(None),
             composer: Composer::new(history),
             steering: Steering::new(&new_thread),

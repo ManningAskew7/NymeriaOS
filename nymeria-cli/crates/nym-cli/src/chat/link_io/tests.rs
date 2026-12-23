@@ -1009,3 +1009,51 @@ async fn a_connection_says_where_its_address_and_token_came_from() {
     let done = run(Link::Reconnect { first: false }, here(&scratch, &url, None)).await;
     assert_eq!(origin(&done), said("the saved login", "the saved login"));
 }
+
+/// R1: whatever makes the connection, a session it leaves with no thread
+/// open is told of the account; so is a first one whose `-r` names nothing.
+#[tokio::test]
+async fn a_connection_that_opens_no_thread_brings_the_accounts_overview() {
+    let backend = backend();
+    let url = backend.base_url();
+    let read = Reply::json(200, r#"{"threads": {"total_count": 3}}"#);
+    backend.respond("GET", "/overview", read);
+    backend.respond("GET", "/threads", Reply::json(200, r#"{"threads": []}"#));
+    let scratch = Scratch::new("account");
+    let first = |link: Link| match link {
+        Link::Login { place, token, .. } => Link::Login {
+            place,
+            token,
+            first: true,
+        },
+        _ => Link::Reconnect { first: true },
+    };
+    let switch = Link::Switch {
+        user_id: "robin".to_owned(),
+    };
+    for (link, resume) in [
+        (login_to(&url, Some(TOKEN)), None),
+        (Link::Reconnect { first: false }, None),
+        (switch, None),
+        (first(login_to(&url, Some(TOKEN))), Some("gone")),
+        (first(Link::Reconnect { first: false }), Some("gone")),
+    ] {
+        let mut here = here(&scratch, &url, Some(TOKEN));
+        here.args.resume = resume.map(str::to_owned);
+        let done = run(link.clone(), here).await;
+        let linked = linked(&done);
+        assert!(linked.connected.opened.is_none(), "{link:?}");
+        let account = linked.connected.account.as_ref().expect("read");
+        assert_eq!(
+            account.as_ref().expect("an overview").threads["total_count"],
+            3,
+            "{link:?}"
+        );
+        let said = format!("{:?}", linked.said);
+        assert_eq!(
+            said.contains("A new thread is open instead."),
+            resume.is_some(),
+            "{said}"
+        );
+    }
+}

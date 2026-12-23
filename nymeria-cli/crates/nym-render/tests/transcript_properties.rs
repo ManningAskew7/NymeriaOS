@@ -35,7 +35,8 @@ use nym_render::status::{
     UsageFigures,
 };
 use nym_render::welcome::{
-    CallableInfo, LabelCount, SkillCounts, ToolCounts, UserInfo, WelcomeContext,
+    AccountInfo, CallableInfo, LabelCount, SkillCounts, Starter, ThreadCounts, ToolCounts,
+    UserInfo, WelcomeContext,
 };
 use nym_render::{
     BarCtx, OverviewSections, RenderCaps, StatusInput, TranscriptOptions, TranscriptView,
@@ -901,6 +902,7 @@ proptest! {
         counts in prop::collection::vec(any::<i64>(), 8),
         percent in prop::option::of(-1e3f64..1e6),
         some in any::<bool>(),
+        no_thread in any::<bool>(),
         width in 1usize..=200,
         caps in caps(),
     ) {
@@ -929,6 +931,12 @@ proptest! {
             connection: if some { Connection::Disconnected } else { Connection::Ok { latency_ms: Some(5) } },
             flags: texts.clone(),
             failures: texts[3..6].to_vec(),
+            account: no_thread.then(|| AccountInfo {
+                threads: some.then_some(ThreadCounts { total: counts[0], working: counts[1] }),
+                next_todo: some.then(|| texts[6].clone()),
+                version: texts[7].clone(),
+                starter: Some(Starter { question: texts[8].clone(), prompt: texts[9].clone() }),
+            }),
         };
         let rows = welcome_panel(&info, width, caps);
         check_rows(&rows, width, "welcome");
@@ -939,7 +947,8 @@ proptest! {
     /// (R2, R3, EB20).
     #[test]
     fn any_overview_maps_to_a_panel_and_a_bar_that_fit(
-        sections in prop::collection::vec(overview_section(), 10),
+        sections in prop::collection::vec(overview_section(), 11),
+        starters in prop::collection::vec(overview_section(), 0..4),
         failed in prop::collection::btree_map(
             prop::sample::select(OVERVIEW_ERRORS).prop_map(str::to_owned),
             hostile(),
@@ -960,10 +969,15 @@ proptest! {
             todos: &sections[7],
             triggers: &sections[8],
             user: &sections[9],
+            threads: &sections[10],
+            starters: &starters,
             section_errors: &failed,
         };
-        let info = WelcomeInfo::from_overview(&overview, &thread_id, "https://api.test", Connection::Ok { latency_ms: Some(5) });
+        let connection = Connection::Ok { latency_ms: Some(5) };
+        let info = WelcomeInfo::from_overview(&overview, &thread_id, "https://api.test", connection);
         check_rows(&welcome_panel(&info, width, caps), width, "overview panel");
+        let info = WelcomeInfo::from_account(&overview, &thread_id, "https://api.test", "1.0.0", connection);
+        check_rows(&welcome_panel(&info, width, caps), width, "account panel");
         let theme = theme();
         let ctx = BarCtx { width, theme: &theme, caps, spinner: Some(3) };
         let row = status_bar(&StatusInput::from_overview(&overview), None, &ctx);
@@ -1019,6 +1033,11 @@ const OVERVIEW_KEYS: &[&str] = &[
     "display_name",
     "id",
     "role",
+    "total_count",
+    "working_count",
+    "next_scheduled_item",
+    "question",
+    "prompt",
 ];
 
 /// Section failure names the server reports.
@@ -1033,6 +1052,7 @@ const OVERVIEW_ERRORS: &[&str] = &[
     "todos",
     "triggers",
     "user",
+    "threads",
     "mcp",
     "recovery_todos",
 ];

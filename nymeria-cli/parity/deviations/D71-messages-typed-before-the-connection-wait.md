@@ -2,7 +2,7 @@
 
 - **Area:** Lifecycle
 - **Status:** implemented
-- **State:** Milestone 2. `nym-cli` `chat/model/commands.rs` (`submit`), `chat/model/launch.rs` (`connected`, `stuck`). Tests: `chat/model/tests.rs` (`messages_typed_before_the_connection_go_out_in_order_one_turn_at_a_time`, `the_launch_says_where_it_stands`), `tests/chat_pty.rs` (`the_composer_is_there_before_the_backend_answers_and_early_messages_go_out_in_order`). The thread's facts waited on by nothing: `tests/session_pty.rs` (`an_overview_that_cannot_be_read_is_a_warning_not_the_end`).
+- **State:** Milestone 2. `nym-cli` `chat/model/commands.rs` (`submit`), `chat/model/launch.rs` (`connected`, `stuck`). Tests: `chat/model/tests.rs` (`messages_typed_before_the_connection_go_out_in_order_one_turn_at_a_time`, `the_launch_says_where_it_stands`), `tests/chat_pty.rs` (`the_composer_is_there_before_the_backend_answers_and_early_messages_go_out_in_order`). Facts that cannot be read: `tests/session_pty.rs` (`an_overview_that_cannot_be_read_is_a_warning_not_the_end`), `chat/loader.rs` (`an_account_overview_that_hangs_does_not_hold_the_launch`).
 
 ## Python client
 
@@ -10,7 +10,7 @@ The prompt appears once the client has connected or given up. A message sent whi
 
 ## Rust client
 
-The composer is on screen before any request is made. A message submitted while the backend is being reached waits and is sent once connected, in order, one turn at a time. When the launch cannot connect at all (a refused saved login), nothing is accepted: the text stays in the composer, what waited is handed back to it, and a notice says it cannot be sent. Nothing waits on the thread's facts (they fill the welcome and the bar when they come, and their failure is a warning, MD29), so `NYMERIA_HEADER_TIMEOUT` is not read; the request has the ordinary bounds of D46.
+The composer is on screen before any request is made. A message submitted while the backend is being reached waits and is sent once connected, in order, one turn at a time. When the launch cannot connect at all (a refused saved login), nothing is accepted: the text stays in the composer, what waited is handed back to it, and a notice says it cannot be sent. The thread's facts are read beside its history, within the ordinary bounds of D46, and their failure is a warning (MD29). A launch with no thread to open reads the account's instead, and goes on without them after 3 seconds. `NYMERIA_HEADER_TIMEOUT` is not read.
 
 ## Why
 

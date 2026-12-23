@@ -1,7 +1,8 @@
 //! The welcome panel printed when a session starts (the Python client's
 //! `rendering/welcome.py`, `_render_header_snapshot`): the wolf, the name,
-//! then one row per fact about the thread, footers for configuration flags
-//! and sections the overview could not build, and how to begin.
+//! then one row per fact about the thread, or while none is open about the
+//! account, footers for configuration flags and sections the overview could
+//! not build, and how to begin.
 //!
 //! A fact whose data is missing ([`None`]) has no row: a failed overview
 //! leaves the thread, the backend and the warning footer, never zero counts
@@ -11,7 +12,7 @@
 use nym_core::event::JsonMap;
 use nym_core::pytext::title_case;
 use nym_core::row::{Attrs, Color, Row, Span, Style};
-use nym_core::text::{self, one_line, short_id, truncate};
+use nym_core::text::{self, ELLIPSIS, one_line, short_id, truncate};
 
 use crate::overview::{adaptive_effort, first_number};
 use crate::plain::{fit_row, wrap};
@@ -19,7 +20,9 @@ use crate::status::Connection;
 use crate::theme::RenderCaps;
 
 /// Everything the panel shows: [`WelcomeInfo::from_overview`] builds it
-/// from `GET /threads/{id}/overview` and the health check.
+/// from `GET /threads/{id}/overview` and the health check, and
+/// [`WelcomeInfo::from_account`] from `GET /overview` while no thread is
+/// open.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WelcomeInfo {
     pub thread_id: String,
@@ -49,6 +52,37 @@ pub struct WelcomeInfo {
     /// What could not be read of the overview (the names of its sections),
     /// for the `Warning` footer.
     pub failures: Vec<String>,
+    /// Set while no thread is open: the panel is about the account then, so
+    /// it has no Thread row, and `todos` and `triggers` count those of every
+    /// thread.
+    pub account: Option<AccountInfo>,
+}
+
+/// What the panel shows of the account beside the facts it shares with a
+/// thread's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountInfo {
+    pub threads: Option<ThreadCounts>,
+    /// The task of the todo that is due next, when one has a time set.
+    pub next_todo: Option<String>,
+    /// The backend's version; empty when it gave none.
+    pub version: String,
+    pub starter: Option<Starter>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ThreadCounts {
+    pub total: i64,
+    /// Those a turn is running on.
+    pub working: i64,
+}
+
+/// A way to begin a new thread: a question it asks, and the opening of a
+/// message that answers it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Starter {
+    pub question: String,
+    pub prompt: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -120,6 +154,13 @@ pub struct UserInfo {
 
 /// The panel's last lines: how to begin.
 const BEGIN: &str = "Type a message. / lists the commands, help lists the keys.";
+/// The same while no thread is open.
+const BEGIN_NEW: [&str; 2] = [
+    "A new thread starts with your first message.",
+    "/ lists the commands, help lists the keys.",
+];
+/// The most columns a starter's question or prompt takes, over all its rows.
+const STARTER_WIDTH: usize = 160;
 const MAX_WIDTH: usize = 79;
 const LABEL_WIDTH: usize = 11;
 /// Below this content width the label column drops its indent and narrows.
@@ -191,16 +232,47 @@ fn body_rows(info: &WelcomeInfo, width: usize, caps: RenderCaps) -> Vec<Row> {
         rows.extend(footers);
     }
     rows.push(rule(width, caps));
-    for line in wrap(BEGIN, width) {
-        rows.push(centered(&line, width, Style::fg(VALUE)));
+    for (text, style) in closing(info) {
+        if text.is_empty() {
+            rows.push(Row::blank());
+        }
+        rows.extend(
+            wrap(&text, width)
+                .iter()
+                .map(|line| centered(line, width, style)),
+        );
     }
     rows
+}
+
+/// How to begin, one text a line, an empty one a blank row. With no thread
+/// open: that a message makes one, and one to make it with.
+fn closing(info: &WelcomeInfo) -> Vec<(String, Style)> {
+    let value = Style::fg(VALUE);
+    let Some(account) = &info.account else {
+        return vec![(BEGIN.to_owned(), value)];
+    };
+    let mut lines = BEGIN_NEW.map(|text| (text.to_owned(), value)).to_vec();
+    if let Some(starter) = &account.starter {
+        // Left open, as a message the user finishes.
+        let prompt = format!("{} {ELLIPSIS}", one_line(&starter.prompt));
+        lines.extend([
+            (String::new(), value),
+            (
+                truncate(&one_line(&starter.question), STARTER_WIDTH),
+                value.attr(Attrs::BOLD),
+            ),
+            (truncate(&prompt, STARTER_WIDTH), value),
+        ]);
+    }
+    lines
 }
 
 /// The fact rows, in the Python client's order.
 fn facts(info: &WelcomeInfo, caps: RenderCaps) -> Vec<(&'static str, String)> {
     let dot = if caps.unicode { " · " } else { " - " };
     let disconnected = info.connection == Connection::Disconnected;
+    let account = info.account.as_ref();
     let mut out = Vec::new();
 
     let short = short_id(&one_line(&info.thread_id));
@@ -226,7 +298,9 @@ fn facts(info: &WelcomeInfo, caps: RenderCaps) -> Vec<(&'static str, String)> {
         callable.unwrap_or_default(),
     ];
     thread.dedup();
-    out.push(("Thread", joined(&thread, dot)));
+    if account.is_none() {
+        out.push(("Thread", joined(&thread, dot)));
+    }
 
     if disconnected {
         out.push(("Provider", "not connected".to_owned()));
@@ -264,11 +338,23 @@ fn facts(info: &WelcomeInfo, caps: RenderCaps) -> Vec<(&'static str, String)> {
             ),
         ));
     }
+    if let Some(threads) = account.and_then(|account| account.threads) {
+        out.push(("Threads", threads_text(threads, dot)));
+    }
     if let Some(todos) = &info.todos {
-        out.push(("Todos", label_summary(todos)));
+        let value = match account {
+            Some(account) => account_todos(todos.count, account.next_todo.as_deref(), dot),
+            None => label_summary(todos),
+        };
+        out.push(("Todos", value));
     }
     if let Some(triggers) = &info.triggers {
-        out.push(("Triggers", label_summary(triggers)));
+        let value = match account {
+            Some(_) if triggers.count > 0 => format!("{} on", text::grouped(triggers.count)),
+            Some(_) => "none".to_owned(),
+            None => label_summary(triggers),
+        };
+        out.push(("Triggers", value));
     }
     if let Some(team) = info
         .callable
@@ -290,7 +376,21 @@ fn facts(info: &WelcomeInfo, caps: RenderCaps) -> Vec<(&'static str, String)> {
     } else {
         url
     };
-    out.push(("Backend", joined(&[backend, info.connection.label()], dot)));
+    let version = account
+        .map(|account| one_line(&account.version))
+        .filter(|version| !version.is_empty())
+        .map(|version| format!("v{version}"));
+    out.push((
+        "Backend",
+        joined(
+            &[
+                backend,
+                info.connection.label(),
+                version.unwrap_or_default(),
+            ],
+            dot,
+        ),
+    ));
     out
 }
 
@@ -432,6 +532,37 @@ fn context_text(context: &WelcomeContext, dot: &str) -> String {
     } else {
         parts.join(" ")
     }
+}
+
+/// `none yet`, or `12 · 1 working now`.
+fn threads_text(threads: ThreadCounts, dot: &str) -> String {
+    if threads.total <= 0 {
+        return "none yet".to_owned();
+    }
+    let working = if threads.working > 0 {
+        format!("{} working now", text::grouped(threads.working))
+    } else {
+        String::new()
+    };
+    joined(&[text::grouped(threads.total), working], dot)
+}
+
+/// `none`, or `4 open · next: the task`.
+fn account_todos(open: i64, next: Option<&str>, dot: &str) -> String {
+    if open <= 0 {
+        return "none".to_owned();
+    }
+    let next = next
+        .map(one_line)
+        .filter(|task| !task.is_empty())
+        .map(|task| format!("next: {task}"));
+    joined(
+        &[
+            format!("{} open", text::grouped(open)),
+            next.unwrap_or_default(),
+        ],
+        dot,
+    )
 }
 
 /// `none`, or `a, b, +3 more`.

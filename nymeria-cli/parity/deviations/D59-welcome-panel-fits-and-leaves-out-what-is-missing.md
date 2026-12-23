@@ -2,7 +2,7 @@
 
 - **Area:** Rendering
 - **Status:** implemented
-- **State:** `nym-render` `welcome.rs` (`welcome_panel`) and `overview.rs` (`WelcomeInfo::from_overview`); tests `overview_inputs.rs`, `transcript_properties.rs` (`the_welcome_panel_fits_at_every_width`, `any_overview_maps_to_a_panel_and_a_bar_that_fit`), `welcome.rs` (`one_of_a_thing_is_said_in_the_singular`), snapshots `transcript_snapshots__welcome_*`.
+- **State:** `nym-render` `welcome.rs` (`welcome_panel`) and `overview.rs` (`WelcomeInfo::from_overview`, `WelcomeInfo::from_account`), `nym-cli` `chat/screen.rs` (`welcome`); tests `overview_inputs.rs`, `transcript_properties.rs` (`the_welcome_panel_fits_at_every_width`, `any_overview_maps_to_a_panel_and_a_bar_that_fit`), `welcome.rs` (`one_of_a_thing_is_said_in_the_singular`), snapshots `transcript_snapshots__welcome_*`; with no thread open also `chat/screen.rs` (`with_no_thread_open_the_welcome_is_about_the_account`, `an_account_that_cannot_be_read_leaves_its_rows_out_and_says_why`) and `tests/session_pty.rs` (`a_bare_launch_shows_the_account_and_a_way_to_begin`, `an_account_that_cannot_be_read_is_a_warning_and_the_session_goes_on`).
 
 ## Python client
 
@@ -12,6 +12,11 @@
 - A thread without a title shows its short id twice (`c0ffee12 · c0ffee12 · cli`).
 - The `User` row falls back to the client's own user id when the overview has no display name.
 - The `WARNING` footer lists failed sections in the order the server met them.
+- With no thread open the panel is about the account (`GET /overview`): Provider, Model, Tools, Skills, Threads, Todos, Triggers, User, Backend, then `A new thread starts with your first message.` and one starter, its question over the opening of a message, drawn from the thread id the launch reserved.
+  - The next todo has its time, in this machine's zone (`next 14:30: ...`).
+  - The Backend row has the version before the connection.
+  - A starter too long for its row is cut.
+  - Where that overview is missing (an older backend) or fails, the model, tools and skills come from the overview of the reserved id.
 
 ## Rust client
 
@@ -23,6 +28,12 @@
 - The footer rows are labelled `Config` and `Warning`; the second reads `could not read <sections>`, in name order (the protocol type keeps them in a sorted map).
 - Counts agree with their noun (`1 tool`, `2 skills`), and the count of MCP tools is called that.
 - The panel ends with what to do: `Type a message. / lists the commands, help lists the keys.`, under a rule of its own, wrapped where it does not fit.
+- With no thread open the rows and their words are the same, but:
+  - The next todo has no time (`next: ...`): the client has no time zone data, and a UTC time would read as a local one.
+  - The version comes last on the Backend row, so a long address cuts it and not the connection.
+  - A long starter wraps instead, at most 160 columns of it, and what the user is to finish ends in `...`.
+  - Without that overview its rows are left out: silently for a backend too old to have it (404), else with `could not read the account: <why>` in the footer. The reserved id is not asked about.
+  - `/ lists the commands, help lists the keys.` stands under the line about the first message.
 
 ## Why
 

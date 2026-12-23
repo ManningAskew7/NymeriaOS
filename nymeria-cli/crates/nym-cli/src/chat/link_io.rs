@@ -307,9 +307,10 @@ async fn finish(
     first: bool,
     here: &Here,
 ) -> Done {
-    let settled = loader::settle(live, address_from, first.then_some(&here.args)).await;
+    let mut settled = loader::settle(live, address_from, first.then_some(&here.args)).await;
     if let Some(reason) = settled.unopened {
         said.push((format!("{reason} A new thread is open instead."), true));
+        settled.connected.account = loader::read_account(&settled.client).await;
     }
     let linked = Linked {
         place,

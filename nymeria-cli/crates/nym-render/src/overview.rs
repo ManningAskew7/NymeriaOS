@@ -1,6 +1,7 @@
-//! The thread overview (`GET /threads/{id}/overview`) as the welcome panel's
-//! and the status bar's inputs: the Python client's `header.py`
-//! `_snapshot_from_overview` and `_overview_flags`.
+//! The thread overview (`GET /threads/{id}/overview`), and the account's
+//! while no thread is open (`GET /overview`, the same section shapes), as
+//! the welcome panel's and the status bar's inputs: the Python client's
+//! `header.py` `_snapshot_from_overview` and `_overview_flags`.
 //!
 //! The server fills a section it could not build with defaults and names it
 //! in `section_errors`. Such a section counts as missing here, so its
@@ -13,16 +14,19 @@ use std::collections::BTreeMap;
 
 use nym_core::event::JsonMap;
 use nym_core::pytext::truthy;
+use nym_core::text::one_line;
 use serde_json::Value;
 
 use crate::status::{Connection, ContextFigures, StatusInput, UsageFigures};
 use crate::welcome::{
-    CallableInfo, LabelCount, SkillCounts, ToolCounts, UserInfo, WelcomeContext, WelcomeInfo,
+    AccountInfo, CallableInfo, LabelCount, SkillCounts, Starter, ThreadCounts, ToolCounts,
+    UserInfo, WelcomeContext, WelcomeInfo,
 };
 
 /// The overview sections the panel and the bar read, borrowed from the
-/// protocol's `ThreadOverview`. Its `status`, `mcp` and `chat_apps`
-/// sections feed neither, so they have no field.
+/// protocol's `Overview`. A thread's has no `threads` and no `starters`;
+/// the account's has those, and no `thread`, `context`, `config_summary` or
+/// `callable`. What feeds neither the panel nor the bar has no field.
 #[derive(Clone, Copy, Debug)]
 pub struct OverviewSections<'a> {
     pub thread: &'a JsonMap,
@@ -35,6 +39,8 @@ pub struct OverviewSections<'a> {
     pub todos: &'a JsonMap,
     pub triggers: &'a JsonMap,
     pub user: &'a JsonMap,
+    pub threads: &'a JsonMap,
+    pub starters: &'a [JsonMap],
     pub section_errors: &'a BTreeMap<String, String>,
 }
 
@@ -53,6 +59,31 @@ impl<'a> OverviewSections<'a> {
                 self.usable(self.context, "context")
                     .and_then(|ctx| string(ctx, "model"))
             })
+    }
+
+    /// The starter for `new_thread`: always the same one for one id, and
+    /// ids are drawn at random, so launches go through all of them. One
+    /// whose question or prompt would show nothing is never drawn.
+    fn starter(&self, new_thread: &str) -> Option<Starter> {
+        let shown = |starter: &JsonMap, key: &str| {
+            string(starter, key).filter(|text| !one_line(text).is_empty())
+        };
+        let usable: Vec<Starter> = self
+            .starters
+            .iter()
+            .filter_map(|starter| {
+                Some(Starter {
+                    question: shown(starter, "question")?,
+                    prompt: shown(starter, "prompt")?,
+                })
+            })
+            .collect();
+        let drawn = new_thread.bytes().fold(0_u32, |hash, byte| {
+            hash.wrapping_mul(31).wrapping_add(u32::from(byte))
+        });
+        let count = u32::try_from(usable.len()).unwrap_or(u32::MAX);
+        let index = drawn.checked_rem(count)?;
+        usable.into_iter().nth(index as usize)
     }
 }
 
@@ -122,6 +153,44 @@ impl WelcomeInfo {
             connection,
             flags: flags(overview.usable(overview.config_summary, "config"), callable),
             failures: overview.section_errors.keys().cloned().collect(),
+            account: None,
+        }
+    }
+
+    /// The panel's facts while no thread is open, from the account's
+    /// overview: what a new thread would start with, and the account as a
+    /// whole. `new_thread`: the id the first message will create a thread
+    /// under, which draws the starter. `version`: the backend's own, as the
+    /// health check gave it; empty when it gave none.
+    #[must_use]
+    pub fn from_account(
+        overview: &OverviewSections<'_>,
+        new_thread: &str,
+        backend_url: &str,
+        version: &str,
+        connection: Connection,
+    ) -> Self {
+        let next_todo = overview
+            .usable(overview.todos, "todos")
+            .and_then(|todos| todos.get("next_scheduled_item"))
+            .and_then(Value::as_object)
+            .and_then(|todo| string(todo, "task"));
+        let threads = overview
+            .usable(overview.threads, "threads")
+            .and_then(|threads| {
+                Some(ThreadCounts {
+                    total: count(threads, "total_count")?,
+                    working: count(threads, "working_count").unwrap_or_default(),
+                })
+            });
+        Self {
+            account: Some(AccountInfo {
+                threads,
+                next_todo,
+                version: version.to_owned(),
+                starter: overview.starter(new_thread),
+            }),
+            ..Self::from_overview(overview, "", backend_url, connection)
         }
     }
 }

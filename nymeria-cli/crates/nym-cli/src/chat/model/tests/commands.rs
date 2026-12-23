@@ -545,10 +545,10 @@ fn a_refresh_hint_reads_the_overview_again_once() {
             context: true
         }]
     );
-    assert!(chat.overview_refreshed(THREAD, true, Ok(ThreadOverview::default())));
+    assert!(chat.overview_refreshed(THREAD, true, Ok(Overview::default())));
     assert!(chat.session.context_stats.is_empty(), "the overview's now");
     // An overview of a thread no longer open changes nothing.
-    assert!(!chat.overview_refreshed("other", true, Ok(ThreadOverview::default())));
+    assert!(!chat.overview_refreshed("other", true, Ok(Overview::default())));
 }
 
 pub(super) fn opened_thread(id: &str, title: &str) -> Opened {

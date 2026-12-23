@@ -45,6 +45,7 @@ fn connection(opened: Option<Opened>) -> Connected {
         latency_ms: 12,
         warnings: Vec::new(),
         opened,
+        account: None,
         backend_version: "1.0.0".to_owned(),
     }
 }

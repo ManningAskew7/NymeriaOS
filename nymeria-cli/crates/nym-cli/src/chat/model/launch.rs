@@ -7,7 +7,7 @@ use std::time::Duration;
 use nym_core::state::{CommandLevel, Session};
 use nym_core::steering::Steering;
 use nym_core::text::{one_line, sentence};
-use nym_protocol::{Identity, shown_address};
+use nym_protocol::{Identity, Overview, shown_address};
 
 use super::{Arrival, Chat, Effect, Opened, Phase};
 use crate::config::Origin;
@@ -23,6 +23,9 @@ pub struct Connected {
     pub backend_version: String,
     pub origin: Origin,
     pub opened: Option<Opened>,
+    /// The account's overview, read when no thread was opened (`Err`: why
+    /// it could not be); `None` also from a backend too old to have it.
+    pub account: Option<Result<Overview, String>>,
 }
 
 /// Something printed above the welcome panel and outside the transcript,
@@ -104,6 +107,7 @@ impl Chat {
         self.backend_version = connected.backend_version;
         self.identity = Some(connected.identity);
         self.latency_ms = Some(connected.latency_ms);
+        self.account = connected.account;
         let mut effects = self.fetch_catalog();
         match connected.opened {
             Some(opened) => effects.extend(self.opened_at_launch(opened, now)),

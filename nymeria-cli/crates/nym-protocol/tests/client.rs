@@ -81,6 +81,7 @@ fn serve_everything(backend: &MockBackend, thread_path: &str) {
         Reply::json(200, r#"{"threads": [], "total": 0}"#),
     );
     backend.respond("GET", "/thread-teams", Reply::json(200, r#"{"teams": []}"#));
+    backend.respond("GET", "/overview", Reply::json(200, "{}"));
     for (method, suffix, body) in [
         ("GET", "history", r#"{"thread_id": "t", "messages": []}"#),
         ("GET", "overview", "{}"),
@@ -122,6 +123,7 @@ async fn call_everything(client: &Client, thread_id: &str) {
     client.thread_teams().await.unwrap();
     client.history(thread_id, false).await.unwrap();
     client.overview(thread_id).await.unwrap();
+    client.account_overview().await.unwrap();
     client.status(thread_id).await.unwrap();
     assert_eq!(
         client.stop(thread_id).await.unwrap().status,
@@ -160,7 +162,7 @@ async fn every_request_carries_token_client_id_user_agent_and_act_as() {
     call_everything(&client(&backend), "t").await;
 
     let requests = backend.requests();
-    assert_eq!(requests.len(), 12, "{:?}", routes(&requests));
+    assert_eq!(requests.len(), 13, "{:?}", routes(&requests));
     for request in &requests {
         let route = (&request.method, &request.path);
         assert_eq!(
@@ -430,16 +432,64 @@ async fn read_only_calls_only_read_and_never_touch_the_claim_route() {
     client.thread_teams().await.unwrap();
     client.history("t", false).await.unwrap();
     client.overview("t").await.unwrap();
+    client.account_overview().await.unwrap();
     client.status("t").await.unwrap();
     client.me().await.unwrap();
 
     let requests = backend.requests();
-    assert_eq!(requests.len(), 7);
+    assert_eq!(requests.len(), 8);
     for request in &requests {
         assert_eq!(request.method, "GET", "{}", request.path);
         assert!(!request.path.contains("claim"), "{}", request.path);
         assert!(request.body.is_empty(), "{}", request.path);
     }
+}
+
+// The account's overview, read while no thread is open.
+
+#[tokio::test]
+async fn an_account_overview_is_read_leniently_and_a_backend_without_one_is_no_error() {
+    let backend = MockBackend::start();
+    let client = client(&backend);
+    // The mock answers a route it does not know as the server does: 404.
+    assert_eq!(client.account_overview().await.unwrap(), None);
+
+    backend.respond(
+        "GET",
+        "/overview",
+        Reply::json(
+            200,
+            r#"{
+                "backend": {"version": "9.9.9"},
+                "threads": {"total_count": 3, "working_count": 1},
+                "todos": "unreadable",
+                "starters": [{"question": "Q?", "prompt": "P "}, "not one", 5],
+                "section_errors": {"todos": "locked"}
+            }"#,
+        ),
+    );
+    let overview = client.account_overview().await.unwrap().expect("one");
+    assert_eq!(overview.threads["total_count"], 3);
+    assert!(overview.todos.is_empty(), "a wrong type reads as none");
+    assert_eq!(overview.starters.len(), 1, "what cannot be read is skipped");
+    assert_eq!(overview.starters[0]["question"], "Q?");
+    assert_eq!(overview.section_errors["todos"], "locked");
+    let requests = backend.requests();
+    assert_eq!(
+        (requests[1].method.as_str(), requests[1].path.as_str()),
+        ("GET", "/overview")
+    );
+
+    // Any other refusal is one.
+    backend.respond(
+        "GET",
+        "/overview",
+        Reply::json(500, r#"{"detail": "overview exploded"}"#),
+    );
+    let Err(Error::Rejected(rejection)) = client.account_overview().await else {
+        panic!("a rejection");
+    };
+    assert_eq!(rejection.message, "overview exploded");
 }
 
 // D18: a thread is claimed on its first send, by one explicit call.

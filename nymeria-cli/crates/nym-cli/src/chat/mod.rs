@@ -45,9 +45,7 @@ use std::time::Duration;
 use nym_core::composer::{History, PasteBursts};
 use nym_core::steering::{MessageId, Ticket};
 use nym_core::text::{one_line, sanitize};
-use nym_protocol::{
-    Client, CommandOutcome, Delivery, Health, StopOutcome, ThreadOverview, Withdrawal,
-};
+use nym_protocol::{Client, CommandOutcome, Delivery, Health, Overview, StopOutcome, Withdrawal};
 use nym_render::status::{cli_config_command, cli_config_save_failed};
 use nym_term::caps::Platform;
 use nym_term::engine::{Engine, Frame, fresh_line};
@@ -189,7 +187,7 @@ enum Report {
     Overview {
         thread_id: String,
         context: bool,
-        result: Box<Result<ThreadOverview, String>>,
+        result: Box<Result<Overview, String>>,
     },
     /// A connection change made, and the connection to use when it held.
     Linked(Box<link_io::Done>),

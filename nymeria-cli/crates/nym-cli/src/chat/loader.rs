@@ -8,11 +8,13 @@
 //! launch's and one a command made alike. [`open`] reads one thread (its
 //! history, status and overview); it uses that, and so do a thread switch a
 //! command asks for and the watcher's opening the thread again in place.
+//! With no thread to open, [`read_account`] reads what the welcome panel
+//! says instead.
 
 use std::time::Duration;
 
 use nym_core::text::{sanitize, sentence};
-use nym_protocol::{Client, History};
+use nym_protocol::{Client, Error, History, Overview};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -29,6 +31,9 @@ use crate::threads::ThreadRef;
 
 /// How often a backend that is not there yet is tried again.
 const RETRY_EVERY: Duration = Duration::from_secs(2);
+/// How long a connection waits for the account's overview: it is only facts
+/// for the welcome panel, and messages typed meanwhile wait with it.
+const ACCOUNT_WAIT: Duration = Duration::from_secs(3);
 
 /// What the loader reports.
 pub enum Update {
@@ -127,6 +132,11 @@ pub async fn settle(live: Live, address: Source, asked: Option<&Args>) -> Settle
         Some(args) => open_target(&live.client, args).await,
         None => Ok(None),
     };
+    // Not for a thread that did not open: that ends a launch.
+    let account = match &opened {
+        Ok(None) => read_account(&live.client).await,
+        _ => None,
+    };
     let _ = syntaxes.await;
     let (opened, unopened) = match opened {
         Ok(opened) => (opened, None),
@@ -142,6 +152,7 @@ pub async fn settle(live: Live, address: Source, asked: Option<&Args>) -> Settle
             token: Some(live.token.source.clone()),
         },
         opened,
+        account,
     };
     Settled {
         client: live.client,
@@ -149,6 +160,20 @@ pub async fn settle(live: Live, address: Source, asked: Option<&Args>) -> Settle
         connected,
         unopened,
     }
+}
+
+/// The account's overview, for a session with no thread open: `Err` is why
+/// not (the welcome panel says so), `None` a backend too old to have it.
+pub async fn read_account(client: &Client) -> Option<Result<Overview, String>> {
+    let read = tokio::time::timeout(ACCOUNT_WAIT, client.account_overview());
+    let late = Error::TimedOut {
+        after: ACCOUNT_WAIT,
+        answer_began: false,
+    };
+    read.await
+        .unwrap_or(Err(late))
+        .map_err(|error| error.to_string())
+        .transpose()
 }
 
 /// The thread the launch asked for (`-r`, `-c`), read; `None` for a new one.
@@ -203,6 +228,7 @@ mod tests {
 
     use super::*;
     use crate::config::{Ambient, EnvFiles, Source};
+    use crate::test_backend::backend;
 
     /// Another backend may be at `url`, and nowhere else.
     fn knowing(url: &str) -> Nearby {
@@ -228,6 +254,95 @@ mod tests {
 
     fn no_arguments() -> Args {
         Args::try_parse_from(["nym"]).expect("no arguments")
+    }
+
+    /// The connection a launch with `arguments` makes at `own`, or why it
+    /// ends.
+    async fn launched(own: &MockBackend, arguments: &[&str]) -> Result<Connected, String> {
+        let arguments = std::iter::once("nym").chain(arguments.iter().copied());
+        let args = Args::try_parse_from(arguments).expect("arguments");
+        let (sender, mut updates) = mpsc::unbounded_channel();
+        load(
+            saved_at(&own.base_url()),
+            None,
+            Nearby::default(),
+            args,
+            sender,
+        )
+        .await;
+        match updates.recv().await {
+            Some(Update::Ready(ready)) => Ok(ready.2),
+            Some(Update::Fatal(reason)) => Err(reason),
+            _ => panic!("not connected"),
+        }
+    }
+
+    fn asked(backend: &MockBackend) -> Vec<String> {
+        let requests = backend.requests().into_iter();
+        requests
+            .map(|request| format!("{} {}", request.method, request.path))
+            .collect()
+    }
+
+    /// R1, R2: a launch with no thread to open reads the account's overview,
+    /// and is a connection whatever becomes of that read.
+    #[tokio::test]
+    async fn a_launch_without_a_thread_reads_the_account_and_needs_no_answer() {
+        let own = backend();
+        let read = Reply::json(200, r#"{"threads": {"total_count": 3}}"#);
+        own.respond("GET", "/overview", read);
+        let account = launched(&own, &[]).await.expect("connected").account;
+        let read = account.expect("read").expect("an overview");
+        assert_eq!(read.threads["total_count"], 3);
+        assert_eq!(asked(&own), ["GET /health", "GET /me", "GET /overview"]);
+
+        let older = backend();
+        let connected = launched(&older, &[]).await.expect("connected");
+        assert_eq!(connected.account, None, "no route");
+
+        let failing = backend();
+        let broken = Reply::json(500, r#"{"detail": "overview exploded"}"#);
+        failing.respond("GET", "/overview", broken);
+        assert_eq!(
+            launched(&failing, &[]).await.expect("connected").account,
+            Some(Err("HTTP 500: overview exploded".to_owned()))
+        );
+    }
+
+    /// R2: the read is for the welcome panel only, so one that hangs is
+    /// given up long before a request's own bounds.
+    #[tokio::test]
+    async fn an_account_overview_that_hangs_does_not_hold_the_launch() {
+        let own = backend();
+        let late = Reply::json(200, "{}").delay(Duration::from_secs(20));
+        own.respond("GET", "/overview", late);
+        let began = std::time::Instant::now();
+        let account = launched(&own, &[]).await.expect("connected").account;
+        assert!(began.elapsed() < Duration::from_secs(10));
+        assert_eq!(
+            account,
+            Some(Err("the backend did not answer within 3 s".to_owned()))
+        );
+    }
+
+    /// A launch asked for a thread asks nothing of the account, whether it
+    /// opens it or ends for want of it.
+    #[tokio::test]
+    async fn a_launch_asked_for_a_thread_does_not_read_the_account() {
+        let own = backend();
+        let listed = r#"{"threads": [{"thread_id": "thread-1", "title": "Notes"}]}"#;
+        own.respond("GET", "/threads", Reply::json(200, listed));
+        let empty = Reply::json(200, r#"{"thread_id": "thread-1", "messages": []}"#);
+        own.respond("GET", "/threads/thread-1/history", empty);
+        own.respond("GET", "/overview", Reply::json(200, "{}"));
+        for arguments in [&["-r", "thread-1"][..], &["-c"]] {
+            let connected = launched(&own, arguments).await.expect("connected");
+            assert!(connected.opened.is_some(), "{arguments:?}");
+            assert_eq!(connected.account, None, "{arguments:?}");
+        }
+        assert!(launched(&own, &["-r", "gone"]).await.is_err());
+        let asked = asked(&own);
+        assert!(!asked.contains(&"GET /overview".to_owned()), "{asked:?}");
     }
 
     /// CN20 at startup: a saved login that reaches nobody is waited for, and
