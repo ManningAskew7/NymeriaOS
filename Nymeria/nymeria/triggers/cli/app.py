@@ -154,7 +154,6 @@ class CLIApp:
         runtime_config: CLIRuntimeConfig | None = None,
     ) -> None:
         self.runtime_config = runtime_config or CLIRuntimeConfig(user_id=user_id)
-        self._startup_thread_id_was_provided = thread_id is not None
         self.state = CLIState(
             agent,
             thread_id=thread_id,
@@ -333,7 +332,7 @@ class CLIApp:
                         return False
                     self.state.switch_thread(resolved["thread_id"])
                 else:
-                    await self._ensure_new_cli_thread_metadata()
+                    await self._start_draft_thread()
                 events = client.stream_chat(
                     message.strip(),
                     self.state.thread_id,
@@ -567,7 +566,8 @@ class CLIApp:
 
         ref = str(self.runtime_config.startup_thread_ref or "").strip()
         if not ref:
-            await self._ensure_new_cli_thread_metadata()
+            # A new session: its thread starts with its first message, so a
+            # terminal that is opened and closed again leaves nothing behind.
             return False
 
         resolved = await self._resolve_startup_thread_ref(ref)
@@ -578,10 +578,15 @@ class CLIApp:
         self._startup_history_thread_id = resolved["thread_id"]
         return False
 
-    async def _ensure_new_cli_thread_metadata(self) -> None:
-        """Persist metadata for the CLI-generated startup thread."""
+    async def _start_draft_thread(self) -> None:
+        """Register this session's thread, right before its first message.
 
-        if self._startup_thread_id_was_provided:
+        The claim is what files the thread as a terminal one; the send alone
+        would create it too, unlabelled, so a claim that fails never holds the
+        message back. It is then tried again with the next one.
+        """
+
+        if not self.state.thread_is_draft:
             return
         if self._client is None or is_disconnected_client(self._client):
             return
@@ -589,14 +594,14 @@ class CLIApp:
         if not callable(create_thread_attr):
             return
         create_thread: Any = create_thread_attr
+        thread_id = self.state.thread_id
         try:
-            await create_thread(
-                self.state.user_id,
-                thread_id=self.state.thread_id,
-            )
-        except Exception:  # noqa: BLE001 - startup metadata persistence is best effort.
-            logger.debug("Failed to persist startup thread metadata", exc_info=True)
+            await create_thread(self.state.user_id, thread_id=thread_id)
+        except Exception:  # noqa: BLE001 - the message still goes out.
+            logger.debug("Failed to register the new thread", exc_info=True)
             return
+        if self.state.thread_id == thread_id:
+            self.state.thread_is_draft = False
 
     async def _render_startup_thread_list_async(
         self,
@@ -1732,11 +1737,13 @@ class CLIApp:
         # The thread this request runs on: the user can switch away while
         # its stream lasts.
         held_thread = thread_id or self.state.thread_id
+        if events is None:
+            await self._start_draft_thread()
         if runtime is None:
             if events is None:
                 events = self._client.stream_chat(
                     message,
-                    self.state.thread_id,
+                    held_thread,
                     self.state.user_id,
                     attachments=attachments,
                 )
@@ -1746,7 +1753,7 @@ class CLIApp:
         if events is None:
             events = self._client.stream_chat(
                 message,
-                self.state.thread_id,
+                held_thread,
                 self.state.user_id,
                 attachments=attachments,
                 mark_thread_taken=True,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Literal
 
 from rich import box
@@ -165,6 +166,9 @@ def _render_header_snapshot(
     if footers:
         parts.append(Rule(style=HEADER_INNER_RULE_STYLE))
         parts.extend(footers)
+    if snapshot.draft:
+        parts.append(Rule(style=HEADER_INNER_RULE_STYLE))
+        parts.extend(_draft_lines(snapshot, body_width))
 
     state.console.print()
     state.console.print(
@@ -185,21 +189,22 @@ def _snapshot_info_lines(
 ) -> list[tuple[str, str]]:
     lines: list[tuple[str, str]] = []
 
-    thread_parts = _join_parts(
-        snapshot.thread_title,
-        snapshot.short_thread_id,
-        snapshot.platform,
-        "pinned" if snapshot.pinned else "",
-        _callable_status(snapshot),
-        separator=" · ",
-    )
-    lines.append(("Thread", thread_parts))
+    if not snapshot.draft:
+        thread_parts = _join_parts(
+            snapshot.thread_title,
+            snapshot.short_thread_id,
+            snapshot.platform,
+            "pinned" if snapshot.pinned else "",
+            _callable_status(snapshot),
+            separator=" · ",
+        )
+        lines.append(("Thread", thread_parts))
 
     lines.append(("Provider", _provider_api_line(snapshot)))
     lines.append(("Model", _model_thinking_line(snapshot)))
 
-    context = _context_inline(snapshot)
-    lines.append(("Context", context))
+    if not snapshot.draft:
+        lines.append(("Context", _context_inline(snapshot)))
 
     tools = _join_parts(
         f"{snapshot.tool_count} tools",
@@ -212,8 +217,13 @@ def _snapshot_info_lines(
     skills = f"{snapshot.skill_count} skills · {snapshot.skill_kit_count} kits"
     lines.append(("Skills", skills))
 
-    lines.append(("Todos", _label_summary(snapshot.todo_labels, snapshot.todo_count)))
-    lines.append(("Triggers", _label_summary(snapshot.trigger_labels, snapshot.trigger_count)))
+    if not snapshot.draft:
+        lines.append(("Todos", _label_summary(snapshot.todo_labels, snapshot.todo_count)))
+        lines.append(("Triggers", _label_summary(snapshot.trigger_labels, snapshot.trigger_count)))
+    elif snapshot.thread_total is not None:
+        lines.append(("Threads", _threads_line(snapshot)))
+        lines.append(("Todos", _account_todos_line(snapshot)))
+        lines.append(("Triggers", f"{snapshot.trigger_count} on" if snapshot.trigger_count else "none"))
 
     if snapshot.callable_team:
         lines.append(("Team", snapshot.callable_team))
@@ -227,11 +237,66 @@ def _snapshot_info_lines(
 
     backend = _join_parts(
         snapshot.backend_url or "local",
+        f"v{snapshot.backend_version}" if snapshot.backend_version else "",
         snapshot.health.label,
         separator=" · ",
     )
     lines.append(("Backend", backend))
 
+    return lines
+
+
+def _threads_line(snapshot: CLIHeaderSnapshot) -> str:
+    if not snapshot.thread_total:
+        return "none yet"
+    working = f"{snapshot.thread_working} working now" if snapshot.thread_working else ""
+    return _join_parts(str(snapshot.thread_total), working, separator=" · ")
+
+
+def _account_todos_line(snapshot: CLIHeaderSnapshot) -> str:
+    if not snapshot.todo_count:
+        return "none"
+    upcoming = ""
+    if snapshot.next_task:
+        when = _local_time(snapshot.next_task_at)
+        upcoming = f"next {when}: {snapshot.next_task}" if when else f"next: {snapshot.next_task}"
+    return _join_parts(f"{snapshot.todo_count} open", upcoming, separator=" · ")
+
+
+def _local_time(value: str, *, now: datetime | None = None) -> str:
+    """A backend timestamp in this machine's time: "14:30", or with its day."""
+
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    moment = moment.astimezone()
+    today = (now or datetime.now(timezone.utc)).astimezone().date()
+    clock = moment.strftime("%H:%M")
+    return clock if moment.date() == today else f"{moment.strftime('%a')} {moment.day} {moment.strftime('%b')} {clock}"
+
+
+def _draft_lines(snapshot: CLIHeaderSnapshot, body_width: int) -> list[Text]:
+    """How a session with no thread begins, and one thing to begin it with."""
+
+    lines = [
+        Text(
+            _center(_fit("A new thread starts with your first message.", body_width), body_width),
+            style=HEADER_VALUE_STYLE,
+        )
+    ]
+    if snapshot.starter_question:
+        lines.append(Text())
+        lines.append(
+            Text(
+                _center(_fit(snapshot.starter_question, body_width), body_width),
+                style=HEADER_LABEL_STYLE,
+            )
+        )
+        opening = f"{snapshot.starter_prompt.strip()} …"
+        lines.append(Text(_center(_fit(opening, body_width), body_width), style=HEADER_VALUE_STYLE))
     return lines
 
 

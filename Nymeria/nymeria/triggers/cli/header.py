@@ -7,8 +7,9 @@ import inspect
 import logging
 import os
 import time
+import zlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from ...cliproxy.catalog import cliproxy_channel_label
@@ -93,6 +94,19 @@ class CLIHeaderSnapshot:
     backend_url: str = ""
     health: HeaderHealthSnapshot = field(default_factory=HeaderHealthSnapshot)
     failures: tuple[str, ...] = ()
+    # The backend said it holds this thread (an older one does not say).
+    thread_exists: bool = False
+    # No thread is open yet: the panel is about the account. ``thread_total``
+    # is None when the backend has no account figures (an older one), and then
+    # ``todo_count`` and ``trigger_count`` are not account figures either.
+    draft: bool = False
+    backend_version: str = ""
+    thread_total: int | None = None
+    thread_working: int = 0
+    next_task: str = ""
+    next_task_at: str = ""
+    starter_question: str = ""
+    starter_prompt: str = ""
 
     @property
     def short_thread_id(self) -> str:
@@ -114,6 +128,42 @@ async def build_header_snapshot(
 
     thread_id = str(getattr(state, "thread_id", "") or "")
     user_id = str(getattr(state, "user_id", "default") or "default")
+    thread_snapshot = _build_thread_snapshot(
+        state,
+        client,
+        thread_id=thread_id,
+        user_id=user_id,
+        runtime_config=runtime_config,
+        timeout_seconds=timeout_seconds,
+    )
+    if not getattr(state, "thread_is_draft", False):
+        return await thread_snapshot
+    # No message has started this session's thread, so the panel is about the
+    # account. The thread is still asked about: a command may have written to
+    # it (`/model <id> thread`), and from then on it is a thread like any other.
+    snapshot, account = await asyncio.gather(
+        thread_snapshot,
+        _optional_client_call(
+            client,
+            "get_account_overview",
+            timeout_seconds=timeout_seconds,
+            user_id=user_id,
+        ),
+    )
+    if snapshot.thread_exists:
+        return snapshot
+    return _account_snapshot(snapshot, account)
+
+
+async def _build_thread_snapshot(
+    state: Any,
+    client: Any,
+    *,
+    thread_id: str,
+    user_id: str,
+    runtime_config: Any | None,
+    timeout_seconds: float,
+) -> CLIHeaderSnapshot:
     local_data = _local_header_data(state, thread_id=thread_id, user_id=user_id)
     overview_failures: tuple[str, ...] = ()
     overview_missing = False
@@ -393,6 +443,7 @@ def _snapshot_from_overview(
         thread_title=str(thread.get("title") or compact_id(thread_id)),
         platform=str(thread.get("platform") or _classify_platform(thread_id)),
         pinned=bool(thread.get("pinned", False)),
+        thread_exists=bool(thread.get("exists", False)),
         callable=bool(callable_section.get("enabled", False)),
         callable_name=str(callable_section.get("name") or ""),
         callable_team=str(
@@ -427,6 +478,51 @@ def _snapshot_from_overview(
         backend_url=backend_url,
         health=health,
         failures=tuple(str(name) for name in section_errors),
+    )
+
+
+def _account_snapshot(snapshot: CLIHeaderSnapshot, account: Any) -> CLIHeaderSnapshot:
+    """The panel of a session with no thread, from ``GET /overview``.
+
+    ``snapshot`` is what the reserved id resolves to, which is the global
+    defaults: enough for the model, tools and skills when the backend has no
+    account overview to give.
+    """
+
+    if not isinstance(account, Mapping):
+        failures = snapshot.failures
+        if isinstance(account, BaseException):
+            failures = tuple(dict.fromkeys((*failures, "account overview")))
+        return replace(snapshot, draft=True, failures=failures)
+
+    threads = _mapping_or(account.get("threads"), {})
+    todos = _mapping_or(account.get("todos"), {})
+    next_item = _mapping_or(todos.get("next_scheduled_item"), {})
+    starters = [
+        item
+        for item in _mapping_sequence(account.get("starters"))
+        if item.get("question") and item.get("prompt")
+    ]
+    # Fixed for the session (a redraw keeps it), different from one to the next.
+    starter = (
+        starters[zlib.crc32(snapshot.thread_id.encode()) % len(starters)] if starters else {}
+    )
+    return replace(
+        _snapshot_from_overview(
+            account,
+            thread_id=snapshot.thread_id,
+            user_id=snapshot.user_id,
+            backend_url=snapshot.backend_url,
+            health=snapshot.health,
+        ),
+        draft=True,
+        backend_version=str(_mapping_or(account.get("backend"), {}).get("version") or ""),
+        thread_total=_int_or_zero(threads.get("total_count")),
+        thread_working=_int_or_zero(threads.get("working_count")),
+        next_task=str(next_item.get("task") or ""),
+        next_task_at=str(next_item.get("scheduled_for") or ""),
+        starter_question=str(starter.get("question") or ""),
+        starter_prompt=str(starter.get("prompt") or ""),
     )
 
 

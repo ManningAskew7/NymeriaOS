@@ -1050,6 +1050,8 @@ class _RichReplRuntime:
     def _thread_label(self) -> str:
         if self.app._repl_thread_label:
             return self.app._repl_thread_label
+        if self.app.state.thread_is_draft:
+            return "new thread"
         with suppress(Exception):
             return self.app.state.get_thread_title()
         return self.app.state.thread_id

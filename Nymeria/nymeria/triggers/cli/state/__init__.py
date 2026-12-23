@@ -68,6 +68,9 @@ class CLIState:
         self.agent = agent
         self.console = Console()
         self.thread_id = thread_id or str(uuid.uuid4())[:8]
+        # An id this session only reserved: the backend holds no such thread
+        # until its first message is sent (or a command writes to it).
+        self.thread_is_draft = not thread_id
         self.user_id = user_id
         self.running = True
 
@@ -128,6 +131,7 @@ class CLIState:
         """Switch the active thread."""
 
         self.thread_id = new_thread_id
+        self.thread_is_draft = False
 
     def new_thread(self, title: Optional[str] = None) -> str:
         """Create a new thread and switch to it."""
@@ -136,6 +140,7 @@ class CLIState:
             raise RuntimeError("Local agent is not available in API/disconnected CLI mode")
         new_id = str(uuid.uuid4())[:8]
         self.thread_id = new_id
+        self.thread_is_draft = False
         if title:
             self.thread_metadata_manager.upsert_thread(
                 self.user_id,
