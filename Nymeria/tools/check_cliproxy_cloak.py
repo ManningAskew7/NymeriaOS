@@ -972,14 +972,6 @@ def _uses_adaptive_thinking(model: str) -> bool:
     )
 
 
-def _omits_thinking_by_default(model: str) -> bool:
-    """4.7+ ids default to display "omitted"; same predicate as providers.py."""
-    caps = _model_capabilities()
-    return caps.anthropic_generation_at_least(
-        model or "", caps.ANTHROPIC_NO_SAMPLING_PARAMS_MIN_VERSION
-    )
-
-
 def _thinking_always_on(model: str) -> bool:
     """Same predicate the production wire path asks (see _uses_adaptive_thinking).
 
@@ -995,15 +987,21 @@ def _thinking_always_on(model: str) -> bool:
 
 
 def thinking_fields(model: str, *, effort: str) -> dict[str, Any]:
-    """The thinking/effort part of a production request body for *model*."""
+    """The thinking/effort part of a production request body for *model*.
+
+    ``display`` is named on every model, as providers.py does on this route:
+    without it the proxy adds the redact-thinking beta and the blocks come
+    back blank.
+    """
     if _uses_adaptive_thinking(model):
-        thinking: dict[str, Any] = {"type": "adaptive"}
-        if _omits_thinking_by_default(model):
-            # Production opts into summaries on these (providers.py): their
-            # default display is "omitted", which carries no thinking text.
-            thinking["display"] = "summarized"
-        return {"thinking": thinking, "output_config": {"effort": effort}}
-    return {"thinking": {"type": "enabled", "budget_tokens": 1024}, "temperature": 1}
+        return {
+            "thinking": {"type": "adaptive", "display": "summarized"},
+            "output_config": {"effort": effort},
+        }
+    return {
+        "thinking": {"type": "enabled", "budget_tokens": 1024, "display": "summarized"},
+        "temperature": 1,
+    }
 
 
 def production_system(text: str) -> list[dict[str, Any]]:
@@ -1089,7 +1087,7 @@ def _thinking_probe_body(model: str) -> dict[str, Any]:
     # (providers.py::_inject_cliproxy_billing_block, #161) do.
     body: dict[str, Any] = {
         "model": model,
-        "max_tokens": 1600,
+        "max_tokens": 8000,
         "stream": True,
         "system": [dict(CLIPROXY_BILLING_SYSTEM_BLOCK)],
         "messages": [
@@ -1097,9 +1095,13 @@ def _thinking_probe_body(model: str) -> dict[str, Any]:
                 "role": "user",
                 # Neutral on purpose: asking for "visible thinking" is refused
                 # as reasoning_extraction by claude-opus-5-5 (2026-09-23).
+                # Hard enough to need thought: adaptive models skip thinking on
+                # plain arithmetic, which leaves nothing to check.
                 "content": (
-                    "Compute 17 times 23, then subtract 128 from the result. "
-                    "Answer with only the final number."
+                    "Five people (A-E) sit in a row. A is not at an end. B is "
+                    "somewhere left of C. D is adjacent to E. C is not adjacent "
+                    "to D. How many seatings satisfy all constraints? Answer "
+                    "with only the final number."
                 ),
             }
         ],
@@ -1113,7 +1115,8 @@ def probe_visible_thinking(
     api_key: str,
     model: str,
 ) -> tuple[int, int, int, str]:
-    """Stream a tiny thinking request and count thinking/signature/text deltas."""
+    """Stream a tiny thinking request; count thinking deltas that carry text,
+    signature deltas and text deltas."""
     if REDACT_THINKING_BETA in SAFE_CLAUDE_OAUTH_BETA_HEADER:
         raise RuntimeError("safe beta header contains redact-thinking beta")
 
@@ -1141,9 +1144,14 @@ def probe_visible_thinking(
                 continue
             delta_type = delta.get("type")
             if delta_type == "thinking_delta":
+                # A redacted block still streams thinking_delta events, with
+                # no text in them: only text is visible thinking.
+                text = str(delta.get("thinking") or "")
+                if not text:
+                    continue
                 thinking_chunks += 1
                 if len("".join(thinking_preview)) < 240:
-                    thinking_preview.append(str(delta.get("thinking", "")))
+                    thinking_preview.append(text)
             elif delta_type == "signature_delta":
                 signature_chunks += 1
             elif delta_type == "text_delta":
@@ -2473,15 +2481,21 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 if preview:
                     print(f"  preview: {preview[:180]!r}")
-                if thinking_chunks < 1:
+                if thinking_chunks < 1 and signature_chunks < 1:
+                    run.record(
+                        "visible thinking",
+                        INCONCLUSIVE,
+                        "the model did no thinking on this prompt; run it again",
+                    )
+                elif thinking_chunks < 1:
                     run.record(
                         "visible thinking",
                         FAIL,
-                        f"no thinking_delta chunks; confirm the proxy did not add "
+                        f"no thinking text arrived; confirm the proxy did not add "
                         f"{REDACT_THINKING_BETA!r} upstream",
                     )
                 else:
-                    run.record("visible thinking", PASS, "thinking_delta chunks received")
+                    run.record("visible thinking", PASS, "thinking text received")
 
     client = ProxyClient(base, args.api_key)
     sessions: dict[str, ReplaySession] = {}

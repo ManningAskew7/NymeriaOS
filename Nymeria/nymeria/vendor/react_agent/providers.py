@@ -3885,12 +3885,16 @@ def _create_anthropic_llm(config: LLMConfig) -> BaseChatModel:
             # Adaptive: Claude decides when/how much to think
             thinking_config = {"type": "adaptive"}
             # 4.7+ omits thinking content by default: opt in for streaming.
+            # 4.6 shows it by default, but not through CLIProxy: v7.2+ adds the
+            # redact-thinking beta to any thinking request that names no
+            # display, and every block comes back blank. Off the proxy 4.6
+            # keeps its default, so no gateway sees a field it may not know.
             # "updates" swaps visible reasoning for the notes the model writes
             # between tool calls, and needs its beta: as a payload beta on
             # Anthropic's own API, and appended to the Anthropic-Beta header
             # on CLIProxy, which is the path measured through v8.0.29 (it
             # forwards caller betas outside its managed set).
-            if is_47_plus:
+            if is_47_plus or is_cliproxy_base_url:
                 display = resolve_thinking_display(config)
                 thinking_config["display"] = display
                 if display == "updates":
@@ -3981,7 +3985,14 @@ def _create_anthropic_llm(config: LLMConfig) -> BaseChatModel:
                     )
                     budget = clamped
             if budget is not None:
-                kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
+                budget_config: dict[str, Any] = {
+                    "type": "enabled",
+                    "budget_tokens": budget,
+                }
+                if is_cliproxy_base_url:
+                    # Same redaction as the adaptive branch above.
+                    budget_config["display"] = "summarized"
+                kwargs["thinking"] = budget_config
                 # Legacy thinking requires temperature=1
                 if "temperature" in kwargs and kwargs["temperature"] != 1:
                     logger.warning(

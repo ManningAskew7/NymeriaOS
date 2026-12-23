@@ -66,6 +66,17 @@ effective `thinking: <effort>`, and the `nymeria init` model-tuning step
 shows the configured model's supported ladder and annotates clamped levels
 with their effective target.
 
+## Claude 5.6: reasoning arrives in one piece
+
+On Opus 5.6 and Sonnet 5.6 a thinking block's summary is sent only when the
+block ends, as a single `thinking` event; until then the stream carries empty
+keepalive deltas, which Nymeria drops. Earlier models stream the summary as it
+is written. So during a long thought no client has text to show, and the
+desktop and mobile thinking row, which opens on its first text and folds when
+the next step starts, can open and fold at once: the text is in the folded
+row. These models also answer easy prompts without thinking, and then there is
+no row at all.
+
 ## Thinking display: summarized reasoning or progress updates
 
 Recent Claude models (Fable 5 and up, Mythos 5.1 and up, Opus and Sonnet 5.5
@@ -147,7 +158,7 @@ Matched by `core/agent.py` at the `on_chat_model_stream` branch: `block_type == 
 
 Before replaying checkpointed history to Anthropic, `vendor/react_agent/nodes.py` removes only invalid signature-only thinking blocks: `{"type": "thinking", "signature": "..."}`. Those blocks can appear after summarized thinking, but Anthropic rejects them on the next request with `messages.N.content.0.thinking.thinking: Field required`. Blocks that include `thinking` (including an empty string) or `redacted_thinking` are preserved.
 
-When this path is routed through CLIProxy, `_create_anthropic_llm()` adds the appropriate provider headers, including a non-redacting `Anthropic-Beta` list to preserve visible `thinking_delta`. The excluded beta is `redact-thinking-2026-02-12`; it produces signature-only thinking blocks that are valid for replay but not displayable in the frontend.
+When this path is routed through CLIProxy, `_create_anthropic_llm()` adds the appropriate provider headers, including a non-redacting `Anthropic-Beta` list to preserve visible `thinking_delta`. The excluded beta is `redact-thinking-2026-02-12`; it produces signature-only thinking blocks that are valid for replay but not displayable in the frontend. CLIProxy v7.2 and up ignores that list and adds the beta itself to any thinking request that names no `thinking.display`, so on this route the factory names one for every Claude model.
 
 ### OpenAI-compatible chat-completions (`/v1/chat/completions`)
 

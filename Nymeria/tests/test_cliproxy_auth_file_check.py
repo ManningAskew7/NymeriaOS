@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 from pathlib import Path
+
+import pytest
 
 
 SCRIPT_PATH = Path(__file__).resolve().parents[1] / "tools" / "check_cliproxy_cloak.py"
@@ -204,6 +207,64 @@ def test_thinking_probe_body_matches_the_production_wire_on_opus_5_5():
     assert "temperature" not in body
     # Asking for "visible thinking" is refused as reasoning_extraction.
     assert "thinking" not in body["messages"][0]["content"].lower()
+
+
+@pytest.mark.parametrize("model", ["claude-opus-4-6", "claude-haiku-4-5-20251001"])
+def test_thinking_probe_names_a_display_on_older_models_like_production(model):
+    body = check_cliproxy_cloak._thinking_probe_body(model)
+
+    assert body["thinking"]["display"] == "summarized"
+
+
+@pytest.mark.parametrize(
+    ("texts", "visible"),
+    [(["", "", ""], 0), (["", "", "I am multiplying."], 1), (["17 x 23", " = 391"], 2)],
+)
+def test_visible_thinking_ignores_empty_keepalive_deltas(monkeypatch, texts, visible):
+    # A redacted block still streams thinking_delta events, with no text in
+    # them: counting those passed a route that showed the user nothing.
+    events = [
+        {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": t}}
+        for t in texts
+    ]
+    events.append({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "263"}})
+    stream = io.BytesIO(b"".join(b"data: " + json.dumps(e).encode() + b"\n\n" for e in events))
+    monkeypatch.setattr(check_cliproxy_cloak.urllib.request, "urlopen", lambda *a, **k: stream)
+
+    chunks, _signatures, text_chunks, preview = check_cliproxy_cloak.probe_visible_thinking(
+        "http://proxy", "key", "claude-opus-4-6"
+    )
+
+    assert chunks == visible
+    assert preview == "".join(texts)
+    assert text_chunks == 1
+
+
+@pytest.mark.parametrize(
+    ("counts", "exit_code", "verdict"),
+    [
+        ((3, 1, 1, "Counting."), 0, "PASS"),
+        # A signed block with no text is the redaction this check exists for.
+        ((0, 1, 1, ""), 1, "FAIL"),
+        # No block at all: the model answered without thinking.
+        ((0, 0, 1, ""), 2, "INCONCLUSIVE"),
+    ],
+)
+def test_visible_thinking_verdict_separates_redacted_from_no_thinking(
+    monkeypatch, capsys, counts, exit_code, verdict
+):
+    identity = {
+        "content": [{"type": "text", "text": "I am NYMERIA-CLOAK-PROBE-AGENT."}],
+        "usage": {"input_tokens": 69, "service_tier": "standard"},
+    }
+    monkeypatch.setattr(check_cliproxy_cloak, "probe", lambda *a, **k: identity)
+    monkeypatch.setattr(check_cliproxy_cloak, "probe_visible_thinking", lambda *a: counts)
+    argv = ["x", "--model", "claude-opus-4-6", "--api-key", "k", "--check-thinking"]
+    argv += ["--skip-auth-file-check", "--skip-cloak-state-report", "--skip-control-probe"]
+    monkeypatch.setattr("sys.argv", argv)
+
+    assert check_cliproxy_cloak.main() == exit_code
+    assert f"Result: {verdict}" in capsys.readouterr().out
 
 
 def test_identity_probe_refusal_is_reported_inconclusive_not_a_cloak_failure(monkeypatch, capsys):

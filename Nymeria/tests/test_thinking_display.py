@@ -95,6 +95,59 @@ def test_summarized_requests_are_unchanged(requested):
     assert _beta_header(proxied) == CLIPROXY_ANTHROPIC_BETA_HEADER
 
 
+@pytest.mark.parametrize("requested", [None, "updates"])
+@pytest.mark.parametrize(
+    ("model", "kind"),
+    [
+        ("claude-opus-4-6", "adaptive"),
+        ("claude-sonnet-4-6", "adaptive"),
+        ("claude-opus-4-5-20251101", "enabled"),
+        ("claude-haiku-4-5-20251001", "enabled"),
+    ],
+)
+def test_cliproxy_always_gets_a_display_value_so_it_does_not_redact(
+    model, kind, requested
+):
+    # The proxy adds the redact-thinking beta to any thinking request that
+    # names no display, and every thinking block then comes back blank.
+    llm = _llm(
+        model=model,
+        base_url=CLIPROXY_URL,
+        extended_thinking=True,
+        reasoning_effort="medium",
+        thinking_display=requested,
+    )
+
+    sent = llm._get_request_payload([HumanMessage("hi")])["thinking"]
+    assert sent["type"] == kind
+    assert sent["display"] == "summarized"
+    # The beta that only "updates" needs stays off a model that has no updates.
+    assert _beta_header(llm) == CLIPROXY_ANTHROPIC_BETA_HEADER
+
+
+@pytest.mark.parametrize("base_url", [None, "https://gateway.example/anthropic"])
+@pytest.mark.parametrize("model", ["claude-opus-4-6", "claude-haiku-4-5-20251001"])
+def test_older_models_send_no_display_value_off_the_proxy(model, base_url):
+    # They show summaries by default, and a gateway that does not know the
+    # field may reject the whole request.
+    llm = _llm(
+        model=model, base_url=base_url, extended_thinking=True, reasoning_effort="medium"
+    )
+
+    assert "display" not in llm._get_request_payload([HumanMessage("hi")])["thinking"]
+
+
+def test_effort_off_through_cliproxy_still_sends_no_thinking():
+    llm = _llm(
+        model="claude-opus-4-6",
+        base_url=CLIPROXY_URL,
+        extended_thinking=True,
+        reasoning_effort="off",
+    )
+
+    assert "thinking" not in llm._get_request_payload([HumanMessage("hi")])
+
+
 @pytest.mark.parametrize(
     "model",
     ["claude-opus-4-8", "claude-opus-5", "claude-haiku-5-5", "claude-mythos-5"],
