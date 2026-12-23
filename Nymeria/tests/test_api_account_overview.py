@@ -78,7 +78,9 @@ def test_overview_covers_every_thread_of_the_caller_and_nobody_elses(
     now = utc_now()
     _add_todo(agent, "owner", "Later", "mine-1", scheduled_for=now + timedelta(hours=5))
     _add_todo(agent, "owner", "Soon", "mine-2", scheduled_for=now + timedelta(hours=1))
-    done = _add_todo(agent, "owner", "Finished", "mine-2")
+    done = _add_todo(
+        agent, "owner", "Finished", "mine-2", scheduled_for=now + timedelta(minutes=5)
+    )
     with agent.todo_manager.atomic_update("owner") as todos:
         todos.update_item(done, status=TodoStatus.DONE)
     _add_todo(agent, "other", "Not yours", "theirs")
@@ -169,6 +171,20 @@ def test_starters_are_openings_a_user_can_finish(tmp_path: Path, api_client_buil
         assert starter["question"].endswith("?"), starter
         assert starter["prompt"].endswith(" "), starter
         assert starter["prompt"].strip()[-1] not in ".?!", starter
+
+
+def test_a_threads_overview_says_whether_it_has_started(tmp_path: Path, api_client_builder):
+    """A client that only reserved an id learns when a command started it."""
+    client, _agent, _settings, token = _client(tmp_path, api_client_builder)
+    headers = api_client_builder.auth(token)
+
+    def exists() -> bool:
+        return client.get(f"/threads/{DRAFT}/overview", headers=headers).json()["thread"]["exists"]
+
+    assert exists() is False
+    # Every write to a thread claims it first; no metadata or config is needed.
+    assert client.post(f"/threads/{DRAFT}/claim", headers=headers).status_code == 200
+    assert exists() is True
 
 
 @pytest.mark.parametrize(

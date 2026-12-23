@@ -376,6 +376,14 @@ def _thread_section(
     payload["thread_id"] = thread_id
     payload["platform"] = resolve_display_platform(agent, thread_id, meta=meta)
     is_callable = bool(tc_saved and tc.callable)
+    # Whether the backend holds this thread at all. A client asks about an id
+    # it only reserved: its thread starts with the first prompt or setting.
+    payload["exists"] = (
+        meta is not None
+        or tc_saved is not None
+        or bool(recovery_sources)
+        or agent.accounts_repo.get_thread_owner(thread_id) is not None
+    )
     payload["callable"] = is_callable
     if is_callable and tc.callable_name:
         payload["title"] = tc.callable_name
@@ -1148,8 +1156,9 @@ def _todos_section(
     ]
     active = [item for item in items if _status_value(item) != "done"]
     scheduled = [item for item in items if getattr(item, "scheduled_for", None)]
+    # A task marked done keeps its set time; it is not what comes next.
     next_item = min(
-        scheduled,
+        (item for item in active if getattr(item, "scheduled_for", None)),
         key=lambda item: ensure_aware_utc(item.scheduled_for),
         default=None,
     )
