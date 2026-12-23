@@ -2316,8 +2316,19 @@ class _RichReplPromptToolkitShell:
             self._write_resume_hint_after_exit()
 
     def _resume_hint_text(self) -> str | None:
-        thread_id = str(getattr(self.cli_app.state, "thread_id", "") or "").strip()
+        """How to come back to this thread, or None when there is none.
+
+        A new thread nothing was sent to exists only if a command wrote to it
+        (``/model <id> thread``), which the last header read saw.
+        """
+
+        state = self.cli_app.state
+        thread_id = str(getattr(state, "thread_id", "") or "").strip()
         if not thread_id:
+            return None
+        if state.thread_is_draft and not getattr(
+            self.cli_app._header_snapshot, "thread_exists", False
+        ):
             return None
         return f"Use nymeria cli --resume {thread_id} to return to this thread."
 

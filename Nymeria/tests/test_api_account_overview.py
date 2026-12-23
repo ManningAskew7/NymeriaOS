@@ -14,6 +14,7 @@ import pytest
 
 from nymeria import __version__
 from nymeria.core.thread_config import ThreadConfig, ThreadLLMConfig
+from nymeria.core.thread_lock_manager import ThreadLockManager
 from nymeria.core.thread_starters import THREAD_STARTERS
 from nymeria.core.time_utils import utc_now
 from nymeria.core.todo_manager import TodoStatus
@@ -88,10 +89,12 @@ def test_overview_covers_every_thread_of_the_caller_and_nobody_elses(
     _add_trigger(agent, "owner", "Inbox", "mine-1")
     _add_trigger(agent, "owner", "Paused", "mine-3", enabled=False)
     _add_trigger(agent, "other", "Private", "theirs")
-    busy = {"mine-2", "theirs"}
-    agent._thread_locks.get_lock_info = lambda thread_id: (
-        {"holder": "chat"} if thread_id in busy else None
-    )
+    # A held lock is a turn at work; what a finished turn left behind is not.
+    locks = agent._thread_locks = ThreadLockManager()
+    for thread_id in ("mine-2", "theirs"):
+        assert locks.get_lock(thread_id).acquire(blocking=False)
+        locks.set_lock_info(thread_id, holder="chat")
+    locks.set_lock_info("mine-1", holder="chat")
 
     body = client.get("/overview", headers=api_client_builder.auth(token)).json()
 

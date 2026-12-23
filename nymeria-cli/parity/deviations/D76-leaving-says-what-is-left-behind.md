@@ -6,7 +6,7 @@
 
 ## Python client
 
-Leaving prints "Goodbye!" for the exit words and the resume hint `Use nymeria cli --resume <id> to return to this thread.` (`repl_runtime.py:2320`, `2381-2388`), the id as it is, for the thread id it picked at launch whether or not anything was sent. A turn still running is not mentioned.
+Leaving prints "Goodbye!" for the exit words and the resume hint `Use nymeria cli --resume <id> to return to this thread.` (`repl_runtime.py:2320`, `2381-2388`), the id as it is, for the open thread once it exists: a new one that nothing was sent to and no command wrote to gets no hint, in both clients. A turn still running is not mentioned.
 
 ## Rust client
 

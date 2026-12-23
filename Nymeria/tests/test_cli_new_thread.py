@@ -11,6 +11,7 @@ import builtins
 import copy
 import io
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -27,7 +28,7 @@ from nymeria.triggers.cli.commands import CommandResult
 from nymeria.triggers.cli.header import CLIHeaderSnapshot, build_header_snapshot
 from nymeria.triggers.cli.rendering.rich_repl import RichReplRenderer
 from nymeria.triggers.cli.rendering.welcome import _local_time, render_welcome
-from nymeria.triggers.cli.repl_runtime import _RichReplRuntime
+from nymeria.triggers.cli.repl_runtime import _RichReplPromptToolkitShell, _RichReplRuntime
 from nymeria.triggers.cli.transport.api import APIAgentClient
 
 NEXT_TASK_AT = "2031-05-01T22:00:00+00:00"
@@ -101,7 +102,7 @@ class Backend:
         self.requests.append(request)
         path = request.url.path
         if path == "/health":
-            return httpx.Response(200, json={"status": "healthy"})
+            return httpx.Response(200, json={"status": "ok"})
         if path == "/me":
             return httpx.Response(200, json={"id": "alice", "role": "admin"})
         if path == "/overview":
@@ -319,6 +320,31 @@ def test_switching_threads_while_the_new_one_registers_does_not_redirect_the_mes
     assert app.state.thread_id == "thread-2"
 
 
+def test_leaving_names_the_thread_to_come_back_to_only_when_there_is_one(
+    backend, tmp_path
+) -> None:
+    app, runtime = rich_session(FakeAgentClient())
+    app._client = run(make_app()._select_agent_client())
+    shell = _RichReplPromptToolkitShell(
+        cli_app=app,
+        renderer=runtime.renderer,
+        capabilities=runtime.capabilities,
+        runtime=runtime,
+        history_path=tmp_path / "history",
+    )
+    app._refresh_header_snapshot(FakeTerminalCapabilities(width=100))
+    assert shell._resume_hint_text() is None
+
+    # A command wrote to it, so it is there to come back to.
+    backend.exists.add(app.state.thread_id)
+    app._refresh_header_snapshot(FakeTerminalCapabilities(width=100))
+    assert app.state.thread_id in (shell._resume_hint_text() or "")
+
+    app._header_snapshot = None
+    app.state.switch_thread("thread-9")
+    assert "--resume thread-9 " in (shell._resume_hint_text() or "")
+
+
 def test_the_status_line_calls_it_a_new_thread_until_it_is_one() -> None:
     async def exercise() -> tuple[str, str, str]:
         client = SlowToRegister()
@@ -400,7 +426,8 @@ def test_the_panel_of_a_new_session_is_about_the_account(backend) -> None:
     assert "Morning brief" in shown["Todos"]
     assert shown["Triggers"] == "3 on"
     assert "Alice" in shown["User"]
-    assert shown["Backend"].startswith("http://api.test · v0.9.1 · ")
+    # The version last: a panel too narrow for the row cuts it before the state.
+    assert re.fullmatch(r"http://api\.test · api ok \d+ms · v0\.9\.1", shown["Backend"])
     assert "A new thread starts with your first message." in text
     assert all(cell_len(line) <= 79 for line in text.splitlines())
     assert backend.writes == []

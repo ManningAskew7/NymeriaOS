@@ -29,10 +29,10 @@ Shorthand in the evidence column: "differential" is `nym-core/tests/differential
 | [14. Attachments](#14-attachments) | 11 | 11 | 0 | 0 | 22 |
 | [15. Background turns and prompts](#15-background-turns-and-prompts) | 5 | 20 | 0 | 0 | 25 |
 | [16. cli.json and files](#16-clijson-and-files) | 14 | 10 | 0 | 1 | 25 |
-| [17. Lifecycle](#17-lifecycle) | 3 | 16 | 0 | 0 | 19 |
+| [17. Lifecycle](#17-lifecycle) | 4 | 15 | 0 | 0 | 19 |
 | [18. Terminal handling](#18-terminal-handling) | 6 | 9 | 0 | 3 | 18 |
 | [19. Platforms](#19-platforms) | 2 | 6 | 3 | 1 | 12 |
-| **Total** | **312** | **309** | **4** | **18** | **643** |
+| **Total** | **313** | **308** | **4** | **18** | **643** |
 
 Closing sections: [Gap index](#gap-index), [Differences with no deviation file](#differences-with-no-deviation-file), [Expected behaviors with no test](#expected-behaviors-with-no-test), [Not established](#not-established), [Register notes](#register-notes).
 
@@ -723,7 +723,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | LC01 | The exit words print `Goodbye!` (repl_runtime.py:2381-2388, registry.py:621) | deviation | D76 |
 | LC02 | Leaving during a turn leaves it running, silently | deviation | D16; `nym-cli/tests/chat_pty.rs::leaving_during_a_turn_asks_once_and_the_answer_can_be_kept`, `nym-cli/src/chat/model/tests/steering.rs::leaving_at_rest_never_asks` |
 | LC03 | Last line `Use nymeria cli --resume <id> to return to this thread.` (repl_runtime.py:2320) | deviation | D76 (`Resume with: nym -r <id>`, the id one shell word); `nym-cli/src/chat/mod.rs::the_resume_hint_is_one_shell_word`, `nym-cli/tests/session_pty.rs::a_terminate_signal_restores_the_terminal_and_still_prints_the_hint` |
-| LC04 | The hint names the launch's new thread even when nothing was sent | deviation | D76, D18 (no hint without a thread on the server) |
+| LC04 | A new thread is named only once it exists: a message was sent, or a command wrote to it | same | `nym-cli/src/chat/model/tests/crossings.rs::a_command_that_changed_the_new_thread_makes_it_the_one_to_resume`, `nym-cli/tests/commands_pty.rs::a_command_that_changed_the_new_thread_leaves_a_resume_line_for_it` |
 | LC05 | Nothing is said about a running turn or queued messages on the way out | deviation | D76; `nym-cli/tests/chat_pty.rs::leaving_says_what_is_still_queued_on_the_server_and_what_was_not_sent`, `nym-cli/src/chat/model/tests/steering.rs::the_leaving_lines_say_what_is_still_queued_and_what_was_saved`, `::leaving_keeps_nothing_that_may_hold_a_secret_and_says_so` |
 | LC06 | The live footer is erased before the hint (repl_runtime.py:2312) | same | `nym-cli/src/chat/screen.rs::leaving_prints_what_was_still_live_and_erases_the_footer` |
 | LC07 | No way to leave before startup ends (the prompt waits for it) | deviation | D71; `nym-cli/tests/session_pty.rs::quitting_before_the_thread_has_loaded_still_says_how_to_come_back` |

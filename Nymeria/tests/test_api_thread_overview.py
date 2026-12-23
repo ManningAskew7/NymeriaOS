@@ -32,6 +32,9 @@ class FakeThreadLocks:
     def get_lock_info(self, thread_id: str):
         return self.lock_info
 
+    def active_locks(self):
+        return []
+
 
 class FakeSkill:
     name = "kit-skill"

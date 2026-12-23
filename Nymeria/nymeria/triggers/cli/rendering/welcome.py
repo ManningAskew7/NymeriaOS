@@ -237,8 +237,8 @@ def _snapshot_info_lines(
 
     backend = _join_parts(
         snapshot.backend_url or "local",
-        f"v{snapshot.backend_version}" if snapshot.backend_version else "",
         snapshot.health.label,
+        f"v{snapshot.backend_version}" if snapshot.backend_version else "",
         separator=" · ",
     )
     lines.append(("Backend", backend))

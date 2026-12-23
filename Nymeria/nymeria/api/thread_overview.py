@@ -275,11 +275,9 @@ def build_account_overview(
 
 
 def _threads_section(agent: Any, user_id: str) -> dict[str, Any]:
-    owned = agent.accounts_repo.list_threads_for_user(user_id)
-    return {
-        "total_count": len(owned),
-        "working_count": sum(1 for thread_id in owned if is_thread_processing(agent, thread_id)),
-    }
+    owned = set(agent.accounts_repo.list_threads_for_user(user_id))
+    working = {lock["thread_id"] for lock in agent._thread_locks.active_locks()}
+    return {"total_count": len(owned), "working_count": len(owned & working)}
 
 
 def _status_defaults(thread_id: str) -> dict[str, Any]:
