@@ -22,6 +22,7 @@ one case that says so.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -34,7 +35,7 @@ from fastapi.testclient import TestClient
 from cli_fixtures import run
 from nymeria.api.routers import settings as settings_router
 from nymeria.config.llm_providers import resolve_provider_api_key
-from nymeria.config.settings import Settings
+from nymeria.config.settings import PROJECT_ROOT, Settings, get_env_file_paths
 from nymeria.core.agent_llm_config import get_llm_config_for_thread
 from nymeria.core.background_llm import build_background_llm_config
 from nymeria.core.command_service import (
@@ -154,7 +155,7 @@ class _SettingsProvider:
 
     def __call__(self) -> Settings:
         if self._cached is None:
-            self._cached = Settings(project_root=self.root, data_dir=self.root)
+            self._cached = Settings(data_dir=self.root)
         return self._cached
 
     def cache_clear(self) -> None:
@@ -276,8 +277,19 @@ def net(monkeypatch: pytest.MonkeyPatch) -> _Internet:
     return internet
 
 
+def _env_files_of_the_checkout() -> dict[str, int]:
+    """The checkout's env files and when each was last written (never read)."""
+    return {
+        path.name: path.stat().st_mtime_ns
+        for path in get_env_file_paths(PROJECT_ROOT)
+        if path.exists()
+    }
+
+
 @pytest.fixture
-def server(tmp_path: Path, api_client_builder: Any, monkeypatch: Any, net: _Internet) -> _Server:
+def server(
+    tmp_path: Path, api_client_builder: Any, monkeypatch: Any, net: _Internet
+) -> Iterator[_Server]:
     # `api_client_builder` is only here for its auth rate-limiter reset.
     monkeypatch.setattr("nymeria.core.agent.get_current_agent", lambda: None)
     for name in (
@@ -286,7 +298,12 @@ def server(tmp_path: Path, api_client_builder: Any, monkeypatch: Any, net: _Inte
         "LLM_BACKGROUND_BASE_URL", "LLM_PROVIDER_ROUTE", "NYMERIA_SETTINGS_FILE",
     ):
         monkeypatch.delenv(name, raising=False)
-    return _Server(tmp_path, monkeypatch)
+    # A switch saves to the install's env file, and `Settings.project_root` is
+    # always the checkout: unpatched, these tests rewrite its live `.env.docker`.
+    monkeypatch.setattr(settings_router, "get_env_write_path", lambda _root=None: tmp_path / ".env")
+    before = _env_files_of_the_checkout()
+    yield _Server(tmp_path, monkeypatch)
+    assert _env_files_of_the_checkout() == before, "a test wrote to the checkout's own env file"
 
 
 # ── The incident ─────────────────────────────────────────────────────────────
