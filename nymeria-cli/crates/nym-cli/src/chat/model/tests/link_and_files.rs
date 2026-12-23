@@ -448,6 +448,23 @@ fn a_new_place_brings_its_own_account_for_the_welcome() {
 }
 
 #[test]
+fn a_reconnect_with_a_thread_open_keeps_what_was_known_of_the_account() {
+    // The thread the first message made has no overview yet: the bar's model
+    // is still the account's.
+    let known: Option<Result<nym_protocol::Overview, String>> = Some(Ok(serde_json::from_value(
+        json!({"llm": {"model": "m"}}),
+    )
+    .expect("an overview")));
+    let mut chat = signed_in();
+    assert!(chat.thread.is_some());
+    chat.account.clone_from(&known);
+    run(&mut chat, "/reconnect", at(1));
+    chat.linked(proven("http://backend.test", "default", "sam", None), at(2));
+    assert!(chat.thread.is_some(), "kept");
+    assert_eq!(chat.account, known);
+}
+
+#[test]
 fn what_waited_for_the_connection_before_is_counted_by_what_it_is() {
     let said = |waiting: &[&str]| {
         let mut chat = signed_in();

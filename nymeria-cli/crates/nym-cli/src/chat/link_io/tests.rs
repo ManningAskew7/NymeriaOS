@@ -52,6 +52,7 @@ fn here(scratch: &Scratch, url: &str, token: Option<&str>) -> Here {
                 Source::Env("NYMERIA_API_KEY"),
             )
         }),
+        open_as: None,
     }
 }
 
@@ -1008,6 +1009,36 @@ async fn a_connection_says_where_its_address_and_token_came_from() {
     // No token of its own: the saved login, whole.
     let done = run(Link::Reconnect { first: false }, here(&scratch, &url, None)).await;
     assert_eq!(origin(&done), said("the saved login", "the saved login"));
+}
+
+/// The account is what a panel without a thread is about: it is not read
+/// for a session that keeps its thread, and is for one that leaves it.
+#[tokio::test]
+async fn a_reconnect_that_keeps_the_open_thread_does_not_read_the_account() {
+    for (open_as, read) in [(None, true), (Some("sam"), false), (Some("robin"), true)] {
+        let backend = backend();
+        backend.respond("GET", "/overview", Reply::json(200, "{}"));
+        let url = backend.base_url();
+        let scratch = Scratch::new("kept");
+        let mut here = here(&scratch, &url, Some(TOKEN));
+        here.open_as = open_as.map(str::to_owned);
+        let done = run(Link::Reconnect { first: false }, here).await;
+        assert_eq!(
+            linked(&done).connected.account.is_some(),
+            read,
+            "{open_as:?}"
+        );
+        let asked = asked(&backend, "GET").contains(&"/overview".to_owned());
+        assert_eq!(asked, read, "{open_as:?}");
+    }
+    // The same user, on another backend: another place.
+    let (old, new) = (backend(), backend());
+    new.respond("GET", "/overview", Reply::json(200, "{}"));
+    let scratch = Scratch::new("elsewhere");
+    let mut here = here(&scratch, &old.base_url(), Some(TOKEN));
+    here.open_as = Some("sam".to_owned());
+    let done = run(login_to(&new.base_url(), Some(TOKEN)), here).await;
+    assert!(linked(&done).connected.account.is_some());
 }
 
 /// R1: whatever makes the connection, a session it leaves with no thread

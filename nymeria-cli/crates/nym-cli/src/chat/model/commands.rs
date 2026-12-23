@@ -24,7 +24,7 @@ use nym_protocol::{CommandLevel as WireLevel, CommandOutcome, Overview};
 use serde_json::Value;
 
 use super::turn::keeps_running;
-use super::{Arrival, Chat, Effect, KEY_HELP, Note, Opened, Phase};
+use super::{Arrival, Chat, Effect, KEY_HELP, Note, Opened, Phase, Unstarted, thread_exists};
 use crate::chat::help;
 
 /// A failed catalog fetch is tried again when the slash panel next shows an
@@ -520,6 +520,18 @@ impl Chat {
                     switch = Some(target);
                 }
             }
+            // Any command may have written to the thread this session will
+            // claim, or changed the defaults it starts with.
+            if self.thread.is_none()
+                && switch.is_none()
+                && let Some(thread_id) = self.new_thread.clone()
+            {
+                self.unstarted_reads += 1;
+                effects.push(Effect::ReadUnstarted {
+                    thread_id,
+                    number: self.unstarted_reads,
+                });
+            }
             form = outcome.data.get("form").and_then(Form::from_payload);
             if outcome.command.trim().to_lowercase().starts_with("alias") {
                 // The user's aliases changed: the panel and the routing
@@ -566,8 +578,10 @@ impl Chat {
     }
 
     /// Applies one state hint; a thread switch is handed back to the caller.
-    /// Every other hint says the result changed the thread it ran on:
-    /// before the first message, the one this session will claim.
+    /// Every other hint is about the thread it ran on: before the first
+    /// message, the one this session will claim. That one may still not
+    /// exist (`/think high` hints for the default too), which the read that
+    /// follows settles ([`Self::unstarted_read`]).
     fn hint(&mut self, hint: Hint, effects: &mut Vec<Effect>) -> Option<(String, Option<String>)> {
         if let Hint::SwitchThread { thread_id, label } = hint {
             return Some((thread_id, label));
@@ -639,6 +653,33 @@ impl Chat {
             self.session.context_stats.clear();
         }
         true
+    }
+
+    /// What is said of the session's thread before it starts was read again.
+    /// True when the screen changed. A thread that was written to has a
+    /// panel of its own; else the account's stands.
+    pub fn unstarted_read(&mut self, thread_id: &str, number: u64, read: Unstarted) -> bool {
+        // The first message has made it a thread, the session moved on, or
+        // a later command's read says more.
+        if self.thread.is_some()
+            || self.new_thread.as_deref() != Some(thread_id)
+            || self.unstarted_reads != number
+        {
+            return false;
+        }
+        if let Some(exists) = read.thread.as_ref().and_then(thread_exists) {
+            self.new_thread_written = exists;
+        }
+        // A read that failed says nothing new.
+        let thread = read.thread.filter(|_| self.new_thread_written);
+        let account = read.account.filter(Result::is_ok);
+        let changed = thread.is_some() || account.is_some();
+        if let Some(overview) = thread {
+            self.overview = Some(Ok(overview));
+        } else if let Some(account) = account {
+            self.account = Some(account);
+        }
+        changed
     }
 
     /// A result asked to open another thread: it is read. Nothing else is

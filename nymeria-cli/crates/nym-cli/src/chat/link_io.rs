@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use nym_core::text::{one_line, sanitize};
 use nym_protocol::{Client, is_loopback_url, shown_address};
 
-use super::loader;
+use super::loader::{self, Opening};
 use super::model::{Link, LinkOutcome, Linked, NOT_CONNECTED};
 use crate::args::Args;
 use crate::config::{self, CliConfig, Connection, DEFAULT_USER, Profile, Source, Sourced};
@@ -31,6 +31,9 @@ pub struct Here {
     pub place: Place,
     pub address_from: Source,
     pub token: Option<Sourced<Secret>>,
+    /// Who the session is signed in as while it has a thread open. The same
+    /// place and user keep that thread.
+    pub open_as: Option<String>,
 }
 
 impl Here {
@@ -307,7 +310,14 @@ async fn finish(
     first: bool,
     here: &Here,
 ) -> Done {
-    let mut settled = loader::settle(live, address_from, first.then_some(&here.args)).await;
+    let stays = here.open_as.as_ref() == Some(&live.identity.id)
+        && nearby::same_place(&here.place.api_url, &place.api_url);
+    let opening = match (first, stays) {
+        (true, _) => Opening::Asked(&here.args),
+        (false, true) => Opening::Kept,
+        (false, false) => Opening::New,
+    };
+    let mut settled = loader::settle(live, address_from, opening).await;
     if let Some(reason) = settled.unopened {
         said.push((format!("{reason} A new thread is open instead."), true));
         settled.connected.account = loader::read_account(&settled.client).await;

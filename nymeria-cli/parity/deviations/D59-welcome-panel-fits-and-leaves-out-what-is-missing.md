@@ -14,7 +14,7 @@
 - The `WARNING` footer lists failed sections in the order the server met them.
 - With no thread open the panel is about the account (`GET /overview`): Provider, Model, Tools, Skills, Threads, Todos, Triggers, User, Backend, then `A new thread starts with your first message.` and one starter, its question over the opening of a message, drawn from the thread id the launch reserved.
   - The next todo has its time, in this machine's zone (`next 14:30: ...`).
-  - The Backend row has the version before the connection.
+  - A count that could not be read (threads, todos, triggers) has no row.
   - A starter too long for its row is cut.
   - Where that overview is missing (an older backend) or fails, the model, tools and skills come from the overview of the reserved id.
 
@@ -30,7 +30,6 @@
 - The panel ends with what to do: `Type a message. / lists the commands, help lists the keys.`, under a rule of its own, wrapped where it does not fit.
 - With no thread open the rows and their words are the same, but:
   - The next todo has no time (`next: ...`): the client has no time zone data, and a UTC time would read as a local one.
-  - The version comes last on the Backend row, so a long address cuts it and not the connection.
   - A long starter wraps instead, at most 160 columns of it, and what the user is to finish ends in `...`.
   - Without that overview its rows are left out: silently for a backend too old to have it (404), else with `could not read the account: <why>` in the footer. The reserved id is not asked about.
   - `/ lists the commands, help lists the keys.` stands under the line about the first message.

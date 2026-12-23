@@ -482,8 +482,9 @@ fn status_input(chat: &Chat, cwd: Option<Cwd>, now: Duration) -> StatusInput {
         input.usage = UsageFigures::from_stats(&session.context_stats);
     }
     if chat.phase != Phase::Ready {
-        // Not connected: nothing is known about a model.
+        // Not connected: nothing is known about a model, or how it thinks.
         input.model = None;
+        input.reasoning = None;
     }
     input.activity = Some(chat.activity(now));
     input.notice = chat.notice(now);
@@ -503,8 +504,11 @@ fn welcome(chat: &Chat) -> WelcomeInfo {
     let backend_url = chat.api_url.clone();
     let connection = chat.connection();
     let mut info = match (&chat.thread, &chat.overview) {
-        (Some(thread), Some(Ok(overview))) => {
-            WelcomeInfo::from_overview(&sections(overview), &thread.id, &backend_url, connection)
+        // The open one, or the one a command wrote to before its first
+        // message.
+        (_, Some(Ok(overview))) => {
+            let id = chat.thread_or_new().unwrap_or_default();
+            WelcomeInfo::from_overview(&sections(overview), id, &backend_url, connection)
         }
         (Some(thread), Some(Err(reason))) => WelcomeInfo {
             thread_id: thread.id.clone(),
@@ -520,6 +524,10 @@ fn welcome(chat: &Chat) -> WelcomeInfo {
         },
         (None, _) => account_welcome(chat, &backend_url, connection),
     };
+    // What this session heard since, as in the bar.
+    if chat.title.is_some() {
+        info.title.clone_from(&chat.title);
+    }
     // The thread list already named it.
     if info.title.is_none()
         && let Some(thread) = &chat.thread
@@ -2145,5 +2153,52 @@ mod tests {
         chat.overview = Some(Err("not read".to_owned()));
         chat.session.model.clear();
         assert_eq!(bar(&chat), (named("id"), None, None));
+    }
+    /// A thread a command wrote to before the first message is what the
+    /// panel is about, as it is what leaving offers to resume.
+    #[test]
+    fn a_thread_a_command_wrote_to_has_the_panel_a_thread_has() {
+        let (_, mut chat) = screen_and_chat();
+        connect_to_account(&mut chat, &[], Some(Ok(account())));
+        chat.overview = Some(Ok(overview_with("m", "New Chat")));
+        let panel = welcome(&chat);
+        let named = |text: &str| Some(text.to_owned());
+        assert_eq!(panel.account, None, "not a thread to be");
+        assert_eq!((panel.thread_id.as_str(), panel.model), ("id", named("m")));
+        assert_eq!(panel.title, named("New Chat"));
+        assert_eq!(status_input(&chat, None, Duration::ZERO).model, named("m"));
+    }
+
+    /// The panel names the thread as the bar does, whatever was read first.
+    #[test]
+    fn the_panel_and_the_bar_give_a_thread_the_title_its_first_turn_gave_it() {
+        let (_, mut chat) = screen_and_chat();
+        connect_to_account(&mut chat, &[], Some(Ok(account())));
+        send(&mut chat, "hello", ms(1));
+        chat.turn(TurnUpdate::Claimed, ms(2));
+        assert!(chat.overview_refreshed("id", false, Ok(overview_with("m", "New Chat"))));
+        chat.turn(
+            event(&json!({"type": "done", "thread_id": "id", "title": "Greetings"})),
+            ms(3),
+        );
+        let panel = welcome(&chat);
+        assert_eq!(panel.title.as_deref(), Some("Greetings"));
+        assert_eq!(panel.model.as_deref(), Some("m"), "and keeps its facts");
+        let bar = status_input(&chat, None, Duration::ZERO);
+        assert_eq!(bar.thread.as_deref(), Some("Greetings"));
+    }
+
+    #[test]
+    fn a_session_signed_out_says_nothing_of_a_model_or_how_it_thinks() {
+        let (_, mut chat) = screen_and_chat();
+        connect_to_account(&mut chat, &[], Some(Ok(account())));
+        chat.phase = Phase::SignedOut;
+        let bar = status_input(&chat, None, Duration::ZERO);
+        assert_eq!((bar.model, bar.reasoning), (None, None));
+    }
+
+    fn overview_with(model: &str, title: &str) -> Overview {
+        let read = json!({"thread": {"title": title}, "llm": {"model": model}});
+        serde_json::from_value(read).expect("an overview")
     }
 }

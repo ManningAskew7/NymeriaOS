@@ -63,7 +63,7 @@ use self::link_io::Here;
 use self::loader::Update;
 pub use self::model::ExportRequest;
 use self::model::{
-    Chat, Checked, Effect, FeedItem, Heard, LinkOutcome, NOT_CONNECTED, Opened, Saved,
+    Chat, Checked, Effect, FeedItem, Heard, LinkOutcome, NOT_CONNECTED, Opened, Saved, Unstarted,
 };
 use self::screen::Screen;
 use self::script_io::{Scripts, Timing};
@@ -188,6 +188,12 @@ enum Report {
         thread_id: String,
         context: bool,
         result: Box<Result<Overview, String>>,
+    },
+    /// What is said of a thread not started yet, read again after a command.
+    Unstarted {
+        thread_id: String,
+        number: u64,
+        read: Box<Unstarted>,
     },
     /// A connection change made, and the connection to use when it held.
     Linked(Box<link_io::Done>),
@@ -617,6 +623,11 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                             pump.changed();
                         }
                     }
+                    Report::Unstarted { thread_id, number, read } => {
+                        if chat.unstarted_read(&thread_id, number, *read) {
+                            pump.changed();
+                        }
+                    }
                     Report::Linked(done) => {
                         first_link = false;
                         let (outcome, proven) = *done;
@@ -867,6 +878,19 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                         });
                     }
                 }
+                Effect::ReadUnstarted { thread_id, number } => {
+                    if let Some(client) = client.clone() {
+                        let reports = report_sender.clone();
+                        tokio::spawn(async move {
+                            let read = loader::read_unstarted(&client, &thread_id).await;
+                            let _ = reports.send(Report::Unstarted {
+                                thread_id,
+                                number,
+                                read: Box::new(read),
+                            });
+                        });
+                    }
+                }
                 Effect::NewThread => {
                     screen.new_thread();
                     pump.redraw();
@@ -884,6 +908,11 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                         place: place.clone(),
                         address_from: chat.origin.address.clone(),
                         token: token.clone(),
+                        open_as: chat
+                            .thread
+                            .as_ref()
+                            .and(chat.identity.as_ref())
+                            .map(|identity| identity.id.clone()),
                     };
                     let reports = report_sender.clone();
                     tokio::spawn(async move {

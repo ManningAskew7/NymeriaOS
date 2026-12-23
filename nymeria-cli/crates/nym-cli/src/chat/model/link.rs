@@ -473,7 +473,10 @@ impl Chat {
         self.backend_version = connected.backend_version;
         self.identity = Some(connected.identity);
         self.latency_ms = Some(connected.latency_ms);
-        self.account = connected.account;
+        // Not read again for a thread that stays open.
+        if self.thread.is_none() {
+            self.account = connected.account;
+        }
         if let Some(opened) = connected.opened {
             effects.extend(self.opened_at_launch(opened, now));
         }

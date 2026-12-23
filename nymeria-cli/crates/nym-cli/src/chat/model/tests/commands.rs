@@ -45,6 +45,14 @@ pub(super) fn admin() -> Chat {
     chat
 }
 
+/// The same with no thread open: the one to be is `0000abcd`.
+fn admin_unopened() -> Chat {
+    let mut chat = chat();
+    chat.connected(connection(None), at(0));
+    chat.catalog = catalog("admin");
+    chat
+}
+
 fn outcome(body: &Value) -> CommandOutcome {
     serde_json::from_value(body.clone()).expect("a command result")
 }
@@ -481,6 +489,146 @@ fn a_command_before_the_first_message_runs_on_the_thread_that_message_will_claim
     complete_turn(&mut chat, at(7));
     let effects = run(&mut chat, "/status", at(8));
     assert_eq!(executes(&effects)[0].1, command_thread);
+}
+
+/// The overview of a thread that was written to, or not, as the server says.
+fn overview_of(model: &str, exists: Option<bool>) -> Overview {
+    let mut read = json!({"thread": {"title": "New Chat"}, "llm": {"model": model}});
+    if let Some(exists) = exists {
+        read["thread"]["exists"] = json!(exists);
+    }
+    serde_json::from_value(read).expect("an overview")
+}
+
+fn unstarted(thread: Option<Overview>, account: Option<Overview>) -> Unstarted {
+    let account = account.map(Ok);
+    Unstarted { thread, account }
+}
+
+/// The number of the read a result asked for.
+fn read_asked(effects: &[Effect]) -> Option<u64> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::ReadUnstarted { thread_id, number } => {
+            assert_eq!(thread_id, "0000abcd", "the thread to be");
+            Some(*number)
+        }
+        _ => None,
+    })
+}
+
+/// The server says whether a command made the thread to be: a hint in its
+/// result does not (`/think high` sends one for the default as well).
+#[test]
+fn before_the_first_message_a_command_has_the_facts_read_again() {
+    let mut chat = admin_unopened();
+    run(&mut chat, "/think high", at(1));
+    let effects = answer(
+        &mut chat,
+        &form_fixture("hint-reasoning")["response"],
+        at(2),
+    );
+    let number = read_asked(&effects).expect("read again");
+    let none = unstarted(
+        Some(overview_of("default", Some(false))),
+        Some(overview_of("default", None)),
+    );
+    assert!(chat.unstarted_read("0000abcd", number, none));
+    assert_eq!(chat.resume_thread(), None, "nothing to resume");
+    assert_eq!(chat.overview, None);
+    assert_eq!(chat.account, Some(Ok(overview_of("default", None))));
+
+    run(&mut chat, "/model m thread", at(3));
+    let effects = answer(&mut chat, &said("Model for this thread set to m."), at(4));
+    let number = read_asked(&effects).expect("read again");
+    let written = overview_of("m", Some(true));
+    assert!(chat.unstarted_read("0000abcd", number, unstarted(Some(written.clone()), None)));
+    assert_eq!(chat.resume_thread(), Some("0000abcd"));
+    assert_eq!(chat.overview, Some(Ok(written.clone())));
+
+    // A read that failed takes nothing away.
+    run(&mut chat, "/status", at(5));
+    let number = read_asked(&answer(&mut chat, &said("ok"), at(6))).expect("read again");
+    let failed = Unstarted {
+        thread: None,
+        account: Some(Err("HTTP 500".to_owned())),
+    };
+    assert!(!chat.unstarted_read("0000abcd", number, failed));
+    assert_eq!(chat.overview, Some(Ok(written)));
+    assert_eq!(chat.account, Some(Ok(overview_of("default", None))));
+    assert_eq!(chat.resume_thread(), Some("0000abcd"));
+}
+
+/// A backend too old to say whether the thread exists: a hint's word stands.
+#[test]
+fn an_older_backend_leaves_it_to_the_hint_whether_the_thread_is_there() {
+    for (response, there) in [
+        (form_fixture("hint-model")["response"].clone(), true),
+        (said("ok"), false),
+    ] {
+        let mut chat = admin_unopened();
+        run(&mut chat, "/model m thread", at(1));
+        let number = read_asked(&answer(&mut chat, &response, at(2))).expect("read again");
+        let read = unstarted(Some(overview_of("m", None)), None);
+        assert_eq!(chat.unstarted_read("0000abcd", number, read), there);
+        assert_eq!(chat.resume_thread().is_some(), there);
+    }
+}
+
+/// Reads cross: only the last command's counts, and none once the first
+/// message has made the thread.
+#[test]
+fn a_read_overtaken_by_a_later_one_or_by_the_first_message_says_nothing() {
+    let mut chat = admin_unopened();
+    let ask = |chat: &mut Chat, line: &str, ms: u64| {
+        run(chat, line, at(ms));
+        read_asked(&answer(chat, &said("ok"), at(ms + 1))).expect("read again")
+    };
+    let before = ask(&mut chat, "/help", 1);
+    let after = ask(&mut chat, "/model m global", 3);
+    let account = |model: &str| unstarted(None, Some(overview_of(model, None)));
+    assert!(chat.unstarted_read("0000abcd", after, account("m")));
+    assert!(!chat.unstarted_read("0000abcd", before, account("old")));
+    assert_eq!(chat.account, Some(Ok(overview_of("m", None))));
+
+    let late = ask(&mut chat, "/status", 5);
+    submit(&mut chat, "hello", at(7));
+    let effects = chat.turn(TurnUpdate::Claimed, at(8));
+    assert_eq!(
+        effects,
+        [Effect::RefreshOverview {
+            thread_id: "0000abcd".to_owned(),
+            context: false,
+        }],
+        "the panel is about the thread from now on"
+    );
+    let read = unstarted(
+        Some(overview_of("m", Some(false))),
+        Some(overview_of("m", None)),
+    );
+    assert!(!chat.unstarted_read("0000abcd", late, read));
+    assert_eq!(chat.resume_thread(), Some("0000abcd"));
+}
+
+#[test]
+fn nothing_is_read_again_for_a_command_that_failed_or_left_or_on_an_open_thread() {
+    let mut chat = admin_unopened();
+    run(&mut chat, "/model nope thread", at(1));
+    let failed = answer(
+        &mut chat,
+        &json!({"success": false, "markdown": "no"}),
+        at(2),
+    );
+    assert_eq!(read_asked(&failed), None);
+    run(&mut chat, "/thread switch thread-2", at(3));
+    let left = answer(
+        &mut chat,
+        &form_fixture("hint-switch-thread")["response"],
+        at(4),
+    );
+    assert_eq!(read_asked(&left), None);
+    let mut chat = admin();
+    run(&mut chat, "/model m global", at(1));
+    assert_eq!(read_asked(&answer(&mut chat, &said("ok"), at(2))), None);
 }
 
 // ----- state hints --------------------------------------------------------

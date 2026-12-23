@@ -630,6 +630,10 @@ fn hostile_text_in_a_starter_or_a_todo_reaches_the_panel_clean_and_bounded() {
     );
     let prompt = lines.iter().filter(|line| line.contains("word wo"));
     assert_eq!(prompt.count(), 3, "a prompt of any length ends: {lines:#?}");
+    value["starters"] = json!([{"question": "word ".repeat(20_000), "prompt": "Do"}]);
+    let lines = panel_lines(&account_info(&value, NEW_THREAD));
+    let question = lines.iter().filter(|line| line.contains("word wo"));
+    assert_eq!(question.count(), 3, "and so does a question: {lines:#?}");
     for width in 1..=100 {
         for caps in [UNICODE, transcript_support::ASCII] {
             let rows = welcome_panel(&info, width, caps);

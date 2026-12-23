@@ -9,7 +9,7 @@
 //! history, status and overview); it uses that, and so do a thread switch a
 //! command asks for and the watcher's opening the thread again in place.
 //! With no thread to open, [`read_account`] reads what the welcome panel
-//! says instead.
+//! says instead, and [`read_unstarted`] reads it again after a command.
 
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ use nym_protocol::{Client, Error, History, Overview};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::model::{Connected, Opened};
+use super::model::{Connected, Opened, Unstarted, thread_exists};
 use super::watch_io;
 use crate::app::{self, Target};
 use crate::args::Args;
@@ -97,7 +97,7 @@ pub async fn load(
         }
     };
     let address = live.address(&connection.api_url);
-    let settled = settle(live, address.source, Some(&args)).await;
+    let settled = settle(live, address.source, Opening::Asked(&args)).await;
     let _ = updates.send(match settled.unopened {
         Some(reason) => Update::Fatal(reason),
         None => Update::Ready(Box::new((
@@ -120,21 +120,30 @@ pub struct Settled {
     pub unopened: Option<String>,
 }
 
+/// The thread a connection comes with.
+pub enum Opening<'a> {
+    /// The one the launch asks for, still to be opened, or a new one.
+    Asked(&'a Args),
+    /// A new one.
+    New,
+    /// The one the session has open, which stays.
+    Kept,
+}
+
 /// Makes `live` the session's connection, its address set by `address`.
-/// `asked`: the launch, when the thread it asked for is still to be opened.
-pub async fn settle(live: Live, address: Source, asked: Option<&Args>) -> Settled {
+pub async fn settle(live: Live, address: Source, opening: Opening<'_>) -> Settled {
     // Code is highlighted, in the history and in replies to come: without
     // the syntax definitions a code block that names a language would wait
     // for good, and everything after it (D12). They load beside the
     // requests, once a process.
     let syntaxes = tokio::task::spawn_blocking(nym_render::highlight::load_syntaxes);
-    let opened = match asked {
-        Some(args) => open_target(&live.client, args).await,
-        None => Ok(None),
+    let opened = match opening {
+        Opening::Asked(args) => open_target(&live.client, args).await,
+        Opening::New | Opening::Kept => Ok(None),
     };
     // Not for a thread that did not open: that ends a launch.
-    let account = match &opened {
-        Ok(None) => read_account(&live.client).await,
+    let account = match (&opened, &opening) {
+        (Ok(None), Opening::Asked(_) | Opening::New) => read_account(&live.client).await,
         _ => None,
     };
     let _ = syntaxes.await;
@@ -174,6 +183,17 @@ pub async fn read_account(client: &Client) -> Option<Result<Overview, String>> {
         .unwrap_or(Err(late))
         .map_err(|error| error.to_string())
         .transpose()
+}
+
+/// The facts of a session whose thread has not started, after a command that
+/// may have written to it or changed what it starts with.
+pub async fn read_unstarted(client: &Client, thread_id: &str) -> Unstarted {
+    let thread = client.overview(thread_id).await.ok();
+    let account = match thread.as_ref().and_then(thread_exists) {
+        Some(true) => None,
+        _ => read_account(client).await,
+    };
+    Unstarted { thread, account }
 }
 
 /// The thread the launch asked for (`-r`, `-c`), read; `None` for a new one.
@@ -323,6 +343,31 @@ mod tests {
             account,
             Some(Err("the backend did not answer within 3 s".to_owned()))
         );
+    }
+
+    /// The account is asked about only while there is no thread to speak of.
+    #[tokio::test]
+    async fn a_thread_not_started_is_read_first_and_the_account_only_without_one() {
+        for (thread, account) in [
+            (Reply::json(200, r#"{"thread": {"exists": true}}"#), false),
+            (Reply::json(200, r#"{"thread": {"exists": false}}"#), true),
+            (Reply::json(200, r#"{"thread": {}}"#), true),
+            (Reply::json(500, "{}"), true),
+        ] {
+            let own = backend();
+            own.respond("GET", "/threads/new-1/overview", thread.clone());
+            own.respond("GET", "/overview", Reply::json(200, "{}"));
+            let live = connect(&saved_at(&own.base_url()), None).await;
+            let client = live
+                .map_err(|problem| problem.message)
+                .expect("connected")
+                .client;
+            let read = read_unstarted(&client, "new-1").await;
+            assert_eq!(read.account.is_some(), account, "{thread:?}");
+            let asked = asked(&own);
+            assert_eq!(asked[2], "GET /threads/new-1/overview");
+            assert_eq!(asked.len(), 3 + usize::from(account), "{asked:?}");
+        }
     }
 
     /// A launch asked for a thread asks nothing of the account, whether it

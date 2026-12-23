@@ -16,7 +16,7 @@
 - A notice that fits whole in what remains is shown; a longer one still needs four cells.
 - The words beside the activity are cut at 30 cells, as the thread title is, so an error said meanwhile still shows.
 - On an ASCII terminal the context bar draws `#` and `-`.
-- At startup the bar takes from the thread overview what it knows: the title (a new thread shows `New Chat`, the server's default title), the model, the reasoning setting labelled as `/think` labels it (`think high`, `think on` for adaptive thinking at the model's own effort), and the context figures. The last turn's rate and price still wait for a turn this session sees. Where the overview has no title (it could not be read, or its thread section failed) the thread list's stands in, and only without that one the id's first eight characters. While no thread is open the bar names none, and the model and reasoning are those a new one starts with (D30).
+- At startup the bar takes from the thread overview what it knows: the title (a new thread shows `New Chat`, the server's default title), the model, the reasoning setting labelled as `/think` labels it (`think high`, `think on` for adaptive thinking at the model's own effort), and the context figures. The last turn's rate and price still wait for a turn this session sees. Where the overview has no title (it could not be read, or its thread section failed) the thread list's stands in, and only without that one the id's first eight characters. While no thread is open the bar names none, and the model and reasoning are those a new one starts with (D30), read again after each command; signed out it shows neither.
 
 ## Why
 

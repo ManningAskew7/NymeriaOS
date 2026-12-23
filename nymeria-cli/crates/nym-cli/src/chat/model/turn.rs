@@ -104,7 +104,12 @@ impl Chat {
                 if let Some(id) = self.claiming.take() {
                     self.session.thread_id = Some(id.clone());
                     self.watch.claimed(&id);
-                    self.thread = Some(ThreadRef::unlisted(id));
+                    self.thread = Some(ThreadRef::unlisted(id.clone()));
+                    // The panel is about this thread from now on.
+                    return vec![Effect::RefreshOverview {
+                        thread_id: id,
+                        context: false,
+                    }];
                 }
                 Vec::new()
             }

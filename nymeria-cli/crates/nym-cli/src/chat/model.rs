@@ -199,6 +199,13 @@ pub enum Effect {
         thread_id: String,
         context: bool,
     },
+    /// Read again what is said of the session's thread before it starts
+    /// (this id is reserved for it), and report with
+    /// [`Chat::unstarted_read`].
+    ReadUnstarted {
+        thread_id: String,
+        number: u64,
+    },
     /// Another thread is on screen: reprint from the welcome panel.
     NewThread,
     /// Stop reading this request's stream: a turn a switch left, or a
@@ -270,6 +277,22 @@ pub struct Opened {
     pub history: Value,
     pub status: Option<watch::Status>,
     pub overview: Result<Overview, String>,
+}
+
+/// What the server says of a session whose thread has not started.
+#[derive(Clone, Debug)]
+pub struct Unstarted {
+    /// The overview of the id reserved for it; `None` when it was not read.
+    pub thread: Option<Overview>,
+    /// The account's, read when that thread does not exist (`None`: a
+    /// backend too old to have it).
+    pub account: Option<Result<Overview, String>>,
+}
+
+/// Whether anything was written to the overview's thread; `None` from a
+/// backend too old to say.
+pub fn thread_exists(overview: &Overview) -> Option<bool> {
+    overview.thread.get("exists")?.as_bool()
 }
 
 /// A command of this client's out on work of its own: a connection change,
@@ -443,9 +466,13 @@ pub struct Chat {
     /// while it has none: chosen once, and also the thread a command run
     /// before then is sent with.
     new_thread: Option<String>,
-    /// A command run before the first message changed that thread (its
-    /// result carried a hint about it): the server holds it now.
+    /// A command run before the first message changed that thread, so the
+    /// server holds it now: a hint in its result says so at once, and the
+    /// read that follows for certain.
     new_thread_written: bool,
+    /// How many times [`Effect::ReadUnstarted`] was asked for; only the last
+    /// one's answer counts.
+    unstarted_reads: u64,
     /// The commands this session knows; empty (only the client's own) until
     /// one is cached or fetched.
     pub catalog: Catalog,
@@ -553,6 +580,7 @@ impl Chat {
             claiming: None,
             new_thread: Some(new_thread),
             new_thread_written: false,
+            unstarted_reads: 0,
             catalog: Catalog::default(),
             catalog_state: CatalogState::default(),
             backend_version: String::new(),
