@@ -13,7 +13,7 @@ vi.mock('$lib/stores/config.svelte', () => ({
   },
 }));
 vi.mock('$lib/stores/chat.svelte', () => ({
-  chatStore: { clearMessages: vi.fn() },
+  chatStore: { clearMessages: vi.fn(), setLoadingHistory: vi.fn() },
 }));
 vi.mock('$lib/stores/threads.svelte', () => ({
   threadsStore: {

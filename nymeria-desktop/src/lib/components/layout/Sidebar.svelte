@@ -4,8 +4,7 @@
   import { NotificationCenter } from '$lib/components/notifications';
   import { AccountBadge } from '$lib/components/account';
   import ThreadList from '$lib/components/threads/ThreadList.svelte';
-  import { threadsStore } from '$lib/stores/threads.svelte';
-  import { chatStore } from '$lib/stores/chat.svelte';
+  import { openNewChat } from '$lib/stores/navigation.svelte';
   import { notificationStore } from '$lib/stores/notifications.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
 
@@ -24,11 +23,6 @@
   let footerAccountEl = $state<HTMLDivElement | undefined>(undefined);
 
   let isCollapsed = $derived(uiStore.sidebarCollapsed);
-
-  function handleNewThread() {
-    threadsStore.createThread();
-    chatStore.clearMessages();
-  }
 
   // Settings close guard: the panel reports unsaved edits via its exported
   // hasUnsavedChanges, and closing with edits pending asks before discarding.
@@ -105,7 +99,7 @@
         <h1 class="logo"><span class="logo-name">Nymeria</span><span class="logo-os">OS</span></h1>
       </div>
       <span class="new-thread-wrap">
-        <Button variant="primary" size="sm" onclick={handleNewThread}>
+        <Button variant="primary" size="sm" onclick={openNewChat}>
           <Icon name="plus" size={14} />
           <span class="new-thread-label">New Thread</span>
         </Button>
@@ -114,7 +108,7 @@
       <button
         class="icon-btn"
         type="button"
-        onclick={handleNewThread}
+        onclick={openNewChat}
         data-tooltip="New Thread"
         data-tooltip-pos="bottom"
         aria-label="New Thread"

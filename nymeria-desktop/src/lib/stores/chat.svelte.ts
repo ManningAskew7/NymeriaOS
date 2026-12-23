@@ -200,6 +200,14 @@ export function createChatStore() {
     get isLoadingHistory() {
       return isLoadingHistory;
     },
+    /**
+     * Nothing has been said here: no transcript, none on its way, and none
+     * that a compaction folded away. The page is then the new-chat page,
+     * whether or not its thread exists yet (settings may come first).
+     */
+    get isBlank() {
+      return !isLoadingHistory && messages.length === 0 && !contextStats?.compactionCount;
+    },
     get instantScroll() {
       return _instantScroll;
     },

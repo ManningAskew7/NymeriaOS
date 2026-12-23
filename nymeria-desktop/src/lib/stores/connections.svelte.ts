@@ -228,6 +228,8 @@ export function createConnectionsStore() {
     //    exception: it is only closed here and stays open on its backend
     //    (switching away is not a refusal; `/auth` finds it again).
     chatStore.clearMessages();
+    // A history load in flight belongs to the old backend and lands nowhere.
+    chatStore.setLoadingHistory(false);
     uiPromptStore.cancelActive();
     authPromptStore.closeActive();
     browserLoginStore.cancelActive();

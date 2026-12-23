@@ -21,6 +21,7 @@
   import { threadsStore } from '$lib/stores/threads.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
   import { connectionsStore } from '$lib/stores/connections.svelte';
+  import { openNewChat } from '$lib/stores/navigation.svelte';
   import { startSyncPoll, stopSyncPoll } from '$lib/stores/syncPoll.svelte';
   import { api, probeConnection } from '$lib/services/api.svelte';
   import { debugLog } from '$lib/utils/debug';
@@ -41,6 +42,11 @@
     debugLog('[Page] Config valid but setupCompleted=false, auto-completing setup');
     configStore.setupCompleted = true;
   }
+
+  // This window is coming back to the thread it had open: say so from the
+  // first frame. Without it the new-chat page would show, and take a message,
+  // until the backend has confirmed the thread.
+  if (threadsStore.currentThreadId) chatStore.setLoadingHistory(true);
 
   // First-run token handoff: `nymeria init` opens the served web UI with a
   // one-shot `#token=nym_...` fragment once the backend is healthy. Detected
@@ -213,9 +219,8 @@
       debugLog('[Page] Switched to fallback thread:', fallback.id);
       loadThreadHistory(fallback.id);
     } else {
-      threadsStore.clearCurrent();
-      chatStore.clearMessages();
-      debugLog('[Page] No restorable threads available, cleared selection');
+      openNewChat();
+      debugLog('[Page] No restorable threads available, showing the new-chat page');
     }
   }
 
@@ -319,6 +324,7 @@
         const id = await configStore.refreshIdentity();
         if (id === null && !configStore.isConfigured) {
           console.warn('[Page] /me returned unauthorized; clearing apiKey to route to SetupWizard');
+          chatStore.setLoadingHistory(false);
           return;
         }
         if (id) {
@@ -338,11 +344,14 @@
       // Identity settled. Now safe to read scoped state and kick off backend sync.
       await threadsStore.syncFromBackend();
 
-      // Restore last thread's chat history if one was saved
+      // Bring back the thread this window had open. Not over a message sent
+      // while the app was starting: loading would cut off its reply.
       const initialThreadId = threadsStore.currentThreadId;
-      if (initialThreadId) {
+      if (initialThreadId && chatStore.messages.length === 0) {
         debugLog('[Page] Restoring thread:', initialThreadId);
         restoreThread(initialThreadId);
+      } else {
+        chatStore.setLoadingHistory(false);
       }
 
       debugLog('[Page] Config ready, connecting to SSE in 500ms');

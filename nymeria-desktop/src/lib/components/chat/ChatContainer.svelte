@@ -7,7 +7,6 @@
   import Spinner from '$lib/components/common/Spinner.svelte';
 
   let containerRef = $state<HTMLDivElement | null>(null);
-  let showCompactedEmpty = $derived((chatStore.contextStats?.compactionCount ?? 0) > 0);
   let isScrolledUp = $state(false);
   const SCROLL_BUTTON_THRESHOLD = 160;
 
@@ -97,6 +96,9 @@
       <Spinner size="lg" />
       <p>Loading thread…</p>
     </div>
+  {:else if chatStore.isBlank}
+    <!-- The new-chat page: MainPanel centers the composer here and asks a
+         question above it, so the transcript itself has nothing to add. -->
   {:else if chatStore.messages.length === 0}
     <div class="empty-state">
       <div class="empty-icon">
@@ -113,12 +115,8 @@
           />
         </svg>
       </div>
-      <h2>{showCompactedEmpty ? 'Context compacted' : 'Start a thread'}</h2>
-      <p>
-        {showCompactedEmpty
-          ? 'Older messages were summarized. Send a message to continue.'
-          : 'Send a message to start a thread with Nymeria'}
-      </p>
+      <h2>Context compacted</h2>
+      <p>Older messages were summarized. Send a message to continue.</p>
     </div>
   {:else}
     <div class="messages">

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
   import { Button, Icon } from '$lib/components/common';
   import { api } from '$lib/services/api.svelte';
   import { chatStore } from '$lib/stores/chat.svelte';
@@ -33,6 +33,10 @@
     filesEnabled?: boolean;
     insertText?: string;
     onInsertConsumed?: () => void;
+    /** Something is typed or attached. */
+    composing?: boolean;
+    /** Shown under the bar in place of the rotating tips. */
+    note?: Snippet;
   }
 
   let {
@@ -42,6 +46,8 @@
     filesEnabled = true,
     insertText = '',
     onInsertConsumed,
+    composing = $bindable(false),
+    note,
   }: Props = $props();
 
   let inputValue = $state('');
@@ -57,6 +63,14 @@
   let paletteDismissed = $state(false);
   let highlightedCommandIndex = $state(0);
   let paletteRef = $state<HTMLDivElement | null>(null);
+
+  $effect(() => {
+    composing = inputValue.trim().length > 0 || pendingFiles.length > 0;
+  });
+
+  export function focus() {
+    textareaRef?.focus();
+  }
 
   // When insertText changes, append it to the input and notify parent
   $effect(() => {
@@ -151,11 +165,7 @@
   let remainingImageSlots = $derived(Math.max(0, maxImages - pendingImageCount));
 
   $effect(() => {
-    const threadId = threadsStore.currentThreadId;
-    if (!threadId) {
-      attachmentLimits = DEFAULT_ATTACHMENT_LIMITS;
-      return;
-    }
+    const threadId = threadsStore.pageThreadId;
     let cancelled = false;
     api.getAttachmentLimits(threadId).then(
       (response) => {
@@ -581,7 +591,11 @@
 </div>
 
 <div class="hint">
-  <InputHintTips paused={inputValue.trim().length > 0} />
+  {#if note}
+    {@render note()}
+  {:else}
+    <InputHintTips paused={inputValue.trim().length > 0} />
+  {/if}
   <p class="hint-keys">
     Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to send
     {#if filesEnabled}

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { afterNavigate } from '$app/navigation';
   import { adoptCurrentStream, consumeTurnReplay, consumeTurnStream } from '$lib/services/api/chat';
   import { finishPromotedTurn, queuedPromptEvents } from '$lib/services/queuedPrompt';
   import { runLiveTypedCommand } from '$lib/services/liveThreadState';
@@ -6,6 +7,7 @@
   import InputBar from '$lib/components/chat/InputBar.svelte';
   import ContextStatusBar from '$lib/components/chat/ContextStatusBar.svelte';
   import QueuedPromptsBar from '$lib/components/chat/QueuedPromptsBar.svelte';
+  import StarterQuestion from '$lib/components/chat/StarterQuestion.svelte';
   import QuickActions from '$lib/components/outlook/QuickActions.svelte';
   import { ThreadHeader, ThreadSettingsPanel } from '$lib/components/threads';
   import { Button, Modal } from '$lib/components/common';
@@ -22,6 +24,7 @@
   import { mcpServersStore } from '$lib/stores/mcpServers.svelte';
   import { triggersStore } from '$lib/stores/triggers.svelte';
   import { healthStore } from '$lib/stores/health.svelte';
+  import { keepNewChatPage } from '$lib/stores/newChat.svelte';
   import { uiStore } from '$lib/stores/ui.svelte';
   import { api } from '$lib/services/api.svelte';
   import { humanizeErrorText, isConnectivityError } from '$lib/services/api/humanizeError';
@@ -31,6 +34,9 @@
   import { refreshThreadSyncBaseline } from '$lib/stores/syncPoll.svelte';
   import { errorsStore } from '$lib/stores/errors.svelte';
   import { rewindToMessage } from '$lib/utils/rewind';
+  import { starterPlaceholder } from '$lib/utils/newChat';
+  import { prefersReducedMotion } from '$lib/utils/transitions';
+  import { tooltipWhenClipped } from '$lib/actions/tooltip';
   import {
     isSkillMutationReloadSource,
     isSkillMutationToolName,
@@ -49,7 +55,13 @@
     QueuedBatch, RestoredPrompt
   } from '$lib/types';
 
-  let showThreadSettings = $state(false);
+  // The thread the settings panel is open for; null when it is closed. Its
+  // form is that thread's, so the panel closes when the page moves on to
+  // another (deleted elsewhere, say) rather than offer to save it there.
+  let settingsThreadId = $state<string | null>(null);
+  $effect(() => {
+    if (settingsThreadId !== threadsStore.pageThreadId) settingsThreadId = null;
+  });
   // Which tab the settings panel opens on: the header's stat chips deep-link
   // to their metric's tab; the cog (no arg) opens the default.
   let threadSettingsTab = $state('behavior');
@@ -107,11 +119,63 @@
     });
   });
 
+  // --- New-chat page ---
+  // An empty transcript puts the composer in the middle of the pane, under a
+  // question in the thread's own voice. It is the SAME composer (moved by
+  // CSS), so what is typed, and the focus, carry over into the chat.
+  const isNewChat = $derived(chatStore.isBlank);
+  let composing = $state(false);
+  let composer = $state<{ focus: () => void }>();
+  const newChat = keepNewChatPage(() => ({ shown: isNewChat, composing }));
+  const placeholder = $derived.by(() => {
+    if (chatStore.isQueued) return 'Type to queue (sends when current turn finishes)';
+    if (chatStore.isStreaming) return 'Type to queue (sends at the next sub-turn halt)';
+    if (isNewChat && newChat.starter) return starterPlaceholder(newChat.starter);
+    return 'Type a message…';
+  });
+
+  // Ready to type as soon as the page opens, unless a dialog has the focus.
+  function focusNewChat() {
+    if (!isNewChat || threadsStore.currentThreadId !== null) return;
+    if (!document.querySelector('[aria-modal="true"]')) composer?.focus();
+  }
+  $effect(() => {
+    void threadsStore.pageThreadId;
+    focusNewChat();
+  });
+  // SvelteKit moves the focus to the body once the app has started.
+  afterNavigate(focusNewChat);
+
+  // The composer glides between its two places instead of jumping.
+  let composerArea = $state<HTMLDivElement>();
+  let composerTop: number | null = null;
+  $effect.pre(() => {
+    void isNewChat;
+    composerTop = untrack(() => composerArea)?.getBoundingClientRect().top ?? null;
+  });
+  $effect(() => {
+    void isNewChat;
+    const area = untrack(() => composerArea);
+    if (composerTop === null || !area || prefersReducedMotion()) return;
+    const moved = composerTop - area.getBoundingClientRect().top;
+    if (Math.abs(moved) < 1) return;
+    area.animate([{ transform: `translateY(${moved}px)` }, { transform: 'none' }], {
+      duration: 260,
+      easing: 'cubic-bezier(0.4, 0, 0.2, 1)', // --ease-emphasis: layout shifts
+    });
+  });
+
+  // Something on the new-chat page may have written to its thread (a setting
+  // saved, a slash command). The backend knows; if it did, the thread is
+  // listed now and becomes the open one.
+  function adoptStartedThread() {
+    if (threadsStore.currentThreadId === null) void threadsStore.syncFromBackend();
+  }
+
   // Load thread config when thread changes
   $effect(() => {
-    const tid = threadsStore.currentThreadId;
-    const thread = threadsStore.currentThread;
-    if (tid && !thread?.recovered) {
+    const tid = threadsStore.pageThreadId;
+    if (!threadsStore.pageThread.recovered) {
       untrack(() => {
         threadConfigStore.loadConfig(tid).catch((err) => {
           console.warn('[MainPanel] Failed to load thread config:', err);
@@ -121,9 +185,7 @@
   });
 
   const currentThreadConfig = $derived(
-    threadsStore.currentThreadId
-      ? threadConfigStore.getConfig(threadsStore.currentThreadId) ?? null
-      : null
+    threadConfigStore.getConfig(threadsStore.pageThreadId) ?? null
   );
 
   function handleConfigSaved(config: ThreadConfig) {
@@ -137,8 +199,7 @@
   // settles (the sidebar's path already waited), and never for a thread a
   // connection switch has replaced meanwhile (#242).
   async function openThreadSettings(tab?: string) {
-    const threadId = threadsStore.currentThreadId;
-    if (!threadId) return;
+    const threadId = threadsStore.pageThreadId;
     if (!threadConfigStore.getConfig(threadId)) {
       const generation = identityReloadGeneration();
       try {
@@ -147,10 +208,15 @@
         // Open with the empty fallback state; saving surfaces API errors.
       }
       if (generation !== identityReloadGeneration()) return;
-      if (threadsStore.currentThreadId !== threadId) return;
+      if (threadsStore.pageThreadId !== threadId) return;
     }
     threadSettingsTab = tab ?? 'behavior';
-    showThreadSettings = true;
+    settingsThreadId = threadId;
+  }
+
+  function closeThreadSettings() {
+    settingsThreadId = null;
+    adoptStartedThread();
   }
 
   function closeAttachmentWarningModal() {
@@ -578,14 +644,13 @@
     }
 
     if (trimmed.startsWith('/') && !isChatStreamCommand && (!attachments || attachments.length === 0)) {
-      if (!threadsStore.currentThreadId) {
-        threadsStore.createThread();
-      }
-      const threadId = threadsStore.currentThreadId || undefined;
       // Result card, then a refresh of what the command may have changed
       // (stats, thread config, server settings), so the header chips and
       // the status bar update now rather than at the next turn's end (#440).
-      await runLiveTypedCommand(trimmed, threadId, slashRoot);
+      // On the new-chat page the command is about the thread that page will
+      // start; only one that writes to it (`/model X thread`) starts it.
+      await runLiveTypedCommand(trimmed, threadsStore.pageThreadId, slashRoot);
+      adoptStartedThread();
       return;
     }
 
@@ -595,7 +660,7 @@
         return;
       }
 
-      const threadId = threadsStore.currentThreadId || 'preview';
+      const threadId = threadsStore.pageThreadId;
       try {
         const validation = await api.validateThreadAttachments(threadId, attachments);
         if (!validation.compatible) {
@@ -1276,14 +1341,16 @@
   }
 </script>
 
-<div class="main-panel-content">
-  {#if threadsStore.currentThread}
-    <ThreadHeader
-      thread={threadsStore.currentThread}
-      threadConfig={currentThreadConfig}
-      onOpenSettings={(tab) => void openThreadSettings(tab)}
-    />
-  {/if}
+{#snippet accountNote()}
+  <p class="account-line" use:tooltipWhenClipped={newChat.accountLine}>{newChat.accountLine}</p>
+{/snippet}
+
+<div class="main-panel-content" class:new-chat={isNewChat}>
+  <ThreadHeader
+    thread={threadsStore.pageThread}
+    threadConfig={currentThreadConfig}
+    onOpenSettings={(tab) => void openThreadSettings(tab)}
+  />
 
   {#if outlookStore.isOutlook}
     <QuickActions
@@ -1300,31 +1367,38 @@
   <!-- Wrap context bar + input together so the elevated background slides
        in/out as a single unit when sidebars collapse, instead of leaving
        the context bar visually orphaned with its own elevated colour. -->
-  <div class="input-section" class:both-open={bothSidebarsOpen}>
+  <div class="input-section" class:both-open={bothSidebarsOpen || isNewChat}>
+    {#if isNewChat}
+      <StarterQuestion
+        starter={newChat.starter}
+        disabled={composing}
+        onPick={(starter) => { pendingInsertText = starter.prompt; }}
+        onHold={(held) => { newChat.held = held; }}
+      />
+    {/if}
     <ContextStatusBar />
-    <div class="input-area">
+    <div class="input-area" bind:this={composerArea}>
       <QueuedPromptsBar />
       <InputBar
+        bind:this={composer}
+        bind:composing
+        note={isNewChat ? accountNote : undefined}
         onSend={handleSendMessage}
         disabled={false}
         insertText={pendingInsertText}
         onInsertConsumed={() => { pendingInsertText = ''; }}
-        placeholder={chatStore.isQueued
-          ? 'Type to queue (sends when current turn finishes)'
-          : chatStore.isStreaming
-            ? 'Type to queue (sends at the next sub-turn halt)'
-            : 'Type a message…'}
+        {placeholder}
       />
     </div>
   </div>
 </div>
 
-{#if showThreadSettings && threadsStore.currentThread}
+{#if settingsThreadId === threadsStore.pageThreadId}
   <ThreadSettingsPanel
-    thread={threadsStore.currentThread}
+    thread={threadsStore.pageThread}
     threadConfig={currentThreadConfig}
     initialTab={threadSettingsTab}
-    onClose={() => (showThreadSettings = false)}
+    onClose={closeThreadSettings}
     onSaved={handleConfigSaved}
   />
 {/if}
@@ -1682,6 +1756,58 @@
     transition: transform var(--sidebar-collapse-duration) var(--sidebar-collapse-easing);
   }
 
+
+  /* New-chat page: the composer sits in the middle of the pane, in the
+     reading column whichever chat layout is on, with the question above it.
+     In flow here (over the transcript's bottom edge everywhere else), so a
+     long draft pushes the page apart instead of covering it. */
+  .new-chat .chat-area {
+    flex: 0 1 30%;
+  }
+  .new-chat .input-section {
+    position: relative;
+    flex: none;
+    width: min(100%, calc(var(--chat-column) + 2 * var(--spacing-md)));
+    margin-inline: auto;
+    background: none;
+  }
+  /* No surface and no status line to anchor: both belong to a transcript. */
+  .new-chat .input-section::before,
+  .new-chat .input-section::after,
+  .new-chat .input-section :global(.context-status-bar) {
+    display: none;
+  }
+  .new-chat .input-section :global(.starter) {
+    margin: 0 var(--spacing-md) var(--spacing-md);
+  }
+  /* The room is below the composer here, not above it. */
+  .new-chat .input-section :global(.command-palette) {
+    top: calc(100% + var(--spacing-xs));
+    bottom: auto;
+    max-height: min(280px, 36vh);
+  }
+  .new-chat .input-section :global(.hint) {
+    flex-wrap: wrap;
+    align-items: baseline;
+    max-height: 96px;
+    row-gap: var(--spacing-xs);
+    padding-inline: var(--spacing-sm);
+  }
+  .new-chat .input-section :global(.hint-keys) {
+    flex: 0 1 auto;
+    text-align: left;
+    white-space: normal;
+  }
+  .account-line {
+    flex: 1 1 16rem;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: var(--font-size-xs);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 
   .attachment-warning-modal {
     display: flex;

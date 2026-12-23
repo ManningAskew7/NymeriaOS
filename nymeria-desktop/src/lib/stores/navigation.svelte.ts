@@ -104,6 +104,19 @@ export async function switchToThread(
 }
 
 /**
+ * Leave the open thread for the new-chat page. Nothing is created here, nor
+ * by looking at the page (`threadsStore.startNewThread`).
+ */
+export function openNewChat(): void {
+  threadsStore.startNewThread();
+  chatStore.prepareForThreadSwitch();
+  chatStore.clearMessages();
+  // A history load still on its way is for the thread just left: it lands
+  // nowhere, so nothing else would take its spinner down.
+  chatStore.setLoadingHistory(false);
+}
+
+/**
  * Remove threads (through `remove`: a user delete or a delete synced from
  * another client) and keep the chat pane truthful. Every path that deletes a
  * thread goes through here; the rule is in utils/threadDelete.ts.

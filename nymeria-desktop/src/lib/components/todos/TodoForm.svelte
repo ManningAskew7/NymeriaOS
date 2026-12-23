@@ -3,6 +3,7 @@
   import { todosStore } from '$lib/stores/todos.svelte';
   import { threadsStore } from '$lib/stores/threads.svelte';
   import type { TodoItem } from '$lib/types';
+  import { generateId } from '$lib/utils/ids';
   import { humanizeErrorText } from '$lib/services/api/humanizeError';
 
   interface Props {
@@ -129,17 +130,11 @@
 
     try {
       // Determine the thread ID
+      const onNewThread = !!scheduledFor && selectedThreadId === '__new__';
       let threadId: string | undefined;
 
       if (scheduledFor) {
-        if (selectedThreadId === '__new__') {
-          // Create a new thread for this scheduled task
-          const taskPreview = task.trim().slice(0, 30);
-          const newThread = threadsStore.createThread(`Scheduled: ${taskPreview}${task.length > 30 ? '…' : ''}`);
-          threadId = newThread.id;
-        } else {
-          threadId = selectedThreadId;
-        }
+        threadId = onNewThread ? generateId() : selectedThreadId;
       }
 
       // Convert datetime-local to ISO string with timezone for API
@@ -170,6 +165,14 @@
           recurrence: recurrence,
           threadId: threadId
         });
+      }
+      if (onNewThread && threadId) {
+        // The task is what the thread begins with, so it joins the list (under
+        // the task's name) once the task exists. The open thread stays open.
+        const title = task.trim();
+        const name = `Scheduled: ${title.slice(0, 30)}${title.length > 30 ? '…' : ''}`;
+        threadsStore.ensureThread(threadId, name);
+        threadsStore.renameThread(threadId, name);
       }
       onClose();
     } catch (e) {
