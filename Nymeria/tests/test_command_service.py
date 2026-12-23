@@ -6278,7 +6278,8 @@ def test_format_thread_usage_compact_cap_honors_trigger_tokens() -> None:
     unscaled_view = _format_thread_usage(stats, compact_trigger=400_000)
 
     assert "Until compact" in tokens_view
-    assert "of 200.0k" in tokens_view
+    # 120k of the 200k trigger, not 30% (its share of the 400k window).
+    assert "60.0% of 200.0k" in tokens_view
     assert "Until compact" not in unscaled_view
 
 

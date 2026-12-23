@@ -131,7 +131,10 @@ def _format_thread_usage(
     if bar:
         if trigger_fraction is not None and compact_trigger:
             compact_cap = _fmt_tokens(compact_trigger)
-            lines.append(f"  Until compact   [{bar}] {pct_label} of {compact_cap}")
+            # Of the trigger, like the bar beside it: ``usage_percentage`` is
+            # the share of the whole window.
+            compact_pct = round(total_tokens / compact_trigger * 100, 1)
+            lines.append(f"  Until compact   [{bar}] {compact_pct}% of {compact_cap}")
         else:
             lines.append(f"                  [{bar}] {pct_label}")
     lines.append(f"    Turn input    {_fmt_tokens(input_tokens)}")

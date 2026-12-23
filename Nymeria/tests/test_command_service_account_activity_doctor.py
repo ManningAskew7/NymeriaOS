@@ -212,6 +212,29 @@ def test_activity_list_renders_entries(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "| Time | Type | Thread | Message |" in result.markdown
 
 
+def test_activity_list_shows_why_a_long_task_failed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ticker writes the reason LAST, after up to 80 characters of task
+    text, so a cut at 80 dropped the one part the reader came for."""
+    from nymeria.core.activity_log import ActivityEntry, ActivityType
+
+    error = "401 authentication_error from the model provider"
+    entry = ActivityEntry(
+        type=ActivityType.TASK_FAILED,
+        message=f"Recurring TODO occurrence failed: {'t' * 80} - {error[:50]}",
+        thread_id="thread-1",
+    )
+    monkeypatch.setattr(
+        "nymeria.core.activity_log.get_activity_log",
+        lambda: SimpleNamespace(get_entries=lambda *_a, **_kw: [entry]),
+    )
+
+    result = run(CommandService().execute(_ctx(), "/activity list --type task_failed"))
+
+    assert error in result.markdown
+
+
 def test_activity_list_keeps_its_columns_when_a_message_holds_a_pipe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

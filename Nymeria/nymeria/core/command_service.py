@@ -6469,10 +6469,11 @@ class _CommandExecutor(
             "",
         ]
         for entry in executions:
-            timestamp = entry.get("triggered_at") or entry.get("timestamp") or ""
+            # The keys of ``TriggerExecution``, the only writer of these rows.
+            timestamp = entry.get("timestamp") or ""
             tid = entry.get("trigger_id") or "?"
-            status = entry.get("status") or entry.get("result") or "?"
-            summary = (entry.get("summary") or entry.get("message") or "")[:120]
+            status = entry.get("status") or "?"
+            summary = (entry.get("error_message") or entry.get("events_summary") or "")[:120]
             lines.append(f"- {timestamp} `{tid}` — {status}: {summary}")
         return "\n".join(lines)
 
@@ -7200,7 +7201,9 @@ class _CommandExecutor(
             ts = format_user_time_compact(getattr(entry, "timestamp", None))
             etype = getattr(entry.type, "value", str(entry.type)) if entry.type else ""
             tid = getattr(entry, "thread_id", "") or ""
-            msg = table_cell(getattr(entry, "message", ""), limit=80)
+            # A failed run's line is up to 168 characters and ends with the
+            # reason (``ticker.py``), so the cut has to come after that.
+            msg = table_cell(getattr(entry, "message", ""), limit=180)
             lines.append(f"| {ts} | {etype} | `{tid}` | {msg} |")
         return "\n".join(lines)
 

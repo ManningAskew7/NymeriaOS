@@ -382,9 +382,9 @@ def test_triggers_delete_removes_and_clears_executions(patched_manager) -> None:
 def test_triggers_history_filters_by_trigger_id_and_limit(patched_manager) -> None:
     manager = patched_manager(_FakeTriggerManager())
     manager.executions["alice"] = [
-        {"trigger_id": "t1", "triggered_at": "2026-05-18T10:00:00", "status": "ok", "summary": "first"},
-        {"trigger_id": "t2", "triggered_at": "2026-05-18T11:00:00", "status": "ok", "summary": "other"},
-        {"trigger_id": "t1", "triggered_at": "2026-05-18T12:00:00", "status": "ok", "summary": "second"},
+        {"trigger_id": "t1", "timestamp": "2026-05-18T10:00:00", "status": "ok", "events_summary": "first"},
+        {"trigger_id": "t2", "timestamp": "2026-05-18T11:00:00", "status": "ok", "events_summary": "other"},
+        {"trigger_id": "t1", "timestamp": "2026-05-18T12:00:00", "status": "ok", "events_summary": "second"},
     ]
 
     result = run(
@@ -395,6 +395,31 @@ def test_triggers_history_filters_by_trigger_id_and_limit(patched_manager) -> No
     assert "first" in result.markdown
     assert "second" in result.markdown
     assert "other" not in result.markdown
+
+
+def test_triggers_history_says_why_a_run_failed(patched_manager) -> None:
+    """Rows as the store writes them. The handler read two field names no
+    record has, so every reason was blank, and the rows in this file were
+    hand-written with those same names."""
+    from nymeria.core.trigger_manager import TriggerExecution
+
+    manager = patched_manager(_FakeTriggerManager())
+    manager.executions["alice"] = [
+        TriggerExecution(
+            trigger_id="t1",
+            status="error",
+            events_summary="1 new mail",
+            error_message="401 from the model provider",
+        ).model_dump(mode="json"),
+        TriggerExecution(
+            trigger_id="t1", status="success", events_summary="2 new items"
+        ).model_dump(mode="json"),
+    ]
+
+    result = run(CommandService().execute(_ctx(), "/triggers history t1"))
+
+    assert "error: 401 from the model provider" in result.markdown
+    assert "success: 2 new items" in result.markdown
 
 
 def test_triggers_history_empty_state(patched_manager) -> None:
@@ -413,7 +438,7 @@ def test_triggers_history_accepts_the_equals_form_limit(patched_manager) -> None
     # both spellings everywhere.
     manager = patched_manager(_FakeTriggerManager())
     manager.executions["alice"] = [
-        {"trigger_id": "t1", "triggered_at": f"2026-05-18T{hour:02d}:00:00", "summary": f"run {hour}"}
+        {"trigger_id": "t1", "timestamp": f"2026-05-18T{hour:02d}:00:00", "events_summary": f"run {hour}"}
         for hour in range(10)
     ]
 
@@ -428,7 +453,7 @@ def test_triggers_history_accepts_the_equals_form_limit(patched_manager) -> None
 def test_triggers_history_rejects_a_non_integer_limit(patched_manager) -> None:
     manager = patched_manager(_FakeTriggerManager())
     manager.executions["alice"] = [
-        {"trigger_id": "t1", "triggered_at": "2026-05-18T10:00:00", "summary": "only"}
+        {"trigger_id": "t1", "timestamp": "2026-05-18T10:00:00", "events_summary": "only"}
     ]
 
     result = run(CommandService().execute(_ctx(), "/triggers history --limit lots"))
