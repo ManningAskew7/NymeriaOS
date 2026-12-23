@@ -86,7 +86,7 @@ def create_voice_router(
         try:
             response_text = ""
             async for event in agent.astream(
-                transcription, thread_id=tid, user_id=user.id,
+                transcription, thread_id=tid, user_id=user.id, client="watch",
                 _trigger_override=(
                     "Smartwatch — respond concisely (1-2 sentences max), "
                     "your reply will be spoken aloud via TTS"

@@ -149,6 +149,7 @@ def test_a_request_reaches_the_backend_as_asked_and_its_answer_comes_back_whole(
         "wait_seconds": 0,
         "if_busy": "queue",
         "from_name": "Claude Code",
+        "client": "mcp",
     }
 
 

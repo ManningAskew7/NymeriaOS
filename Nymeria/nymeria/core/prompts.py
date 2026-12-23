@@ -88,12 +88,20 @@ def format_untrusted_json_record(
     return json.dumps(safe_record, ensure_ascii=True, sort_keys=True)
 
 
+# The client part of the `[Trigger: ...]` line (backlog #322). A turn whose
+# client is unknown drops the whole section, so the line never carries an
+# empty or invented client.
+TURN_CLIENT_SECTION = " | Client: {client_label}"
+
 # The stock turn-metadata template rendered by the system `turn-metadata`
-# lifecycle hook (backlog #66). `{time}` and `{trigger}` are supplied by the
-# `turn_metadata` action; rendered with them it is byte-identical to
-# get_time_context(). Kept here (the prompt leaf) so the store layer
-# (hook_manager) can validate templates without importing the agent stack.
-DEFAULT_TURN_METADATA_TEMPLATE = "[Time: {time}]\n[Trigger: {trigger}]"
+# lifecycle hook (backlog #66). `{time}`, `{trigger}` and `{client_label}` are
+# supplied by the `turn_metadata` action; rendered with them it is
+# byte-identical to get_time_context(). Kept here (the prompt leaf) so the
+# store layer (hook_manager) can validate templates without importing the
+# agent stack.
+DEFAULT_TURN_METADATA_TEMPLATE = (
+    "[Time: {time}]\n[Trigger: {trigger}" + TURN_CLIENT_SECTION + "]"
+)
 
 # Authoring-time frame for custom turn-metadata templates: exactly two lines,
 # `[Time: <interior>]` then `[Trigger: <interior>]`, interiors non-empty with
@@ -141,6 +149,93 @@ SOURCE_TRIGGER_LABELS = {
 }
 
 
+# The client key of a turn no client sent: a scheduled TODO, a polled trigger,
+# another thread, a harness notice. Derived here only, never accepted as a
+# claim, or a person's message could be passed off as the platform's own.
+INTERNAL_CLIENT = "internal"
+
+# Every client a prompt can arrive through, as key -> the name on the
+# `[Trigger: ...]` line. Keys are what callers send in `ChatRequest.client`
+# and what chat bots already send as `platform_origin.platform`; where the
+# client also runs slash commands the key equals its `CommandSurface`. The
+# labels are the only text that can reach the line: an unlisted key names no
+# client, so a caller cannot write into the header.
+TURN_CLIENT_LABELS = {
+    "desktop": "Desktop",
+    "mobile": "Mobile",
+    "cli": "CLI",
+    "watch": "Smartwatch",
+    "discord": "Discord",
+    "telegram": "Telegram",
+    "slack": "Slack",
+    "whatsapp": "WhatsApp",
+    "teams": "Teams",
+    "twitch": "Twitch",
+    "securitylog": "Security Log",
+    "mcp": "MCP",
+    "webhook": "Webhook",
+    "api": "API",
+    INTERNAL_CLIENT: "N/A (Internal)",
+}
+
+
+def clean_header_label(text: object) -> str:
+    """A caller's label as one line that cannot leave its place in the header.
+
+    Brackets would close the ``[Trigger: ...]`` frame early (a thread title may
+    hold them), which also defeats the history strip; ``|`` would start another
+    section, such as a forged client.
+    """
+    line = " ".join(str(text).split())
+    return line.replace("[", "(").replace("]", ")").replace("|", "/")
+
+
+def normalize_turn_client(client: object) -> str | None:
+    """A caller's client claim as a known key, or None when it names none.
+
+    Never raises: this is context for the agent, so a client this build does
+    not know must cost the label, not the user's message.
+    """
+    key = client.strip().lower() if isinstance(client, str) else ""
+    return key if key in TURN_CLIENT_LABELS and key != INTERNAL_CLIENT else None
+
+
+def resolve_turn_client(
+    client: object = None,
+    *,
+    is_autonomous: bool = False,
+    source: str | None = None,
+) -> str | None:
+    """The client key of a turn: the door its prompt came in through.
+
+    A known claim wins, whatever the source (a webhook fire is autonomous and
+    still came from outside). With none, a user's own prompt is None (unknown,
+    so nothing is said) and everything else is ``INTERNAL_CLIENT``.
+
+    Context only. Any caller may claim any client, so this must never gate
+    what a turn is allowed to do.
+    """
+    key = normalize_turn_client(client)
+    if key:
+        return key
+    if source == "mcp":
+        return "mcp"
+    if is_autonomous or source not in (None, "user"):
+        return INTERNAL_CLIENT
+    return None
+
+
+def turn_client_label(client: str | None) -> str:
+    """The display name of a resolved client key ("" when unknown)."""
+    return TURN_CLIENT_LABELS.get(client or "", "")
+
+
+def turn_client_section(client: str | None) -> str:
+    """The `` | Client: ...`` part of a trigger line for a resolved key."""
+    label = turn_client_label(client)
+    return TURN_CLIENT_SECTION.format(client_label=label) if label else ""
+
+
 def resolve_trigger_label(
     is_autonomous: bool = False,
     trigger_override: str | None = None,
@@ -161,7 +256,12 @@ def resolve_trigger_label(
     ``HookContext.trigger_label``), so the two cannot drift.
     """
     if trigger_override:
-        return trigger_override
+        # The webhook door labels its fires with the bare source key
+        # ("trigger"), which is also its event classification; the agent reads
+        # that source's own label. Any other override is already a label.
+        return SOURCE_TRIGGER_LABELS.get(trigger_override) or clean_header_label(
+            trigger_override
+        )
     if source and not (is_autonomous and source == "user"):
         # source="user" on an AUTONOMOUS turn is a contradiction, not a
         # label (chat.py's _agent_prompt_source can produce it: it returns
@@ -179,6 +279,7 @@ def get_time_context(
     is_autonomous: bool = False,
     trigger_override: str | None = None,
     source: str | None = None,
+    client: str | None = None,
 ) -> str:
     """
     Get current time context in the user's configured timezone.
@@ -189,6 +290,7 @@ def get_time_context(
                           the source-derived or autonomy-derived default
         source: The turn's logical origin ("trigger", "ticker", "watchdog",
                 ...); labels the turn via ``SOURCE_TRIGGER_LABELS``
+        client: The client the prompt came from (``resolve_turn_client``)
 
     Returns:
         Formatted time context string to prepend to messages
@@ -196,10 +298,13 @@ def get_time_context(
     from .time_utils import format_user_time
 
     trigger = resolve_trigger_label(is_autonomous, trigger_override, source)
+    resolved_client = resolve_turn_client(
+        client, is_autonomous=is_autonomous, source=source
+    )
 
     return (
         f"[Time: {format_user_time()}]\n"
-        f"[Trigger: {trigger}]"
+        f"[Trigger: {trigger}{turn_client_section(resolved_client)}]"
     )
 
 

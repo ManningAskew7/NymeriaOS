@@ -1,8 +1,10 @@
 """Interactive chat API schemas."""
 
-from typing import Optional
+from typing import Annotated, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
+
+from ...core.prompts import normalize_turn_client
 
 
 class FileData(BaseModel):
@@ -15,6 +17,12 @@ class FileData(BaseModel):
         default=None,
         description="Original filename (used for MIME fallback when browser MIME type is missing)",
     )
+
+
+# The client a request says it came from. A value this build does not know
+# reads as None instead of failing validation: it is context for the agent, so
+# it must never cost the caller the request itself.
+ClaimedClient = Annotated[str | None, BeforeValidator(normalize_turn_client)]
 
 
 class ImageData(BaseModel):
@@ -131,6 +139,16 @@ class ChatRequest(BaseModel):
         description=(
             "Human-readable label for the queued-prompt metadata header "
             "(e.g. trigger.name, todo task excerpt, caller_thread title)."
+        ),
+    )
+    client: ClaimedClient = Field(
+        default=None,
+        description=(
+            "The client this prompt was sent from: 'desktop', 'mobile', "
+            "'cli', 'watch', 'mcp', 'api', or a chat platform. The agent sees "
+            "it on the trigger line ('| Client: CLI'), so it knows where its "
+            "reply will be read. Context only: it grants nothing. An unknown "
+            "value is ignored, and a chat bot's platform_origin wins over it."
         ),
     )
     source_occurrence: str | None = Field(

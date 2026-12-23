@@ -240,6 +240,9 @@ def test_chat_sync_uses_authenticated_user_not_body_user_id(
             "source": "user",
             "source_id": None,
             "source_label": "alice",
+            # A self-invoke from an ordinary account is an API caller, never
+            # the platform itself.
+            "client": "api",
             "_resume_halted_turn": False,
             "_thread_epoch": get_thread_epoch("thread-sync"),
         }
@@ -438,6 +441,7 @@ def test_chat_stream_preserves_sse_shape_and_attachment_conversion(
             "source": "user",
             "source_id": None,
             "source_label": "alice",
+            "client": None,
             "_on_turn_started": True,
             "_resume_halted_turn": False,
             "_thread_epoch": get_thread_epoch("thread-stream"),
@@ -575,6 +579,7 @@ def test_quick_stream_creates_temporary_thread_and_streams_inline(
             "source": "user",
             "source_id": None,
             "source_label": "alice",
+            "client": None,
             "_on_turn_started": True,
             "_resume_halted_turn": False,
             "_thread_epoch": get_thread_epoch(quick_id),
@@ -666,6 +671,7 @@ def test_quick_sync_creates_thread_and_appends_footer(
             "source": "user",
             "source_id": None,
             "source_label": "alice",
+            "client": None,
             "_resume_halted_turn": False,
             "_thread_epoch": get_thread_epoch(quick_id),
         }

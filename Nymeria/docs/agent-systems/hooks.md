@@ -346,11 +346,15 @@ part of that logic's semantics.
   (`core/conditions.py`, shared with triggers); empty = always fire. Evaluated
   against a per-event data dict (`bridge.fire_condition_data`):
   - Meta fields (top level): `event`, `thread_id`, `user_id`, `is_autonomous`,
-    `holder_kind`, `trigger_label`, `tool_name`, `tool_status`, `prompt`,
-    `final_text`. `trigger_label` is always populated on PROMPT_SUBMIT and
+    `holder_kind`, `trigger_label`, `client`, `tool_name`, `tool_status`,
+    `prompt`, `final_text`. `trigger_label` is always populated on PROMPT_SUBMIT and
     tool events (interactive turns carry "User Message"; before 2026-08-26 it
     was empty there), but is still `""` on DONE events: a condition on it
-    that fires mid-turn never matches at DONE.
+    that fires mid-turn never matches at DONE. `client` is the key of the
+    client the prompt came from (`telegram`, `cli`, `desktop`, `webhook`, ...;
+    `internal` for the platform's own turns; `""` when unknown) on the same
+    events, so `client equals telegram` scopes a hook to one surface. It is a
+    claim the caller makes: use it to shape context, never as a security gate.
   - Tool args, nested under `args.` (dotted paths resolve): `args.command`.
   - Context-usage signal (raw numbers; ABSENT when unknown, so a numeric
     condition on an unknown signal is a non-match, never a compare against 0):
@@ -537,8 +541,9 @@ non-empty interiors containing no `]` and no newlines; interiors may use
 `{time}` (the wall clock in the user's timezone), `{trigger}` (the resolved
 trigger label: an explicit caller override, else the label the turn's source
 maps to in `prompts.SOURCE_TRIGGER_LABELS`, so a trigger fire reads "Event
-Trigger" and a scheduled TODO reads "Scheduled TODO"), and the standard hook
-vars. The frame guarantees the
+Trigger" and a scheduled TODO reads "Scheduled TODO"), `{client_label}` (the
+display name of the prompt's client; see "Naming the client" below), and the
+standard hook vars. The frame guarantees the
 history-strip regex (`agent_history.CONTEXT_PREFIX_PATTERN`) keeps matching, so customized
 metadata never leaks into compaction; the seam also re-validates the RENDERED
 block against the strip pattern and, on any mismatch, dispatch fault, or
@@ -547,6 +552,31 @@ in the execution log (a broken edit can never silently kill turn metadata).
 Metadata is omitted only deliberately: `enabled=false`, a per-thread
 `hook_overrides["turn-metadata"]` off, or an unfired `fire_conditions`/`once`
 gate (e.g. gate on `is_autonomous` to stamp only autonomous wake-ups).
+
+**Naming the client (#322).** The stock template is
+`[Time: {time}]` newline `[Trigger: {trigger} | Client: {client_label}]`, so a
+prompt reads `[Trigger: User Message | Client: CLI]` and the agent knows where
+its reply is read. `prompts.resolve_turn_client` decides it, for the fresh-turn
+block and the queued-prompt header alike:
+
+| Prompt | `Client:` |
+|---|---|
+| A user's message | The app or chat platform: `CLI`, `Desktop`, `Mobile`, `Smartwatch`, `Telegram`, `Discord`, `Slack`, `WhatsApp`, `Teams`, `Twitch`, `MCP`, `API` |
+| A webhook delivery | `Webhook` |
+| A request from outside (`POST /thread-requests`) | `MCP`, else `API` |
+| A scheduled TODO, a polled trigger, another thread, a dream, a harness notice | `N/A (Internal)` |
+| A user's message whose client did not name itself | The section is left out |
+
+Chat bots are named from their `platform_origin`; every other client sends
+`client` on the request. Labels come from the `TURN_CLIENT_LABELS` table only:
+an unknown value is ignored (never an error, never printed), and `internal` is
+not accepted. An ordinary account that marks its own request `is_self_invoke`
+reads `API`; only the platform's services (the service token, or an admin's
+token) read as internal. Caller-supplied trigger labels lose `[`, `]`, `|` and
+line breaks, so they cannot add a section. In hook text and templates the
+placeholder is `{client_label}`; `{client}` is only a condition field. A
+template saved before this shipped keeps its own text; add
+` | Client: {client_label}` to it, or reset the hook, to get the section.
 
 Enablement deviates from the standard model in ONE way: the master kill switch
 (`hooks_enabled`, global or per-thread) does NOT apply. It governs user hook
@@ -938,7 +968,7 @@ general `PROMPT_SUBMIT` dispatch can never double-emit the turn-metadata block t
 `<hook_context>` sentinel path, and a user whose only record is the system one gets no
 registry at all) and
 `core/agent_safety.py::graph_run_config` (stamps `configurable["hook_registry"]` plus the
-turn source `hook_is_autonomous`/`hook_holder_kind`/`hook_trigger_label`, which
+turn source `hook_is_autonomous`/`hook_holder_kind`/`hook_trigger_label`/`hook_client`, which
 `tool_execution.build_tool_hook_ctx` surfaces so a tool hook can scope by autonomous-vs-interactive);
 every fire point falls back to the empty `default_registry` when no per-turn registry is set,
 so a user with no enabled hooks runs byte-identically to the spine.

@@ -525,13 +525,14 @@ def get_time_context_for_agent(
     is_autonomous: bool = False,
     trigger_override: Optional[str] = None,
     source: Optional[str] = None,
+    client: Optional[str] = None,
 ) -> str:
     """Get current time context. Delegates to prompts.get_time_context().
 
     A genuinely pure leaf: it never needed the agent, so it takes no host.
     """
     return get_time_context(
-        is_autonomous, trigger_override=trigger_override, source=source
+        is_autonomous, trigger_override=trigger_override, source=source, client=client
     )
 
 

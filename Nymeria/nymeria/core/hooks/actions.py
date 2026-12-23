@@ -39,6 +39,7 @@ from typing import Any, Awaitable, Callable, Dict, Optional
 
 from ..conditions import HookCondition, evaluate_conditions
 from ..hook_spec import action_planes
+from ..prompts import turn_client_label
 from ..text_format import safe_format
 from .base import (
     DoneOutcome,
@@ -135,6 +136,8 @@ def _template_vars(ctx: HookContext) -> Dict[str, str]:
         "is_autonomous": str(ctx.is_autonomous),
         "holder_kind": ctx.holder_kind or "",
         "trigger_label": ctx.trigger_label or "",
+        # No bare ``{client}``: a saved hook may hold that text literally.
+        "client_label": turn_client_label(ctx.client),
         "prompt": ctx.prompt or "",
         "tool_name": ctx.tool_name or "",
         "tool_result": ctx.tool_result_text or "",
@@ -194,17 +197,21 @@ def turn_metadata(ctx: HookContext, params: dict) -> Optional[HookOutcome]:
     ``params['text']`` is the frame-validated template; two action-local vars
     join the standard map: ``{time}`` (the user-timezone wall clock at
     dispatch) and ``{trigger}`` (the resolved trigger label the seam carries
-    on ``ctx.trigger_label``). They are deliberately NOT added to the general
+    on ``ctx.trigger_label``). When the client is unknown the stock
+    `` | Client: {client_label}`` section is dropped whole rather than rendered
+    empty. The two vars are deliberately NOT added to the general
     ``_template_vars`` map so existing hooks' literal ``{time}`` text keeps
     rendering untouched.
     """
     if ctx.event is not HookEvent.PROMPT_SUBMIT:
         return None
-    from ..prompts import DEFAULT_TURN_METADATA_TEMPLATE
+    from ..prompts import DEFAULT_TURN_METADATA_TEMPLATE, TURN_CLIENT_SECTION
     from ..time_utils import format_user_time
 
     template = (params or {}).get("text") or DEFAULT_TURN_METADATA_TEMPLATE
     vars_ = _template_vars(ctx)
+    if not vars_["client_label"]:
+        template = str(template).replace(TURN_CLIENT_SECTION, "")
     vars_["time"] = format_user_time()
     vars_["trigger"] = ctx.trigger_label or ""
     text = safe_format(str(template), vars_)
@@ -518,6 +525,7 @@ def _run_command_payload(ctx: HookContext) -> str:
     payload: Dict[str, Any] = dict(_template_vars(ctx))
     # Structured (object) forms alongside the string-templated ones.
     payload["tool_args"] = ctx.tool_args or {}
+    payload["client"] = ctx.client or ""
     try:
         payload["scratch"] = dict(ctx.scratch or {})
     except Exception:  # noqa: BLE001 - scratch is a mapping snapshot; be defensive
@@ -917,6 +925,7 @@ def hook_event_payload(ctx: HookContext) -> dict:
         "is_autonomous": bool(ctx.is_autonomous),
         "holder_kind": ctx.holder_kind,
         "trigger_label": ctx.trigger_label,
+        "client": ctx.client,
         "provenance": {
             "done_continuation_active": bool(ctx.provenance.done_continuation_active),
             "continuation_depth": int(ctx.provenance.continuation_depth),

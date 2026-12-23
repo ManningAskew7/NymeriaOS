@@ -4,6 +4,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
+from .chat import ClaimedClient
+
 
 # The four ledger states (``core/thread_requests.py``), plus the two answers
 # that mean no request was recorded.
@@ -25,6 +27,9 @@ class ThreadRequestCreate(BaseModel):
     # to one short line server-side, so the bound here is generous: a long
     # label must not cost the caller its whole request.
     from_name: Optional[str] = Field(default=None, max_length=2000)
+    # The client the request came through ("mcp"), for the target's trigger
+    # line. Context only; an unknown or absent value reads as a plain API call.
+    client: ClaimedClient = None
 
     @field_validator("target", "task")
     @classmethod

@@ -68,7 +68,7 @@ Route classes:
 
 The command body is `{command, thread_id, source: "cli", actor: "user",
 surface: "cli", supports_forms: true}`; the chat body is `{message,
-thread_id, supports_reclaim_offers: true}`.
+thread_id, client: "cli", supports_reclaim_offers: true}`.
 
 ## secrets.json
 

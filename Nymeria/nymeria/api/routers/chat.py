@@ -231,6 +231,24 @@ def _effective_platform_origin(request: ChatRequest, privileged: bool) -> Any:
     return origin
 
 
+def _turn_client(request: ChatRequest, origin: Any, *, privileged: bool) -> str | None:
+    """The client this prompt came from, for the agent's trigger line.
+
+    ``origin`` is the HONORED platform origin: a chat bot states its platform
+    there, so it needs no second field. Everyone else names itself in
+    ``client``.
+
+    ``is_self_invoke`` alone makes a turn read as the platform's own
+    ("N/A (Internal)"). The platform's services set it with the service token;
+    any other account that sets it is a program calling the API, and says so.
+    """
+    if origin is not None:
+        return origin.platform
+    if request.client is None and request.is_self_invoke and not privileged:
+        return "api"
+    return request.client
+
+
 def _apply_platform_origin(
     agent: Any,
     request: ChatRequest,
@@ -1314,6 +1332,9 @@ def create_chat_router(
                 force_unsupported_attachments=request.force_unsupported_attachments,
                 is_self_invoke=request.is_self_invoke, trigger_override=request.trigger_override,
                 source=source, source_id=source_id, source_label=source_label,
+                client=_turn_client(
+                    request, origin, privileged=_privileged_platform_caller(user)
+                ),
                 resume_halted_turn=resume_halted_turn, thread_epoch=thread_epoch,
                 stream_thread_id=original_thread_id if dispatched_target else thread_id,
                 dispatch_fields=dispatch_fields,
@@ -1650,6 +1671,9 @@ def create_chat_router(
                     source=prompt_source,
                     source_id=prompt_source_id,
                     source_label=prompt_source_label or user_id,
+                    client=_turn_client(
+                        request, sync_origin, privileged=_privileged_platform_caller(user)
+                    ),
                     _resume_halted_turn=resume_halted_turn,
                     _thread_epoch=thread_epoch,
                 )

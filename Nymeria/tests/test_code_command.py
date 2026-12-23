@@ -328,7 +328,7 @@ def test_quick_run_replies_inline_and_records_history_under_the_hold(env) -> Non
     human, ai = values["messages"]
     assert isinstance(human, HumanMessage)
     assert human.additional_kwargs.get("internal_type") == "autonomous_wakeup"
-    assert "[Trigger: Claude Code]" in human.content
+    assert "[Trigger: Claude Code | Client: N/A (Internal)]" in human.content
     assert "PONG" in human.content
     assert human.id
     assert isinstance(ai, AIMessage) and "PONG" in ai.content

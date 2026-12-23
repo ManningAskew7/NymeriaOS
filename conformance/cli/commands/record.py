@@ -307,7 +307,7 @@ def execute_body(line: str, thread_id: str | None) -> dict[str, Any]:
 
 def chat_body(line: str, thread_id: str) -> dict[str, Any]:
     """The body the Rust client sends (`nym-protocol` `chat`)."""
-    return {"message": line, "thread_id": thread_id, "supports_reclaim_offers": True}
+    return {"message": line, "thread_id": thread_id, "client": "cli", "supports_reclaim_offers": True}
 
 
 def must(status: int, body: bytes, what: str) -> Any:

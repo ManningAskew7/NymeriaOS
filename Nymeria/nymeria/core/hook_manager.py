@@ -381,7 +381,8 @@ class TurnMetadataLogic(BaseModel):
     users cannot author another hook with it). ``text`` is the template,
     constrained to the fixed two-line frame so the history-strip regex in
     ``core/agent_history.py`` keeps matching whatever it emits: interiors are
-    customizable ({time}/{trigger} plus the standard hook vars), the frame is
+    customizable ({time}/{trigger}/{client_label} plus the standard hook
+    vars), the frame is
     not. The turn-entry seam additionally re-validates the RENDERED block
     against the strip pattern and falls back to the built-in block on a
     mismatch, so a placeholder that expands to ``]``/newlines at render time
@@ -396,7 +397,8 @@ class TurnMetadataLogic(BaseModel):
         description=(
             "Turn-metadata template: exactly '[Time: ...]' newline "
             "'[Trigger: ...]' with customizable interiors (no ']' or "
-            "newlines inside); {time} and {trigger} are substituted per turn"
+            "newlines inside); {time}, {trigger} and {client_label} (the "
+            "client the prompt came from) are substituted per turn"
         ),
     )
 
@@ -408,7 +410,7 @@ class TurnMetadataLogic(BaseModel):
                 "turn-metadata template must be exactly two lines, "
                 "'[Time: <interior>]' then '[Trigger: <interior>]', with "
                 "non-empty interiors containing no ']' and no newlines "
-                "(placeholders like {time} and {trigger} are allowed)"
+                "(placeholders like {time}, {trigger} and {client_label} are allowed)"
             )
         return value
 

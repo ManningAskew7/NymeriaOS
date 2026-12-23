@@ -364,6 +364,7 @@ class APIAgentClient:
                 ),
                 # The CLI renders a fallback-hold reclaim offer (#439).
                 supports_reclaim_offers=True,
+                client="cli",
             ):
                 turn_id, last_seq = _track_turn_cursor(raw_event, turn_id, last_seq)
                 event_type = raw_event.get("type")

@@ -276,7 +276,7 @@ def test_queued_prompt_header_format(monkeypatch):
     # Two-line header: [Time: ...]\n[Trigger: <label>]
     assert header == (
         "[Time: Monday, May 19, 2025 at 01:58 PM (UTC)]\n"
-        "[Trigger: Event Trigger | source: Daily Brief]"
+        "[Trigger: Event Trigger | source: Daily Brief | Client: N/A (Internal)]"
     )
     assert "Queued prompt" not in header
     assert "mid-turn" not in header

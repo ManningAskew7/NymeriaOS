@@ -748,6 +748,7 @@ subscribers using the same `client_id` can suppress their own echoes.
 | `trigger_override` | string | No | - | Label for autonomous invocations (e.g. `"watchdog"`, `"ticker"`). Becomes part of `task_id` and the `source` field on emitted autonomous events. |
 | `trigger_id` | string | No | - | Trigger row ID for `trigger_override=="trigger"` calls. Surfaced on `task_started` and `task_completed` for frontend/bot classification. |
 | `trigger_name` | string | No | - | Human-readable trigger name for `trigger_override=="trigger"` calls. Surfaced on `task_started` and `task_completed`. |
+| `client` | string | No | - | The client this prompt was sent from: `desktop`, `mobile`, `cli`, `watch`, `mcp`, `api`, or a chat platform. The agent sees it on the turn's trigger line (`[Trigger: User Message \| Client: CLI]`). Context only, it grants nothing. Any value the server does not know is ignored and the section is left out; an honored `platform_origin` wins over it. With `is_self_invoke` from an ordinary account and no `client`, it reads `API`. |
 | `source_occurrence` | string | No | - | Opaque key (max 64 chars) for the one run this turn stands for: the TODO scheduler sends the occurrence's due time as an ISO instant, a polled trigger fire its fire time. Honoured only with `is_self_invoke=true`, a `source` of `ticker` or `trigger`, and a `source_id`; ignored otherwise. When such a turn fails before the model returns a response, its prompt is replaced in history by one compact missed-run record, and consecutive repeat attempts with the same key update that record (see `agent-systems/user-todo-management.md`, "Missed-run records in thread history"). |
 | `platform_origin` | object | No | - | Chat-bot provenance for the turn: `{platform, channel_id, message_id, kind}` (`kind` is `message` or `reaction`). Lets the `react` tool target the originating platform message and arms per-turn reply suppression; `kind="reaction"` also appends the react-tool guidance block to the prompt. Honored only when the authenticated caller is an admin or an admin acting-as (the bots and worker use the service token); silently ignored otherwise. A request without an honored origin clears the thread's recorded origin when it ARRIVES (a prompt queued behind a running turn included), so `react` targets the latest message. That registry is therefore not what says where a turn is shown: each chat door records that per turn (the thread the request named plus this origin, `core/turn_render.py`), which is what `request_credential` reads. Set by the Discord, Telegram, Slack and Twitch bots; other callers omit it. |
 | `require_mention` | bool | No | `false` | The message must address a thread with a leading `@<thread name or id>` that resolves to one of the user's threads; otherwise the request is refused with `code: "mention_required"` (an `error` then `done` with `status: "error"` on `/chat`, the refusal as `response` on `/chat/sync`) and no turn runs. Set by the Telegram and Discord bots for a direct chat bound to no thread (a router chat). Ignored for self-invoke turns. |
@@ -4419,7 +4420,9 @@ caller); anything else is one 404. `wait_seconds` (default 0) also waits that
 long for the reply, clamped to `CALLABLE_WAIT_MAX_SECONDS`. `if_busy` is
 `queue` (default) or `error`. `from_name` is how the caller is named to the
 target: display only, folded to one line, double quotes and square brackets
-removed, cut to 60 characters. A blank `task` or an unknown `if_busy` is a
+removed, cut to 60 characters. Optional `client` (`mcp`) names the client the
+request came through on the target's trigger line; anything else reads `API`. A
+blank `task` or an unknown `if_busy` is a
 `422`.
 
 ```http

@@ -508,6 +508,9 @@ pub(crate) struct ChatRequest<'a> {
     /// Sent only when there are any, as Python does.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     pub(crate) attachments: &'a [Attachment],
+    /// Which client the prompt came from. The agent reads it on its trigger
+    /// line, so it knows its reply is shown in a terminal (backlog #322).
+    pub(crate) client: &'static str,
     /// This client can show a fallback hold's reclaim offer (backlog #439).
     pub(crate) supports_reclaim_offers: bool,
 }

@@ -127,6 +127,8 @@ def test_voice_chat_releases_slot_at_turn_end(tmp_path: Path, api_client_builder
         assert response.content == b"fake-audio"
 
     assert len(agent.astream_calls) == 2
+    # The agent is told its reply goes to the watch (#322).
+    assert {call["client"] for call in agent.astream_calls} == {"watch"}
     assert get_interactive_turn_gate().active == 0
 
 

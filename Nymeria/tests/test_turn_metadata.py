@@ -80,7 +80,7 @@ def test_default_autonomous_output_is_byte_identical(frozen_time, tmp_path):
     """Golden: autonomous wake-up = metadata + rules + message, same bytes."""
     agent = make_agent(tmp_path)
     golden = (
-        f"[Time: {FROZEN_TIME}]\n[Trigger: Scheduled TODO]\n\n"
+        f"[Time: {FROZEN_TIME}]\n[Trigger: Scheduled TODO | Client: N/A (Internal)]\n\n"
         f"{prompts.AUTONOMOUS_MODE_RULES.strip()}\n\nwork the todo"
     )
     out = prefix(
@@ -93,7 +93,7 @@ def test_default_autonomous_output_is_byte_identical(frozen_time, tmp_path):
 def test_default_trigger_override_output_is_byte_identical(frozen_time, tmp_path):
     agent = make_agent(tmp_path)
     golden = (
-        f"[Time: {FROZEN_TIME}]\n[Trigger: Email Trigger]\n\n"
+        f"[Time: {FROZEN_TIME}]\n[Trigger: Email Trigger | Client: N/A (Internal)]\n\n"
         f"{prompts.AUTONOMOUS_MODE_RULES.strip()}\n\ncheck the inbox"
     )
     out = prefix(
@@ -114,7 +114,7 @@ def test_default_trigger_override_output_is_byte_identical(frozen_time, tmp_path
 def test_trigger_sourced_turn_is_labelled_event_trigger(frozen_time, tmp_path):
     agent = make_agent(tmp_path)
     golden = (
-        f"[Time: {FROZEN_TIME}]\n[Trigger: Event Trigger]\n\n"
+        f"[Time: {FROZEN_TIME}]\n[Trigger: Event Trigger | Client: N/A (Internal)]\n\n"
         f"{prompts.AUTONOMOUS_MODE_RULES.strip()}\n\ncheck the inbox"
     )
     out = prefix(
@@ -143,7 +143,8 @@ def test_each_known_source_gets_its_own_label(frozen_time, tmp_path):
         out = prefix(
             agent, "x", is_self_invoke=True, is_autonomous=True, source=source
         )
-        assert f"[Trigger: {label}]" in out, (source, out)
+        client = "MCP" if source == "mcp" else "N/A (Internal)"
+        assert f"[Trigger: {label} | Client: {client}]" in out, (source, out)
         rendered[source] = out.splitlines()[1]
     # The whole point of the table: distinct sources read distinctly. A
     # regression that re-collapses them (the original bug) fails here even if
@@ -165,7 +166,7 @@ def test_unlisted_source_keeps_the_legacy_autonomy_split(frozen_time, tmp_path):
     out = prefix(
         agent, "x", is_self_invoke=True, is_autonomous=True, source="brand-new-source"
     )
-    assert "[Trigger: Scheduled TODO]" in out
+    assert "[Trigger: Scheduled TODO | Client: N/A (Internal)]" in out
 
 
 def test_autonomous_turn_never_claims_user_message(frozen_time, tmp_path):
@@ -182,14 +183,14 @@ def test_autonomous_turn_never_claims_user_message(frozen_time, tmp_path):
     out = prefix(
         agent, "x", is_self_invoke=True, is_autonomous=True, source="user"
     )
-    assert "[Trigger: Scheduled TODO]" in out
-    assert "[Trigger: User Message]" not in out
+    assert "[Trigger: Scheduled TODO | Client: N/A (Internal)]" in out
+    assert "User Message" not in out
 
 
 def test_trigger_override_still_beats_the_turn_source(frozen_time, tmp_path):
     agent = make_agent(tmp_path)
     golden = (
-        f"[Time: {FROZEN_TIME}]\n[Trigger: Email Trigger]\n\n"
+        f"[Time: {FROZEN_TIME}]\n[Trigger: Email Trigger | Client: N/A (Internal)]\n\n"
         f"{prompts.AUTONOMOUS_MODE_RULES.strip()}\n\ncheck the inbox"
     )
     out = prefix(
@@ -235,7 +236,8 @@ def test_metadata_hook_seam_label_matches_the_rendered_header(frozen_time, tmp_p
         is_self_invoke=True, is_autonomous=True, source="trigger",
     )
     assert ctx.trigger_label == "Event Trigger"
-    assert f"[Trigger: {ctx.trigger_label}]" in header
+    assert ctx.client == "internal"
+    assert f"[Trigger: {ctx.trigger_label} | Client: N/A (Internal)]" in header
 
 
 def test_engine_path_with_default_template_matches_builtin_bytes(frozen_time, tmp_path):
@@ -508,7 +510,7 @@ def test_fire_conditions_gate_omits_deliberately(frozen_time, tmp_path):
     assert prefix(agent, "hi") == "hi"
     # Autonomous turn: gate matches -> metadata present.
     out = prefix(agent, "wake", is_self_invoke=True, is_autonomous=True)
-    assert out.startswith(f"[Time: {FROZEN_TIME}]\n[Trigger: Scheduled TODO]")
+    assert out.startswith(f"[Time: {FROZEN_TIME}]\n[Trigger: Scheduled TODO | Client: N/A (Internal)]")
 
 
 # --- Manager semantics -----------------------------------------------------------

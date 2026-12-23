@@ -93,7 +93,8 @@ class FakeAPI:
         yield {"type": "response", "content": "from Nymeria"}
         yield {"type": "done"}
 
-    async def chat(self, *args, **kwargs):  # pragma: no cover - fallback only.
+    async def chat(self, *args, **kwargs):
+        self.sync_chat_kwargs = kwargs
         return {"response": "fallback", "tool_call_count": 0}
 
     async def claim_platform_link_code(self, *, code, provider, platform_user_id):
@@ -429,6 +430,31 @@ def test_channel_slash_command_forwards_clean_text_without_platform_prefix():
     assert api.command_calls[0]["command"] == "/todos list"
     assert api.command_calls[0]["surface"] == "slack"
     assert api.chat_stream_calls == []
+
+
+def test_the_sync_fallback_carries_the_same_origin_as_the_stream():
+    """Without it the retried turn names no client (#322) and clears the
+    origin the stream call had stamped."""
+    bot, api, _client = make_bot()
+
+    async def refused(*_args, **_kwargs):
+        raise RuntimeError("stream refused")
+        yield  # an async generator, like the real one
+
+    api.chat_stream = refused
+    asyncio.run(
+        bot.handle_slack_event(
+            {
+                "type": "message", "channel": "D1", "channel_type": "im",
+                "user": "U1", "team": "T1", "ts": "171.100", "text": "hello",
+            },
+            source="message",
+        )
+    )
+
+    assert api.sync_chat_kwargs["platform_origin"] == {
+        "platform": "slack", "channel_id": "D1", "message_id": "171.100", "kind": "message",
+    }
 
 
 def test_chat_stream_kind_slash_command_falls_through_to_chat():

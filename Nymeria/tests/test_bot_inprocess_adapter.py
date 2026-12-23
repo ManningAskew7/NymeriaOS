@@ -144,7 +144,8 @@ class _FakeAgent:
         self._stream_chunks: list = ["a", "b"]
         self._context_stats_raises = False
 
-    async def astream(self, message, *, thread_id, user_id):
+    async def astream(self, message, *, thread_id, user_id, client=None):
+        self.turn_client = client
         for chunk in self._stream_chunks:
             yield chunk
 
@@ -156,7 +157,8 @@ class _FakeAgent:
     def _get_llm_config_for_thread(self, thread_id):
         return SimpleNamespace(model="thread-model")
 
-    def chat(self, message, *, thread_id, user_id):
+    def chat(self, message, *, thread_id, user_id, client=None):
+        self.turn_client = client
         return "the-response"
 
     def abort_with_cascade(self, thread_id, *, restore_queue: bool = False):
@@ -351,6 +353,17 @@ def test_chat_stream_stamps_turn_origin_platform():
         clear_turn_origin("t-origin")
 
 
+@pytest.mark.parametrize("door", ["stream", "sync"])
+def test_an_adapter_turn_names_its_platform_as_the_client(door):
+    """#322: the agent's trigger line says which chat app the user is in."""
+    api, agent = _make_adapter(origin="whatsapp")
+    if door == "stream":
+        _run(_collect(api.chat_stream("hi", "t-client", "u1")))
+    else:
+        _run(api.chat("hi", "t-client", "u1"))
+    assert agent.turn_client == "whatsapp"
+
+
 def test_chat_stream_done_metadata_failure_logs_display_name(caplog):
     api, agent = _make_adapter(display="Microsoft Teams")
     agent._context_stats_raises = True
@@ -455,7 +468,7 @@ def test_chat_runs_turn_off_event_loop():
     api, agent = _make_adapter()
     on_loop: list[bool] = []
 
-    def _recording_chat(message, *, thread_id, user_id):
+    def _recording_chat(message, *, thread_id, user_id, client=None):
         try:
             asyncio.get_running_loop()
             on_loop.append(True)

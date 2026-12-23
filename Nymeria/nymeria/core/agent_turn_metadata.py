@@ -49,12 +49,14 @@ def _builtin_block(
     is_self_invoke: bool,
     trigger_override: Optional[str],
     source: Optional[str] = None,
+    client: Optional[str] = None,
 ) -> str:
     """The legacy built-in block, via the agent facade (test monkeypatch seam)."""
     return agent._get_time_context(
         is_autonomous=is_self_invoke,
         trigger_override=trigger_override,
         source=source,
+        client=client,
     )
 
 
@@ -216,6 +218,7 @@ def _metadata_hook_context(
     trigger_override: Optional[str],
     is_autonomous: bool,
     source: Optional[str],
+    client: Optional[str] = None,
 ):
     """The PROMPT_SUBMIT context for the metadata dispatch.
 
@@ -229,7 +232,7 @@ def _metadata_hook_context(
     hooks).
     """
     from .hooks import HookContext, HookEvent
-    from .prompts import resolve_trigger_label
+    from .prompts import resolve_trigger_label, resolve_turn_client
 
     return HookContext(
         event=HookEvent.PROMPT_SUBMIT,
@@ -238,6 +241,7 @@ def _metadata_hook_context(
         is_autonomous=is_autonomous,
         holder_kind=source,
         trigger_label=resolve_trigger_label(is_self_invoke, trigger_override, source),
+        client=resolve_turn_client(client, is_autonomous=is_self_invoke, source=source),
         prompt=message,
     )
 
@@ -254,6 +258,7 @@ def _finalize(
     is_self_invoke: bool,
     trigger_override: Optional[str],
     source: Optional[str] = None,
+    client: Optional[str] = None,
 ) -> Optional[str]:
     """Turn the dispatch result into the metadata block (or a deliberate None).
 
@@ -265,7 +270,7 @@ def _finalize(
     """
     status = slot.get("status")
     if status is None or status in _FALLBACK_STATUSES:
-        return _builtin_block(agent, is_self_invoke, trigger_override, source)
+        return _builtin_block(agent, is_self_invoke, trigger_override, source, client)
     text = getattr(outcome, "inject_context", None) if outcome is not None else None
     if not text:
         return None
@@ -275,7 +280,7 @@ def _finalize(
         hm, user_id, definition, thread_id,
         f"rendered turn metadata did not match the history-strip frame; {_FALLBACK_NOTE}",
     )
-    return _builtin_block(agent, is_self_invoke, trigger_override, source)
+    return _builtin_block(agent, is_self_invoke, trigger_override, source, client)
 
 
 def prefix_turn_metadata(
@@ -288,6 +293,7 @@ def prefix_turn_metadata(
     thread_id: str = "",
     user_id: str = "",
     source: Optional[str] = None,
+    client: Optional[str] = None,
 ) -> str:
     """Sync seam (the ``chat()`` path, which runs off the event loop)."""
     from .prompts import get_autonomous_tail_guidance
@@ -298,17 +304,17 @@ def prefix_turn_metadata(
         # hook_overrides entry, which must work even when pristine).
         metadata: Optional[str] = None
     elif definition is None:
-        metadata = _builtin_block(agent, is_self_invoke, trigger_override, source)
+        metadata = _builtin_block(agent, is_self_invoke, trigger_override, source, client)
     else:
         prepared = _prepare_dispatch(agent, hm, definition, thread_id, user_id)
         if prepared is None:
-            metadata = _builtin_block(agent, is_self_invoke, trigger_override, source)
+            metadata = _builtin_block(agent, is_self_invoke, trigger_override, source, client)
         else:
             registry, slot = prepared
             ctx = _metadata_hook_context(
                 thread_id=thread_id, user_id=user_id, message=message,
                 is_self_invoke=is_self_invoke, trigger_override=trigger_override,
-                is_autonomous=is_autonomous, source=source,
+                is_autonomous=is_autonomous, source=source, client=client,
             )
             from .hooks import HookEvent, dispatch
 
@@ -321,7 +327,7 @@ def prefix_turn_metadata(
                 agent, hm, definition, outcome, slot,
                 thread_id=thread_id, user_id=user_id,
                 is_self_invoke=is_self_invoke, trigger_override=trigger_override,
-                source=source,
+                source=source, client=client,
             )
     return _assemble(metadata, get_autonomous_tail_guidance(is_autonomous), message)
 
@@ -336,6 +342,7 @@ async def aprefix_turn_metadata(
     thread_id: str = "",
     user_id: str = "",
     source: Optional[str] = None,
+    client: Optional[str] = None,
 ) -> str:
     """Async seam (the ``astream()`` path; never blocks the event loop)."""
     from .prompts import get_autonomous_tail_guidance
@@ -346,17 +353,17 @@ async def aprefix_turn_metadata(
         # hook_overrides entry, which must work even when pristine).
         metadata: Optional[str] = None
     elif definition is None:
-        metadata = _builtin_block(agent, is_self_invoke, trigger_override, source)
+        metadata = _builtin_block(agent, is_self_invoke, trigger_override, source, client)
     else:
         prepared = _prepare_dispatch(agent, hm, definition, thread_id, user_id)
         if prepared is None:
-            metadata = _builtin_block(agent, is_self_invoke, trigger_override, source)
+            metadata = _builtin_block(agent, is_self_invoke, trigger_override, source, client)
         else:
             registry, slot = prepared
             ctx = _metadata_hook_context(
                 thread_id=thread_id, user_id=user_id, message=message,
                 is_self_invoke=is_self_invoke, trigger_override=trigger_override,
-                is_autonomous=is_autonomous, source=source,
+                is_autonomous=is_autonomous, source=source, client=client,
             )
             from .hooks import HookEvent, adispatch
 
@@ -369,6 +376,6 @@ async def aprefix_turn_metadata(
                 agent, hm, definition, outcome, slot,
                 thread_id=thread_id, user_id=user_id,
                 is_self_invoke=is_self_invoke, trigger_override=trigger_override,
-                source=source,
+                source=source, client=client,
             )
     return _assemble(metadata, get_autonomous_tail_guidance(is_autonomous), message)

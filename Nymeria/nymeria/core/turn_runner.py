@@ -166,6 +166,7 @@ class TurnSpec:
     source: str | None = None
     source_id: str | None = None
     source_label: str | None = None
+    client: str | None = None
     resume_halted_turn: bool = False
     turn_user_message_id: str | None = None
     thread_epoch: int | None = None
@@ -213,7 +214,7 @@ class TurnSpec:
             is_self_invoke=bool(kwargs.get("_is_self_invoke")),
             trigger_override=kwargs.get("_trigger_override"),
             source=kwargs.get("source"), source_id=kwargs.get("source_id"),
-            source_label=kwargs.get("source_label"),
+            source_label=kwargs.get("source_label"), client=kwargs.get("client"),
             resume_halted_turn=bool(kwargs.get("_resume_halted_turn")),
             turn_user_message_id=kwargs.get("_turn_user_message_id"),
             thread_epoch=kwargs.get("_thread_epoch"),
@@ -385,6 +386,7 @@ async def run_turn(agent: Any, spec: TurnSpec, sink: TurnSink | None = None,
             "_is_self_invoke": spec.is_self_invoke, "_trigger_override": spec.trigger_override,
             "source": spec.source, "source_id": spec.source_id,
             "source_label": spec.source_label or spec.user_id,
+            "client": spec.client,
             "_resume_halted_turn": spec.resume_halted_turn,
             "_thread_epoch": spec.thread_epoch,
             **spec.astream_overrides,

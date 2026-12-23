@@ -247,7 +247,9 @@ label NAMES that source ("Scheduled TODO", "Event Trigger", "Watchdog", "User
 Message", ...) from one table, `prompts.SOURCE_TRIGGER_LABELS`, shared with the
 queued-prompt header, so a prompt reads the same whether it started a turn or
 was absorbed into a running one; a caller-supplied trigger label (a dream, a
-spawned or callable thread) overrides it. This keeps the
+spawned or callable thread) overrides it. The same line names the client the
+prompt came from (`| Client: CLI`, `Telegram`, ..., or `N/A (Internal)` for the
+platform's own turns; `prompts.TURN_CLIENT_LABELS`). This keeps the
 system-prompt prefix identical across mixed turns on a thread so the prompt cache
 is not invalidated when the turn source changes. Callable threads with a custom
 system prompt use that prompt alone (focused context, no profile/TODO injection

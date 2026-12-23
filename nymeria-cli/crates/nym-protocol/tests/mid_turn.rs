@@ -111,6 +111,7 @@ async fn a_message_with_files_sends_them_and_neither_debug_nor_the_log_holds_a_b
                 {"file_type": "document", "data_url": OMITTED, "mime_type": "application/pdf",
                  "file_name": "my report.pdf"},
             ],
+            "client": "cli",
             "supports_reclaim_offers": true,
         })
     );

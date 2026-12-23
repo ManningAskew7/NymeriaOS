@@ -756,6 +756,15 @@ class NymeriaSlackBot:
         private: bool = False,
     ) -> None:
         handler = _SlackStreamHandler(self, target, private=private)
+        # Stamps the turn-origin registry so platform-aware backend gates (the
+        # fallback-consent park gate) know this turn's surface cannot render
+        # interactive prompts, and names Slack on the agent's trigger line.
+        platform_origin = {
+            "platform": "slack",
+            "channel_id": target.channel_id,
+            "message_id": origin_message_id,
+            "kind": "message",
+        } if origin_message_id else None
         try:
             # Dropped-turn recovery (#88): a mid-turn drop re-attaches and
             # delivers the tail; only pre-turn failures raise into the sync
@@ -770,15 +779,7 @@ class NymeriaSlackBot:
                 chat_kwargs=dict(
                     attachments=attachments,
                     force_unsupported_attachments=bool(attachments),
-                    # Stamps the turn-origin registry so platform-aware
-                    # backend gates (the fallback-consent park gate) know
-                    # this turn's surface cannot render interactive prompts.
-                    platform_origin={
-                        "platform": "slack",
-                        "channel_id": target.channel_id,
-                        "message_id": origin_message_id,
-                        "kind": "message",
-                    } if origin_message_id else None,
+                    platform_origin=platform_origin,
                 ),
             )
         except Exception as exc:  # noqa: BLE001
@@ -790,6 +791,7 @@ class NymeriaSlackBot:
                     user_id,
                     attachments=attachments,
                     force_unsupported_attachments=bool(attachments),
+                    platform_origin=platform_origin,
                 )
                 response = str(data.get("response") or "")
                 if data.get("sensitive_input"):

@@ -9,6 +9,7 @@ import type {
   SSEEventType
 } from '$lib/types';
 import { contextStatsFromWire, contextUsageFromWire } from '$lib/utils/contextUsage';
+import { defaultCommandSurface } from './clientSurface';
 import { CredentialsApi } from './credentials';
 
 // Module-level abort controller for current stream
@@ -156,6 +157,7 @@ export class ChatApi extends CredentialsApi {
     const requestBody: Record<string, unknown> = {
       message,
       thread_id: threadId,
+      client: defaultCommandSurface(),
       stream: true
     };
 
@@ -280,6 +282,7 @@ export class ChatApi extends CredentialsApi {
     const requestBody: Record<string, unknown> = {
       message,
       thread_id: threadId,
+      client: defaultCommandSurface(),
       stream: true
     };
 
@@ -1116,6 +1119,7 @@ export class ChatApi extends CredentialsApi {
       body: JSON.stringify({
         message,
         thread_id: threadId,
+        client: defaultCommandSurface(),
         stream: false
       })
     });

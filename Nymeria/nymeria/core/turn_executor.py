@@ -227,6 +227,7 @@ class APIClientExecutor:
             "source_id",
             "source_label",
             "source_occurrence",
+            "client",
             "trigger_id",
             "trigger_name",
         ):

@@ -407,6 +407,7 @@ async def prompt_callable_thread(
                 "wait_seconds": wait,
                 "if_busy": if_busy,
                 "from_name": from_name,
+                "client": "mcp",
             }
         ),
         user_id=user_id,

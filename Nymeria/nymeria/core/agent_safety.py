@@ -214,6 +214,7 @@ def graph_run_config(
     hook_is_autonomous: Optional[bool] = None,
     hook_holder_kind: Optional[str] = None,
     hook_trigger_label: Optional[str] = None,
+    hook_client: Optional[str] = None,
 ) -> Dict[str, Any]:
     max_iterations = agent._max_iterations_for_thread(thread_id)
     settings = getattr(agent, "settings", None)
@@ -256,6 +257,8 @@ def graph_run_config(
         config["configurable"]["hook_holder_kind"] = hook_holder_kind
     if hook_trigger_label is not None:
         config["configurable"]["hook_trigger_label"] = hook_trigger_label
+    if hook_client is not None:
+        config["configurable"]["hook_client"] = hook_client
     # Stamp the per-turn hook registry so the tool node (which only sees the run
     # config) can dispatch this thread's enabled hooks. Only when non-None, so a
     # turn with no enabled hooks leaves the config byte-identical to before.

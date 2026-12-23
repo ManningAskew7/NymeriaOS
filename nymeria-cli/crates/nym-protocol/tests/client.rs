@@ -585,6 +585,7 @@ async fn the_chat_request_is_the_body_and_headers_the_server_reads() {
         serde_json::json!({
             "message": "hello \"you\"",
             "thread_id": "thread-1",
+            "client": "cli",
             "supports_reclaim_offers": true,
         })
     );

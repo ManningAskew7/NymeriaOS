@@ -52,6 +52,7 @@ _SAMPLE_VARS = {
     "is_autonomous": "False",
     "holder_kind": "interactive",
     "trigger_label": "User Message",
+    "client_label": "Desktop",
     "prompt": "the user's message",
     "tool_name": "file_edit",
     "tool_result": "the tool's output",
@@ -734,7 +735,7 @@ def hook_config(
     The built-in [Time:]/[Trigger:] turn metadata is the system hook
     'turn-metadata' (action turn_metadata, listed for every user): update its
     text to customize the template (fixed two-line "[Time: ...]\\n[Trigger:
-    ...]" frame; {time}/{trigger} placeholders), set enabled=false to turn it
+    ...]" frame; {time}/{trigger}/{client_label} placeholders), set enabled=false to turn it
     off, add fire_conditions to scope it, and delete to RESET it to defaults
     (it cannot be removed; a broken customization falls back to the built-in
     block).
@@ -771,6 +772,8 @@ def hook_config(
             from the event: {event}, {thread_id}, {user_id}, {prompt},
             {final_text}, {tool_name}, {tool_args}, {tool_result},
             {tool_status}, {is_autonomous}, {holder_kind}, {trigger_label},
+            {client_label} (the client the prompt came from, e.g. "Telegram";
+            "N/A (Internal)" for the platform's own turns),
             and the command_* and context_* names listed under
             fire_conditions (not command_is_admin or command_via_act_as). A
             field the event does not carry renders empty; an unknown name is
@@ -812,7 +815,9 @@ def hook_config(
             list of {"field","operator","value"} conditions ANDed and evaluated
             BEFORE the hook's logic runs; empty/omitted = always fire. Fields:
             meta (event, tool_name, tool_status, is_autonomous, holder_kind,
-            trigger_label, prompt, final_text; on command_submit also command,
+            trigger_label, client (a key such as "telegram", "cli",
+            "webhook" or "internal"; empty when unknown and on done),
+            prompt, final_text; on command_submit also command,
             command_display, command_category, command_danger_level,
             command_mutates_state, command_actor, command_surface,
             command_source, command_is_admin, command_via_act_as), tool args

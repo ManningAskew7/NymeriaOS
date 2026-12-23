@@ -186,11 +186,11 @@ def test_shipped_system_prompt_agrees_with_the_request_contract():
     reverse ("your final message is returned to the caller" for
     `[Trigger: Callable Thread]`), contradicting the request block on every
     request turn. Tied to the live block header, the reply-tool constant and
-    the MCP trigger label, so renaming any of them fails here instead of
+    the MCP client label, so renaming any of them fails here instead of
     leaving the soul stale. The "ordinary final message" phrase is a
     deliberate pin: it mirrors the request block's own wording."""
     from nymeria.config.settings import Settings
-    from nymeria.core.prompts import SOURCE_TRIGGER_LABELS
+    from nymeria.core.prompts import TURN_CLIENT_LABELS
     from nymeria.core.thread_requests import REPLY_TOOL_NAME, format_request_block
 
     soul = Settings().soul_path.read_text(encoding="utf-8")
@@ -211,7 +211,10 @@ def test_shipped_system_prompt_agrees_with_the_request_contract():
     assert f"`{REPLY_TOOL_NAME}`" in soul
     assert "your ordinary final message is not" in soul
     # The no-block case names a caller that really does read the final message.
-    assert f"[Trigger: {SOURCE_TRIGGER_LABELS['mcp']}]" in soul
+    assert f"`Client: {TURN_CLIENT_LABELS['mcp']}`" in soul
+    # The clients it is told to format for, and the internal label, are real.
+    for client in ("cli", "telegram", "desktop", "internal"):
+        assert f"`{TURN_CLIENT_LABELS[client]}`" in soul
     # A revert guard for the exact stale claim.
     assert "final message is returned to the caller" not in soul
 

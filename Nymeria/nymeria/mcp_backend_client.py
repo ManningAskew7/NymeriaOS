@@ -217,6 +217,7 @@ class NymeriaBackendClient:
             "message": message,
             "thread_id": thread_id,
             "user_id": user_id,
+            "client": "mcp",
             "stream": True,
         }
         if attachments:

@@ -280,6 +280,7 @@ class InProcessBotAPI:
                 message,
                 thread_id=thread_id,
                 user_id=user_id,
+                client=self._origin_client_id,
             ):
                 # Lost the lock race and queued instead of holding: give the
                 # slot back while this stream observes the holder turn.
@@ -350,6 +351,7 @@ class InProcessBotAPI:
                 message,
                 thread_id=thread_id,
                 user_id=user_id,
+                client=self._origin_client_id,
             )
         finally:
             end_turn_render(thread_id, render_token)

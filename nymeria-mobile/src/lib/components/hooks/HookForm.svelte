@@ -554,8 +554,8 @@
           <span class="field-hint">
             Exactly two lines, <code>[Time: ...]</code> then
             <code>[Trigger: ...]</code>. Customize the text inside the
-            brackets; <code>{'{time}'}</code> and <code>{'{trigger}'}</code>
-            are filled in each turn. No <code>]</code> or line breaks inside.
+            brackets; <code>{'{time}'}</code>, <code>{'{trigger}'}</code> and
+            <code>{'{client_label}'}</code> are filled in each turn. No <code>]</code> or line breaks inside.
           </span>
         </div>
       {:else}

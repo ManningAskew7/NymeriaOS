@@ -539,7 +539,7 @@ def test_mid_turn_notice_rides_the_pending_queue(pending_queue, no_agent):
     injected = build_queued_prompt_messages(batch, agent=agent, thread_id="t")[0]
     assert injected.additional_kwargs.get("internal") is True
     assert injected.additional_kwargs.get("internal_type") == "tool_expiry_notice"
-    assert "[Trigger: System Notice | queued request 1/1 | source: System notice]" in injected.content
+    assert "[Trigger: System Notice | queued request 1/1 | source: System notice | Client: N/A (Internal)]" in injected.content
     assert injected.content.endswith(prompt.message)
     # Absorb is the commit: the records are delivered now, and the next
     # prompt carries nothing.

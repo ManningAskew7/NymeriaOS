@@ -403,3 +403,22 @@ describe('thinking display: progress updates and the unsupported notice', () => 
     expect('update' in liveSteps[0]).toBe(false);
   });
 });
+
+describe('the client named on a prompt', () => {
+  // The agent reads it on its trigger line (`| Client: Desktop`).
+  it.each([
+    [false, 'desktop'],
+    [true, 'mobile']
+  ])('is this app, on every way a prompt is sent (native shell: %s)', async (native, client) => {
+    vi.stubGlobal('window', native ? { Capacitor: {} } : {});
+    const fetchMock = vi.fn().mockImplementation(async () => new Response('data: {"type":"done"}\n\n'));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = new ChatApi();
+    for await (const _ of api.chatStream('hello', 'thread-1')) { /* drain */ }
+    for await (const _ of api.queuePromptStream('also', 'thread-1', new AbortController())) { /* drain */ }
+    fetchMock.mockImplementationOnce(async () => new Response('{}'));
+    await api.chatSync('plain', 'thread-1');
+    const sent = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body).client);
+    expect(sent).toEqual([client, client, client]);
+  });
+});

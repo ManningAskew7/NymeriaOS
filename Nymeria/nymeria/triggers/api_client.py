@@ -472,6 +472,7 @@ class NymeriaAPIClient:
         supports_reclaim_offers: bool = False,
         source_occurrence: Optional[str] = None,
         require_mention: bool = False,
+        client: Optional[str] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Stream chat events via SSE (POST /chat).
 
@@ -510,6 +511,10 @@ class NymeriaAPIClient:
         (``code: "mention_required"``) and an error ``done``, and no turn
         runs. Chat bots set it for a private chat bound to no thread.
 
+        ``client`` names the client the prompt came from (``"cli"``, ...;
+        ``core/prompts.py::TURN_CLIENT_LABELS``), which the agent reads on its
+        trigger line. Chat bots leave it out: ``platform_origin`` says it.
+
         Autonomous self-invoke calls switch to a no-read-timeout pool so
         a queued prompt waiting on a busy thread can drain whenever the
         running turn halts at its next sub-turn boundary, even if that
@@ -536,6 +541,8 @@ class NymeriaAPIClient:
             body["source_label"] = source_label
         if source_occurrence:
             body["source_occurrence"] = source_occurrence
+        if client:
+            body["client"] = client
         if trigger_id:
             body["trigger_id"] = trigger_id
         if trigger_name:

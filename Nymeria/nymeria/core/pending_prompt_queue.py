@@ -170,6 +170,9 @@ class PendingPrompt:
     error_code: Optional[str] = field(default=None)
     error_content: Optional[str] = field(default=None)
     prompt_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    # The client this prompt came from, as the caller claimed it. Kept per
+    # prompt: the running turn it joins may have come from another client.
+    client: Optional[str] = field(default=None)
 
 
 def _wake_prompt(
@@ -495,6 +498,7 @@ def make_pending_prompt(
     is_autonomous: bool,
     fanout_mailbox: Optional[FanoutMailbox] = None,
     consumer_loop: Optional[asyncio.AbstractEventLoop] = None,
+    client: Optional[str] = None,
 ) -> PendingPrompt:
     """Build a PendingPrompt with sensible defaults for enqueued_at and notify_event."""
     return PendingPrompt(
@@ -508,6 +512,7 @@ def make_pending_prompt(
         fanout_mailbox=fanout_mailbox,
         notify_event=threading.Event(),
         consumer_loop=consumer_loop,
+        client=client,
     )
 
 
@@ -526,17 +531,25 @@ def queued_prompt_header(prompt: PendingPrompt, *, position: int | None = None, 
     unlisted source falls back to ``capitalize()`` rather than raising: a
     novel source is still labelled honestly, just unpolished.
     """
-    from .prompts import SOURCE_TRIGGER_LABELS
+    from .prompts import (
+        SOURCE_TRIGGER_LABELS,
+        clean_header_label,
+        resolve_turn_client,
+        turn_client_section,
+    )
     from .time_utils import format_user_time
 
     label = SOURCE_TRIGGER_LABELS.get(prompt.source, prompt.source.capitalize())
-    source_label = queued_prompt_source_label(prompt)
+    source_label = clean_header_label(queued_prompt_source_label(prompt))
     segment = f" | queued request {position}/{total}" if position is not None else ""
+    client = resolve_turn_client(
+        prompt.client, is_autonomous=prompt.is_autonomous, source=prompt.source
+    )
     # Keep the two-line Time/Trigger envelope recognized by history stripping.
     # Separate messages may be merged by a provider, so the segment stays explicit.
     return (
         f"[Time: {format_user_time(prompt.enqueued_at)}]\n"
-        f"[Trigger: {label}{segment} | source: {source_label}]"
+        f"[Trigger: {label}{segment} | source: {source_label}{turn_client_section(client)}]"
     )
 
 

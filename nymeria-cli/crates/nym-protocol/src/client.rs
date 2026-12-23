@@ -727,6 +727,7 @@ impl Client {
                 message,
                 thread_id,
                 attachments,
+                client: "cli",
                 supports_reclaim_offers: true,
             },
         )?;

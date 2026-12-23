@@ -2769,6 +2769,7 @@ class NymeriaTelegramBot:
             return
 
         chat_id = update.effective_chat.id
+        message_id = getattr(update.message, "message_id", None)
         self._ack_if_turn_in_flight(chat_id, update.message, context)
         async with self._chat_turn_lock(chat_id):
             thread_id = self.resolve_thread_id_for_chat(chat_id)
@@ -2779,6 +2780,14 @@ class NymeriaTelegramBot:
                 user_id=user_id,
                 context=context,
                 telegram_user_id=update.effective_user.id if update.effective_user else None,
+                # Same origin as _on_message: without it the turn names no
+                # client and the react tool loses the message to react to.
+                platform_origin={
+                    "platform": "telegram",
+                    "channel_id": str(chat_id),
+                    "message_id": str(message_id),
+                    "kind": "message",
+                } if message_id is not None else None,
                 invoking_message=update.message,
             )
 

@@ -33,7 +33,7 @@ _ONCE_KEY_PREFIX = "hook_once:"
 # when the fire point knows them; tool args ride under ``args.<name>``.
 FIRE_CONDITION_META_FIELDS = (
     "event", "thread_id", "user_id", "is_autonomous", "holder_kind",
-    "trigger_label", "tool_name", "tool_status", "prompt", "final_text",
+    "trigger_label", "client", "tool_name", "tool_status", "prompt", "final_text",
     "command", "command_display", "command_category", "command_danger_level",
     "command_mutates_state", "command_actor", "command_surface",
     "command_source", "command_is_admin", "command_via_act_as",
@@ -60,6 +60,7 @@ def fire_condition_data(ctx: HookContext) -> dict:
         "is_autonomous": ctx.is_autonomous,
         "holder_kind": ctx.holder_kind or "",
         "trigger_label": ctx.trigger_label or "",
+        "client": ctx.client or "",
         "tool_name": ctx.tool_name or "",
         "tool_status": ctx.tool_status or "",
         "prompt": ctx.prompt or "",

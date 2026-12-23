@@ -284,6 +284,9 @@ def _dispatch_trigger_fire(
                     "source": "trigger",
                     "source_id": trigger_id,
                     "source_label": trigger_name,
+                    # An outside service posted this one; a polled trigger's
+                    # fire (trigger_manager) is the platform's own.
+                    "client": "webhook",
                 },
             ) as resp:
                 resp.raise_for_status()

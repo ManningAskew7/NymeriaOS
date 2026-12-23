@@ -803,6 +803,22 @@ def test_telegram_ask_command_preserves_thread_mention_for_backend_dispatch():
     assert api.chat_calls[0]["user_id"] == "user-1"
 
 
+def test_telegram_ask_command_carries_its_message_as_the_turn_origin():
+    """Without it the agent is not told the prompt came from Telegram (#322),
+    and the react tool has no message to react to."""
+    api = _CaptureAPI(user_map={"42": "user-1"})
+    bot = NymeriaTelegramBot(api=api, bot_token="test-token")
+    update = _fake_update(telegram_user_id=42)
+    update.message.message_id = 77
+    context = SimpleNamespace(bot=_FakeBot(), args=["hello"])
+
+    asyncio.run(bot._cmd_ask(update, context))
+
+    assert api.chat_calls[0]["platform_origin"] == {
+        "platform": "telegram", "channel_id": "123", "message_id": "77", "kind": "message",
+    }
+
+
 def test_telegram_stream_posts_only_the_dispatch_ack():
     """After ``dispatched`` the rest of the stream is the TARGET thread's
     turn, which answers the user through notify: the chat gets one ack and

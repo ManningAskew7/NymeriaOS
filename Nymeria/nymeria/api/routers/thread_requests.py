@@ -148,6 +148,7 @@ def create_thread_requests_router(
             name,
             caller_name=tr.clean_external_caller_name(request.from_name),
             if_busy=request.if_busy,
+            client=request.client,
             agent=agent,
         )
         if req is None:

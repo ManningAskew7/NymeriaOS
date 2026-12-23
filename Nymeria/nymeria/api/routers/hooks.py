@@ -658,7 +658,8 @@ def create_hook_router(
         sample = {
             "event": hook.event, "thread_id": "thread-123", "user_id": "you",
             "is_autonomous": "False", "holder_kind": "interactive",
-            "trigger_label": "User Message", "prompt": "the user's message",
+            "trigger_label": "User Message", "client_label": "Desktop",
+            "prompt": "the user's message",
             "tool_name": "Edit", "tool_result": "the tool's output",
             "tool_status": "success", "tool_args": '{"file": "a.py"}',
             "final_text": "the assistant's final reply",

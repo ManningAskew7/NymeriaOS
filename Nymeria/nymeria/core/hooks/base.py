@@ -63,6 +63,7 @@ class HookContext:
     is_autonomous: bool
     holder_kind: Optional[str] = None      # interactive|todo|trigger|watchdog|dream|handoff
     trigger_label: Optional[str] = None    # the turn's `[Trigger: ...]` label (prompts.resolve_trigger_label)
+    client: Optional[str] = None           # client key the prompt came from (prompts.resolve_turn_client); None = unknown
     provenance: HookProvenance = field(default_factory=HookProvenance)
     scratch: Mapping[str, object] = field(default_factory=dict)
     # Context-usage signal (best-effort, populated by the fire points; None when

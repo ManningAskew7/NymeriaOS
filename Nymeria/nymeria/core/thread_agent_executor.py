@@ -73,11 +73,13 @@ def _run_callable_stream(
     event_metadata: Optional[Dict[str, Any]] = None,
     log_label: str = "CALLABLE",
     progress_sink: Optional[Callable[[Dict[str, Any]], None]] = None,
+    client: Optional[str] = None,
 ) -> str:
     """Run a callable thread through astream and publish autonomous events.
 
     ``progress_sink`` (a request's progress observer) sees every chunk as it
     streams so a ``wait_for_reply`` status can say what the thread has done.
+    ``client`` is set only for a request from outside the instance.
     """
     _start = time.monotonic()
     event_metadata = dict(event_metadata or {})
@@ -184,6 +186,7 @@ def _run_callable_stream(
                 "source": "callable",
                 "source_id": task_id,
                 "source_label": callable_name,
+                "client": client,
             },
             on_chunk=handle_chunk,
             error_message_factory=stream_error_message,
@@ -554,6 +557,7 @@ def _start_request_worker(
     prompt: str,
     trigger_override: Optional[str],
     event_metadata: Dict[str, Any],
+    client: Optional[str] = None,
 ) -> None:
     """Run the callee's turn for ``req`` on a worker thread.
 
@@ -586,6 +590,7 @@ def _start_request_worker(
             "event_metadata": event_metadata,
             "log_label": "REQUEST",
             "progress_sink": req.progress.observe,
+            "client": client,
         },
     )
     try:
@@ -604,11 +609,13 @@ def request_external(
     caller_name: Optional[str] = None,
     if_busy: str = "queue",
     agent: Any = None,
+    client: Optional[str] = None,
 ) -> Tuple[str, Optional[Any]]:
     """Send ``task`` to a callable thread as a request from OUTSIDE this
     instance (``POST /thread-requests``, fronted by the MCP server). Returns
     ``(receipt, request)``; ``request`` is None when nothing was dispatched.
-    ``agent`` defaults to the process's current agent.
+    ``agent`` defaults to the process's current agent. ``client`` names the
+    door it came through ("mcp"); anything else reads as a plain API call.
 
     The callee's side is the same as :func:`request`. The caller's is not:
     there is no thread to wake or to wait on, so the reply is held on the
@@ -618,6 +625,7 @@ def request_external(
     ``thread_id`` (the endpoint resolves the target from that user's own
     callable threads)."""
     from .agent import get_current_agent
+    from .prompts import normalize_turn_client
     from .thread_requests import (
         CALLER_EXTERNAL,
         EXTERNAL_OPEN_REQUESTS_MAX,
@@ -676,6 +684,7 @@ def request_external(
             "caller_kind": CALLER_EXTERNAL,
             "caller_thread_name": req.caller_display,
         },
+        client=normalize_turn_client(client) or "api",
     )
     return request_receipt(req, queued=busy), req
 

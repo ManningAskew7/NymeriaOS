@@ -1259,11 +1259,14 @@ def test_astream_hook_seams_get_the_label_the_agent_was_shown():
     agent._graph_run_config = _record_run_config
 
     submit_labels: list[Any] = []
+    submit_clients: list[Any] = []
     real_submit_ctx = NymeriaAgent._prompt_submit_context.__get__(agent)
 
     def _record_submit_ctx(**kwargs):
-        submit_labels.append(kwargs.get("trigger_label"))
-        return real_submit_ctx(**kwargs)
+        ctx = real_submit_ctx(**kwargs)
+        submit_labels.append(ctx.trigger_label)
+        submit_clients.append(ctx.client)
+        return ctx
 
     agent._prompt_submit_context = _record_submit_ctx
 
@@ -1299,12 +1302,14 @@ def test_astream_hook_seams_get_the_label_the_agent_was_shown():
     trigger_line = next(
         line for line in sent.splitlines() if line.startswith("[Trigger:")
     )
-    assert trigger_line == "[Trigger: Event Trigger]"
+    assert trigger_line == "[Trigger: Event Trigger | Client: N/A (Internal)]"
 
     assert submit_labels == ["Event Trigger"]
+    assert submit_clients == ["internal"]
     stamped = [c for c in run_configs if "hook_trigger_label" in c]
     assert [c["hook_trigger_label"] for c in stamped] == ["Event Trigger"]
     assert [c["hook_holder_kind"] for c in stamped] == ["trigger"]
+    assert [c["hook_client"] for c in stamped] == ["internal"]
 
 
 @pytest.mark.parametrize("fail_checkpoint", [False, True])

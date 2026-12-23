@@ -42,7 +42,7 @@ from .agent_turn_loops import (
 )
 from .agent_compaction import CompactionManager
 from .agent_prune import PruneManager
-from .prompts import resolve_trigger_label
+from .prompts import resolve_trigger_label, resolve_turn_client
 from .ticker import Ticker, set_ticker
 from .todo_manager import TodoManager
 from .todo_schedule_db import TodoScheduleDB
@@ -692,9 +692,10 @@ class NymeriaAgent:
         is_autonomous: bool = False,
         trigger_override: Optional[str] = None,
         source: Optional[str] = None,
+        client: Optional[str] = None,
     ) -> str:
         from .agent_prompt import get_time_context_for_agent
-        return get_time_context_for_agent(is_autonomous, trigger_override, source)
+        return get_time_context_for_agent(is_autonomous, trigger_override, source, client)
 
     def _prefix_turn_metadata(
         self,
@@ -706,6 +707,7 @@ class NymeriaAgent:
         thread_id: str = "",
         user_id: str = "",
         source: Optional[str] = None,
+        client: Optional[str] = None,
     ) -> str:
         """Prepend the cache-safe turn metadata to the message (sync path).
 
@@ -724,7 +726,7 @@ class NymeriaAgent:
             self, message,
             is_self_invoke=is_self_invoke, trigger_override=trigger_override,
             is_autonomous=is_autonomous, thread_id=thread_id, user_id=user_id,
-            source=source,
+            source=source, client=client,
         )
 
     async def _aprefix_turn_metadata(
@@ -737,6 +739,7 @@ class NymeriaAgent:
         thread_id: str = "",
         user_id: str = "",
         source: Optional[str] = None,
+        client: Optional[str] = None,
     ) -> str:
         """Async twin of ``_prefix_turn_metadata`` (the astream path).
 
@@ -749,7 +752,7 @@ class NymeriaAgent:
             self, message,
             is_self_invoke=is_self_invoke, trigger_override=trigger_override,
             is_autonomous=is_autonomous, thread_id=thread_id, user_id=user_id,
-            source=source,
+            source=source, client=client,
         )
 
     def _hook_context_stats(self, thread_id: str) -> Dict[str, Optional[int]]:
@@ -765,6 +768,7 @@ class NymeriaAgent:
         is_autonomous: bool,
         holder_kind: Optional[str],
         trigger_label: Optional[str],
+        client: Optional[str] = None,
         registry=None,
     ):
         """Build the PROMPT_SUBMIT hook context for a turn-entry seam.
@@ -789,6 +793,7 @@ class NymeriaAgent:
             is_autonomous=is_autonomous,
             holder_kind=holder_kind,
             trigger_label=trigger_label,
+            client=client,
             prompt=message,
             **(stats if isinstance(stats, dict) else {}),
         )
@@ -1274,6 +1279,7 @@ class NymeriaAgent:
         hook_is_autonomous: Optional[bool] = None,
         hook_holder_kind: Optional[str] = None,
         hook_trigger_label: Optional[str] = None,
+        hook_client: Optional[str] = None,
     ) -> Dict[str, Any]:
         from .agent_safety import graph_run_config
         return graph_run_config(
@@ -1284,6 +1290,7 @@ class NymeriaAgent:
             hook_is_autonomous=hook_is_autonomous,
             hook_holder_kind=hook_holder_kind,
             hook_trigger_label=hook_trigger_label,
+            hook_client=hook_client,
         )
 
     def _hook_registry_for_turn(self, thread_id: str, user_id: str):
@@ -2427,6 +2434,7 @@ class NymeriaAgent:
         source: Optional[str] = None,
         source_id: Optional[str] = None,
         source_label: Optional[str] = None,
+        client: Optional[str] = None,
         _resume_halted_turn: bool = False,
         _thread_epoch: Optional[int] = None,
     ) -> str:
@@ -2442,6 +2450,7 @@ class NymeriaAgent:
             source: Logical origin -- see ``astream`` docstring.
             source_id: Stable id of the source (optional).
             source_label: Human-readable label (optional).
+            client: Client the prompt came from -- see ``astream`` docstring.
             _resume_halted_turn: Message-less resume of a graceful
                 iteration-cap halt -- see the ``astream`` docstring. The
                 sync flavor returns the continuation's final text, or the
@@ -2493,6 +2502,9 @@ class NymeriaAgent:
         turn_trigger_label = resolve_trigger_label(
             _is_self_invoke, _trigger_override, source
         )
+        turn_client = resolve_turn_client(
+            client, is_autonomous=_is_self_invoke, source=source
+        )
 
         backend = get_pending_queue()
 
@@ -2523,6 +2535,7 @@ class NymeriaAgent:
                 is_autonomous=is_autonomous_source,
                 fanout_mailbox=None,
                 consumer_loop=None,
+                client=client,
             )
             try:
                 backend.enqueue(thread_id, pending)
@@ -2659,6 +2672,7 @@ class NymeriaAgent:
                     thread_id=thread_id,
                     user_id=user_id,
                     source=source,
+                    client=client,
                 )
 
                 # PROMPT_SUBMIT lifecycle hooks (sync path). Never breaks a turn:
@@ -2675,6 +2689,7 @@ class NymeriaAgent:
                             is_autonomous=is_autonomous_source,
                             holder_kind=source,
                             trigger_label=turn_trigger_label,
+                            client=turn_client,
                             registry=_ps_reg,
                         ),
                         registry=_ps_reg,
@@ -2701,6 +2716,7 @@ class NymeriaAgent:
                 hook_is_autonomous=is_autonomous_source,
                 hook_holder_kind=source,
                 hook_trigger_label=turn_trigger_label,
+                hook_client=turn_client,
             )
 
             # Per-turn LLM-time accumulator, mirroring astream (see there).
@@ -3233,6 +3249,7 @@ class NymeriaAgent:
         _thread_epoch: Optional[int] = None,
         _turn_user_message_id: Optional[str] = None,
         _reclaim_offer_surface: bool = False,
+        client: Optional[str] = None,
         source_occurrence: Optional[str] = None,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
@@ -3259,6 +3276,11 @@ class NymeriaAgent:
             source_label: Human-readable label included in the queued
                 prompt's metadata header (trigger.name, todo task
                 excerpt, caller_thread title, ...).
+            client: Key of the client the prompt came from ("cli",
+                "telegram", "webhook", ...; ``prompts.TURN_CLIENT_LABELS``),
+                shown to the agent as ``| Client: ...`` on the trigger line.
+                Omit it for the platform's own turns, which read
+                ``N/A (Internal)``. Context only: it never gates anything.
             _on_turn_started: Optional callback fired exactly once when
                 THIS call becomes the lock-holder turn (right after lock
                 acquisition), before any holder events are yielded. Queued
@@ -3367,6 +3389,9 @@ class NymeriaAgent:
         turn_trigger_label = resolve_trigger_label(
             _is_self_invoke, _trigger_override, source
         )
+        turn_client = resolve_turn_client(
+            client, is_autonomous=_is_self_invoke, source=source
+        )
         # Sources that observe the holder's stream after injection.
         # Autonomous sources (ticker / trigger / watchdog) MUST observe so the
         # queued prompt's response chunks are fanned to the worker's HTTP
@@ -3447,6 +3472,7 @@ class NymeriaAgent:
                 is_autonomous=is_autonomous_source,
                 fanout_mailbox=fanout_mailbox,
                 consumer_loop=consumer_loop,
+                client=client,
             )
             position = 0
             try:
@@ -3748,6 +3774,7 @@ class NymeriaAgent:
                     thread_id=thread_id,
                     user_id=user_id,
                     source=source,
+                    client=client,
                 )
 
                 # PROMPT_SUBMIT lifecycle hooks (async path). Never breaks a turn:
@@ -3765,6 +3792,7 @@ class NymeriaAgent:
                             is_autonomous=is_autonomous_source,
                             holder_kind=source,
                             trigger_label=turn_trigger_label,
+                            client=turn_client,
                             registry=_ps_reg,
                         ),
                         registry=_ps_reg,
@@ -3881,6 +3909,7 @@ class NymeriaAgent:
                 hook_is_autonomous=is_autonomous_source,
                 hook_holder_kind=source,
                 hook_trigger_label=turn_trigger_label,
+                hook_client=turn_client,
             )
 
             # The model node adds each successful call's streaming duration

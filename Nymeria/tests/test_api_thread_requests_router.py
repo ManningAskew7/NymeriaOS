@@ -152,6 +152,23 @@ def test_a_request_is_receipted_at_once_and_the_callee_is_handed_the_contract(ap
     assert req is not None and req.external and req.caller_user_id == "owner"
 
 
+@pytest.mark.parametrize(
+    ("body", "client"),
+    # An unknown name never costs the caller its request.
+    [({"client": "mcp"}, "mcp"), ({}, "api"), ({"client": "from-the-future"}, "api")],
+)
+def test_the_callees_turn_is_told_which_client_the_request_came_through(
+    api, monkeypatch, body, client
+):
+    """#322: its trigger line reads ``Client: MCP``, never ``N/A (Internal)``."""
+    calls = _fake_callee(monkeypatch)
+
+    assert _post(api, {"target": "Helper", "task": "t", **body}).status_code == 200
+
+    _wait_until(lambda: len(calls) == 1)
+    assert calls[0]["client"] == client
+
+
 @pytest.mark.parametrize("target", [HELPER, "Helper", "helper"])
 def test_the_target_may_be_named_by_thread_id_or_callable_name(api, monkeypatch, target):
     _fake_callee(monkeypatch)
