@@ -1,0 +1,1 @@
+import"../chunks/Bzak7iHL.js";import{g as a,i as n,j as s}from"../chunks/q4KJQHfX.js";import{s as i}from"../chunks/DqdrbNAu.js";const p=!1,f=Object.freeze(Object.defineProperty({__proto__:null,ssr:p},Symbol.toStringTag,{value:"Module"}));function u(e,t){var o=a(),r=n(o);i(r,()=>t.children),s(e,o)}export{u as component,f as universal};
