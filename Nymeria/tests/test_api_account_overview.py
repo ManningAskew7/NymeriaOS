@@ -78,6 +78,7 @@ def test_overview_covers_every_thread_of_the_caller_and_nobody_elses(
     now = utc_now()
     _add_todo(agent, "owner", "Later", "mine-1", scheduled_for=now + timedelta(hours=5))
     _add_todo(agent, "owner", "Soon", "mine-2", scheduled_for=now + timedelta(hours=1))
+    _add_todo(agent, "owner", "Missed", "mine-1", scheduled_for=now - timedelta(hours=1))
     done = _add_todo(
         agent, "owner", "Finished", "mine-2", scheduled_for=now + timedelta(minutes=5)
     )
@@ -95,7 +96,7 @@ def test_overview_covers_every_thread_of_the_caller_and_nobody_elses(
     body = client.get("/overview", headers=api_client_builder.auth(token)).json()
 
     assert body["threads"] == {"total_count": 3, "working_count": 1}
-    assert body["todos"]["active_count"] == 2
+    assert body["todos"]["active_count"] == 3
     assert body["todos"]["done_count"] == 1
     assert body["todos"]["next_scheduled_item"]["task"] == "Soon"
     assert body["triggers"]["enabled_count"] == 1

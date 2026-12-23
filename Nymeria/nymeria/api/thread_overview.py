@@ -1156,9 +1156,16 @@ def _todos_section(
     ]
     active = [item for item in items if _status_value(item) != "done"]
     scheduled = [item for item in items if getattr(item, "scheduled_for", None)]
-    # A task marked done keeps its set time; it is not what comes next.
+    # What comes next is still ahead: a task marked done keeps its set time,
+    # and so does one that is running or was missed.
+    now = utc_now()
     next_item = min(
-        (item for item in active if getattr(item, "scheduled_for", None)),
+        (
+            item
+            for item in active
+            if getattr(item, "scheduled_for", None)
+            and ensure_aware_utc(item.scheduled_for) > now
+        ),
         key=lambda item: ensure_aware_utc(item.scheduled_for),
         default=None,
     )
