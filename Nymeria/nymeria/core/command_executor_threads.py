@@ -800,11 +800,20 @@ class ThreadCommandsMixin:
                 "No active thread; name the thread to pin by id or title."
             )
 
-        match, error = await self._resolve_thread(thread_ref)
-        if error:
-            return error
-        assert match is not None
-        thread_id = _normalize_thread_id(match)
+        if thread_ref == self.thread_id:
+            # The conversation itself needs no looking up, and may not be
+            # listed yet: pinning a thread that has not started starts it.
+            thread_id = self.thread_id
+            listed = {
+                _normalize_thread_id(thread): thread for thread in await self._list_threads()
+            }
+            match = listed.get(thread_id, {})
+        else:
+            match, error = await self._resolve_thread(thread_ref)
+            if error:
+                return error
+            assert match is not None
+            thread_id = _normalize_thread_id(match)
         current = bool(match.get("pinned", False))
         pinned = not current if desired is None else desired
 

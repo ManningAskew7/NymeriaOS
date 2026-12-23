@@ -116,7 +116,7 @@ def build_thread_overview(
 
     llm = _llm_defaults(settings, context)
     try:
-        llm = _llm_section(agent, settings, thread_id, tc_saved)
+        llm = _llm_section(agent, settings, user_id, thread_id, tc_saved)
     except Exception as exc:  # noqa: BLE001
         record_error("llm", exc)
 
@@ -233,7 +233,7 @@ def build_account_overview(
         "llm": section(
             "llm",
             _llm_defaults(settings, {}),
-            lambda: _llm_section(agent, settings, "", None),
+            lambda: _llm_section(agent, settings, user_id, "", None),
         ),
         "tools": section(
             "tools",
@@ -578,11 +578,14 @@ def _llm_defaults(settings: Any, context: dict[str, Any]) -> dict[str, Any]:
 def _llm_section(
     agent: Any,
     settings: Any,
+    user_id: str,
     thread_id: str,
     tc_saved: ThreadConfig | None,
 ) -> dict[str, Any]:
     resolver = getattr(agent, "_get_llm_config_for_thread", None)
-    effective: Any = resolver(thread_id) if callable(resolver) else None
+    # The user decides the credential of a thread nobody owns yet; an owned
+    # one resolves as its owner.
+    effective: Any = resolver(thread_id, user_id) if callable(resolver) else None
     if effective is None:
         data = _llm_defaults(settings, {"model": getattr(settings, "llm_model", "")})
     else:

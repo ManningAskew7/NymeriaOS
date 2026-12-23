@@ -843,7 +843,7 @@ def _is_not_found(value: Any) -> bool:
 
 
 def _names_nothing(threads: Any, thread_id: str, stats: Mapping[str, Any]) -> bool:
-    """True when *thread_id* names nothing the caller can see.
+    """True when *thread_id* names no thread the caller can see.
 
     ``get_context_stats`` answers with zeros for a thread that does not
     exist exactly as it does for one that exists and is empty, so the
@@ -851,17 +851,18 @@ def _names_nothing(threads: Any, thread_id: str, stats: Mapping[str, Any]) -> bo
     entirely fictional report for a typo'd id. The 404 branch covers only
     a thread owned by SOMEONE ELSE; an id nobody owns raises nothing at
     all, because the read-only access check deliberately stopped claiming
-    it (that claim was its own defect, a read that wrote).
+    it (that claim was its own defect, a read that wrote). Such an id is a
+    typo, or the thread a client's next message will start: the breakdown
+    says it has not started, which is true of both.
 
     The caller's own thread list is the authority every other thread
     command resolves against, so absence from it is the signal. Absence
-    alone is not enough to refuse: a thread that exists outside the
-    listing would lose a working command, which is worse than the fiction
-    this fixes. What remains, unlisted AND no tokens AND never compacted,
-    has nothing to report under any reading.
+    alone is not enough: a thread that exists outside the listing would be
+    told it has not started. What remains, unlisted AND no tokens AND never
+    compacted, has nothing to report under any reading.
 
     A listing that failed degrades to False, matching the rest of this
-    breakdown: one flaky sub-call must not turn into a refusal.
+    breakdown: one flaky sub-call must not deny a thread.
     """
     if isinstance(threads, (str, bytes)) or not isinstance(threads, Iterable):
         return False
@@ -2400,9 +2401,9 @@ class CommandBackendClient:
             _raise_http_status(400, text_error)
         if thread_id:
             # An explicit target thread is where the TODO's turn will run:
-            # the caller must be able to open it (#425). A read check: the
-            # fire claims a not-yet-existing thread, naming it here does not.
-            # A bind: a relay reaches only the chat the command came from.
+            # the caller must be able to open it (#425). A read check here,
+            # claimed below once the TODO is known to be good. A bind: a
+            # relay reaches only the chat the command came from.
             self._require_thread_access(thread_id, claim=False, bind=True)
         settings = self._settings()
         todo_manager = TodoManager(settings.data_dir)
@@ -2421,6 +2422,10 @@ class CommandBackendClient:
             # logger.exception handler instead of being masked as a 400.
             _raise_http_status(exc.status_code, str(exc.detail))
         todo_thread_id = thread_id or f"default-{target_user_id}"
+        if thread_id and target_user_id == self.user.id:
+            # A TODO makes its thread one, as a trigger does: left ownerless
+            # it is listed as "Recovered thread" until the TODO fires.
+            self._require_thread_access(thread_id, bind=True)
         with todo_manager.atomic_update(target_user_id) as todo_list:
             item = todo_list.add_item(
                 task=task,
@@ -2583,6 +2588,8 @@ class CommandBackendClient:
         except HTTPException as exc:
             # See complete_todo: forward the 409, let real faults propagate.
             _raise_http_status(exc.status_code, str(exc.detail))
+        if patch.get("thread_id") and target_user_id == self.user.id:
+            self._require_thread_access(str(patch["thread_id"]), bind=True)
         with todo_manager.atomic_update(target_user_id) as todo_list:
             item = todo_list.get_item(todo_id)
             if not item:
@@ -7441,9 +7448,9 @@ class _CommandExecutor(
         ctx = _dict_result(ctx)
         # The 404 above only fires for a thread owned by someone else. An id
         # nobody owns reaches here with a full set of harmless zeros, which
-        # rendered as a real breakdown for a thread that never existed.
-        if _names_nothing(threads, self.thread_id, ctx):
-            return command_error(f"No thread matching '{self.thread_id}'.")
+        # rendered as a real breakdown for a thread that never existed. The
+        # settings in it are real: what a thread started there begins with.
+        not_started = _names_nothing(threads, self.thread_id, ctx)
         thread_cfg = _optional_dict_result(thread_cfg)
         settings = _dict_result(settings)
         categories = _dict_result(categories)
@@ -7462,7 +7469,13 @@ class _CommandExecutor(
         if base_url and looks_like_cliproxy_url(base_url):
             provider = f"{provider} (via CLIProxy)"
 
-        lines = ["Context Breakdown", "", "Model", f"  {effective_model} | {provider}"]
+        lines = ["Context Breakdown", ""]
+        if not_started:
+            lines += [
+                f"Thread {self.thread_id} has not started yet. It begins with:",
+                "",
+            ]
+        lines += ["Model", f"  {effective_model} | {provider}"]
         if thread_cfg:
             override = _thread_override_text(
                 _dict_result(thread_cfg.get("llm_config")), settings

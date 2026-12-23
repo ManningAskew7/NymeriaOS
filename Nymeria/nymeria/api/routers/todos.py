@@ -119,7 +119,9 @@ def create_todos_router(
 
     ``require_thread_access_fn`` checks an explicit TODO ``thread_id``: that
     thread is where the TODO's turn will run, so a caller may only aim a TODO
-    at a thread it can open (#425; read check, the fire claims it).
+    at a thread it can open (#425). A user's own TODO claims it, once the
+    TODO is known to be good: left ownerless, a thread that starts with one
+    is listed as "Recovered thread" until it fires.
     """
     router = APIRouter(tags=["Dashboard"])
 
@@ -238,6 +240,8 @@ def create_todos_router(
             if binding_error:
                 raise HTTPException(status_code=400, detail=binding_error)
 
+        if request.thread_id:
+            require_thread_access_fn(user, request.thread_id)
         with todo_manager.atomic_update(user_id) as todo_list:
             item = todo_list.add_item(
                 task=request.task,
@@ -319,6 +323,8 @@ def create_todos_router(
             )
         _raise_if_todo_executing(schedule_db, todo_id, user_id, settings)
 
+        if request.thread_id:
+            require_thread_access_fn(user, request.thread_id)
         with todo_manager.atomic_update(user_id) as todo_list:
             item = todo_list.get_item(todo_id)
             if not item:

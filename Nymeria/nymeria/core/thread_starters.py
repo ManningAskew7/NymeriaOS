@@ -36,7 +36,7 @@ THREAD_STARTERS: tuple[ThreadStarter, ...] = (
     ),
     ThreadStarter(
         "What should I do while you're away?",
-        "Every weekday at 8 am, ",
+        "Every morning at 8, ",
     ),
     ThreadStarter(
         "What should I keep an eye on?",

@@ -89,6 +89,8 @@ class FakeAgent:
         self.tool_registry = FakeToolRegistry()
         self._thread_locks = FakeThreadLocks()
         self.synced_tools = 0
+        # User id to the address of the provider key that user stored.
+        self.own_addresses: dict[str, str] = {}
 
     def sync_agent_tools(self):
         self.synced_tools += 1
@@ -108,11 +110,19 @@ class FakeAgent:
             "context_management": "auto_compact",
         }
 
-    def _get_llm_config_for_thread(self, thread_id: str = "") -> LLMConfig:
+    def _get_llm_config_for_thread(
+        self, thread_id: str = "", acting_user_id: str | None = None
+    ) -> LLMConfig:
+        # As the real resolver: a thread's saved override wins, and the
+        # credential is the thread owner's, else the acting user's.
+        saved = self.thread_config_manager.get_config(thread_id) if thread_id else None
+        model = saved.llm_config.model if saved and saved.llm_config else None
+        owner = self.accounts_repo.get_thread_owner(thread_id) or acting_user_id
         return LLMConfig(
             provider="openai",
-            model="gpt-5.5",
+            model=model or "gpt-5.5",
             api_key="configured",
+            base_url=self.own_addresses.get(owner or ""),
             openai_api_mode="responses",
             reasoning_effort="high",
         )
@@ -541,7 +551,7 @@ def test_thread_overview_provider_label_names_cliproxy_channel(
     client, agent, _settings, token = _client(tmp_path, api_client_builder)
     thread_id = "label-thread"
     agent.accounts_repo.claim_thread(thread_id, "owner")
-    agent._get_llm_config_for_thread = lambda thread_id="": LLMConfig(
+    agent._get_llm_config_for_thread = lambda *_args: LLMConfig(
         provider=provider,
         model=model,
         base_url=base_url,
@@ -582,7 +592,7 @@ def test_thread_overview_api_mode_label_mirrors_cli_header(
     client, agent, _settings, token = _client(tmp_path, api_client_builder)
     thread_id = "mode-label-thread"
     agent.accounts_repo.claim_thread(thread_id, "owner")
-    agent._get_llm_config_for_thread = lambda thread_id="": LLMConfig(
+    agent._get_llm_config_for_thread = lambda *_args: LLMConfig(
         provider=provider,
         model="any-model",
         base_url=base_url,

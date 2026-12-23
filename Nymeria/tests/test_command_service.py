@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from cli_fixtures import run
 from nymeria.api.routers import todos as todos_router
 from nymeria.api.routers.commands import create_commands_router
-from nymeria.core.accounts import AuthenticatedUser
+from nymeria.core.accounts import AccountsRepo, AuthenticatedUser
 from nymeria.core.command_forms import (
     CommandOutput,
     checkbox_field,
@@ -3986,8 +3986,11 @@ def test_commands_api_supports_forms_flag_gates_form_payloads(
 def _todo_backend(api_client_builder, tmp_path):
     settings = api_client_builder.settings(tmp_path)
     user = _CommandBackendUser(id="owner", role="admin")
+    accounts = AccountsRepo(Path(settings.data_dir) / "accounts.db")
+    for user_id in ("owner", "bob"):
+        accounts.create_user(user_id, f"{user_id}@example.com", user_id.title())
     backend = CommandBackendClient(
-        SimpleNamespace(), user=user, settings_fn=lambda: settings
+        SimpleNamespace(accounts_repo=accounts), user=user, settings_fn=lambda: settings
     )
     return backend, settings
 
@@ -4003,6 +4006,28 @@ def _seed_todo(settings, user_id: str = "owner") -> str:
         )
     assert item is not None
     return item.id
+
+
+def test_a_todo_starts_the_thread_it_is_set_on(api_client_builder, tmp_path) -> None:
+    """A thread that begins with a TODO is the user's, not an ownerless one the
+    thread list can only show as "Recovered thread"."""
+    backend, _settings = _todo_backend(api_client_builder, tmp_path)
+    owner_of = backend.agent.accounts_repo.get_thread_owner
+
+    with pytest.raises(httpx.HTTPStatusError):
+        run(backend.add_todo("owner", "Report", recurrence="weekdays", thread_id="new-1"))
+    assert owner_of("new-1") is None, "a refused TODO starts nothing"
+
+    created = run(backend.add_todo("owner", "Report", thread_id="new-1"))
+    assert owner_of("new-1") == "owner"
+
+    run(backend.update_todo("owner", created["id"], thread_id="new-2"))
+    assert owner_of("new-2") == "owner"
+
+    # An admin's TODO for someone else runs as them, so theirs to claim.
+    theirs = run(backend.add_todo("bob", "Report", thread_id="new-3"))
+    run(backend.update_todo("bob", theirs["id"], thread_id="new-4"))
+    assert (owner_of("new-3"), owner_of("new-4")) == (None, None)
 
 
 def test_add_todo_forwards_httpexception_status(
@@ -6489,6 +6514,24 @@ def test_thread_pin_toggles_and_hints_only_for_active_thread() -> None:
     assert active.data == {"state": {"thread_metadata_updated": True}}
 
 
+def test_pinning_the_conversation_works_before_its_first_message() -> None:
+    api = FakeCommandApi()
+    here = _cli_ctx(thread_id="not-started-yet")
+
+    pinned = run(CommandService().execute(here, "/thread pin", api=api))
+
+    assert pinned.success is True, pinned.markdown
+    assert (
+        "update_thread_metadata",
+        ("not-started-yet",),
+        {"user_id": "alice", "title": None, "pinned": True},
+    ) in api.calls
+    # Any other id still has to name a thread the user has.
+    typo = run(CommandService().execute(here, "/thread pin no-such-thread", api=api))
+    assert typo.success is False
+    assert "No thread matching" in typo.markdown
+
+
 def test_thread_delete_guards_active_thread_and_accepts_yes_flag() -> None:
     service = CommandService()
     api = FakeCommandApi()
@@ -7052,7 +7095,7 @@ class _EmptyStatsApi(FakeCommandApi):
         }
 
 
-def test_context_refuses_an_id_that_owns_nothing_and_raises_no_404() -> None:
+def test_context_says_a_thread_nothing_was_written_to_has_not_started() -> None:
     """The half the 404 branch cannot reach, measured live after the fix shipped.
 
     A 404 only happens when the thread belongs to SOMEONE ELSE. An id nobody
@@ -7061,7 +7104,8 @@ def test_context_refuses_an_id_that_owns_nothing_and_raises_no_404() -> None:
     diagnostic into a writer and left ghost threads in the sidebar). So the
     two fixes together removed the ghost and left the fiction: /context on a
     typo'd id still answered with a full breakdown and echoed the id back as
-    fact, while /thread switch on that same id said "No thread matching".
+    fact. Refusing the id was the first answer to that; but a client opens on
+    an id its first message will start, and /context there is a fair question.
     """
     result = run(
         CommandService().execute(
@@ -7071,16 +7115,15 @@ def test_context_refuses_an_id_that_owns_nothing_and_raises_no_404() -> None:
         )
     )
 
-    assert result.success is False, result.markdown
-    assert "No thread matching" in result.markdown
-    assert "Context Breakdown" not in result.markdown
+    assert result.success is True, result.markdown
+    assert "totally-bogus-thread-id-77777 has not started yet" in result.markdown
+    assert "gpt-test" in result.markdown, "and what it would begin with"
 
 
 def test_context_still_reports_a_real_thread_that_happens_to_be_empty() -> None:
     """A brand-new thread has the same zeros and must still get its breakdown.
 
-    The refusal keys on the caller's thread list, not on the zeros, precisely
-    so that an empty-but-real thread keeps working.
+    "Not started" keys on the caller's thread list, not on the zeros.
     """
     result = run(
         CommandService().execute(_cli_ctx(), "/context", api=_EmptyStatsApi())
@@ -7088,6 +7131,7 @@ def test_context_still_reports_a_real_thread_that_happens_to_be_empty() -> None:
 
     assert result.success is True, result.markdown
     assert "Context Breakdown" in result.markdown
+    assert "has not started" not in result.markdown
 
 
 def test_context_reports_an_unlisted_thread_that_has_recorded_activity() -> None:

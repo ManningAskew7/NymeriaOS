@@ -181,6 +181,36 @@ def test_paused_todo_state_is_wire_visible_and_done_does_not_resume(
     assert _scheduled_row_count(tmp_path, todo_id) == 0
 
 
+def test_a_todo_starts_the_thread_it_is_set_on(tmp_path: Path, api_client_builder):
+    """A thread that begins with a TODO is the user's, not an ownerless one the
+    thread list can only show as "Recovered thread"."""
+    client, agent = _client(tmp_path, api_client_builder)
+    owner = api_client_builder.auth(_create_user(agent, "owner"))
+    admin = api_client_builder.auth(_create_user(agent, "root", role="admin"))
+    owner_of = agent.accounts_repo.get_thread_owner
+
+    def create(headers, **fields):
+        body = {"task": "Report", "scheduled_for": "30m", **fields}
+        return client.post("/todos", headers=headers, json=body)
+
+    assert create(owner, thread_id="new-1", recurrence="weekdays").status_code == 400
+    assert owner_of("new-1") is None, "a refused TODO starts nothing"
+
+    created = create(owner, thread_id="new-1")
+    assert created.status_code == 200
+    assert owner_of("new-1") == "owner"
+
+    moved = client.patch(
+        f"/todos/{created.json()['id']}", headers=owner, json={"thread_id": "new-2"}
+    )
+    assert moved.status_code == 200
+    assert owner_of("new-2") == "owner"
+
+    # A bot acts for its user: the thread is that user's.
+    assert create({**admin, "X-Nymeria-Act-As": "owner"}, thread_id="new-3").status_code == 200
+    assert owner_of("new-3") == "owner"
+
+
 def test_todo_crud_routes_filter_reschedule_and_sync_schedule_db(
     tmp_path: Path,
     api_client_builder,

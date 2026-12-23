@@ -120,21 +120,30 @@ def test_overview_shows_the_defaults_not_some_threads_overrides(
             llm_config=ThreadLLMConfig(provider="anthropic", model="claude-other"),
         )
     )
-    asked: list[str] = []
-    resolve = agent._get_llm_config_for_thread
-
-    def recording(thread_id: str = ""):
-        asked.append(thread_id)
-        return resolve(thread_id)
-
-    agent._get_llm_config_for_thread = recording
-
     body = client.get("/overview", headers=api_client_builder.auth(token)).json()
 
-    # No thread is named to the resolver, so no thread's override can answer.
-    assert asked == [""]
+    thread = client.get(
+        "/threads/customised/overview", headers=api_client_builder.auth(token)
+    ).json()
+    assert thread["llm"]["model"] == "claude-other", "the override is there to leak"
     assert body["llm"]["model"] == "gpt-5.5"
     assert body["tools"]["disabled_names"] == []
+
+
+@pytest.mark.parametrize("path", ["/overview", f"/threads/{DRAFT}/overview"])
+def test_a_users_own_key_is_part_of_what_a_new_thread_starts_with(
+    tmp_path: Path, api_client_builder, path: str
+):
+    client, agent, _settings, token = _client(tmp_path, api_client_builder)
+    headers = api_client_builder.auth(token)
+    agent.own_addresses = {"someone-else": "http://theirs.test/v1"}
+    assert client.get(path, headers=headers).json()["llm"]["base_url_configured"] is False
+
+    agent.own_addresses = {"owner": "http://mine.test/v1"}
+
+    llm = client.get(path, headers=headers).json()["llm"]
+    assert llm["base_url_configured"] is True
+    assert llm["provider_label"] == "OpenAI compat"
 
 
 def test_a_broken_section_is_named_and_the_rest_still_arrive(tmp_path: Path, api_client_builder):
@@ -189,6 +198,30 @@ def test_a_threads_overview_says_whether_it_has_started(tmp_path: Path, api_clie
     # Every write to a thread claims it first; no metadata or config is needed.
     assert client.post(f"/threads/{DRAFT}/claim", headers=headers).status_code == 200
     assert exists() is True
+
+
+@pytest.mark.parametrize("trace", ["title", "config", "todo", "trigger"])
+def test_a_thread_with_no_owner_on_record_exists_by_what_was_written_to_it(
+    tmp_path: Path, api_client_builder, trace: str
+):
+    """Threads older than the ownership index, or written to by a tool that
+    never claimed them, are in the thread list, so they are threads here."""
+    client, agent, _settings, token = _client(tmp_path, api_client_builder)
+    if trace == "title":
+        agent.thread_metadata_manager.upsert_thread("owner", DRAFT, title="Old one")
+    elif trace == "config":
+        agent.thread_config_manager.save_config(
+            ThreadConfig(thread_id=DRAFT, disabled_tools=["bash_execute"])
+        )
+    elif trace == "todo":
+        _add_todo(agent, "owner", "Look again", DRAFT)
+    else:
+        _add_trigger(agent, "owner", "Inbox", DRAFT)
+    assert agent.accounts_repo.get_thread_owner(DRAFT) is None
+
+    body = client.get(f"/threads/{DRAFT}/overview", headers=api_client_builder.auth(token)).json()
+
+    assert body["thread"]["exists"] is True
 
 
 @pytest.mark.parametrize(
