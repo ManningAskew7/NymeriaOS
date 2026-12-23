@@ -1153,7 +1153,7 @@ Top-level sections:
 
 | Section | Contents |
 |---------|----------|
-| `thread` | id/title/platform/pin/callable/recovery metadata |
+| `thread` | id/title/platform/pin/callable/recovery metadata, and `exists`: false for an id nothing has written to yet (a client reserves one before its first message) |
 | `status` | processing flag and checkpoint revision |
 | `context` | token counts, context limit, compaction stats, context mode |
 | `config_summary` | customization flags and prompt char counts, not prompt bodies |
@@ -1162,7 +1162,7 @@ Top-level sections:
 | `tools` | default, disabled, enabled, temporary, MCP, callable, and effective counts |
 | `mcp` | server/tool counts and per-server active/discovered counts |
 | `skills` | installed/global/thread/active skill and Skill Kit summaries |
-| `todos` | per-thread TODO counts, next scheduled item, first labels |
+| `todos` | per-thread TODO counts, `next_scheduled_item` (the earliest active one still ahead; never a finished or overdue one), first labels |
 | `triggers` | per-thread trigger counts, health, and fire metadata |
 | `chat_apps` | bindings, providers, shared-vs-BYO Telegram bot info, delivery modes |
 | `user` | effective authenticated user id/display name/role |
@@ -1185,6 +1185,35 @@ reasoning is replayed to the model (see
 | `verified` | provider's `reasoning_passback_verified` smoke-test marker |
 | `caveats` | human notes (e.g. plaintext-only, tool-call turns only, dropped) |
 | `last_confirmed_at` | epoch seconds of the last confirmed replay, or null |
+
+---
+
+### Get Account Overview
+
+```http
+GET /overview
+Authorization: Bearer <token>
+```
+
+What a client shows while no thread is open: the account-wide twin of the
+thread overview above, in the same section shapes, so one parser reads both.
+It is read-only and creates nothing. A client that opens on a new-chat page
+keeps a thread id of its own choosing and sends nothing about it; the thread
+comes into being with its first write (a message, or a setting).
+
+| Section | Contents |
+|---------|----------|
+| `backend` | `version` |
+| `llm`, `tools`, `skills` | what a new thread starts with |
+| `threads` | `total_count`, and `working_count`: threads a turn is running on right now |
+| `todos`, `triggers` | the same counts and lists as in the thread overview, over all of the caller's threads |
+| `user` | effective authenticated user id/display name/role |
+| `starters` | ways to begin: a list of `{question, prompt}`, the question in the new thread's own voice ("What's my role?") and `prompt` the opening of a message that answers it, for the user to finish |
+| `section_errors` | non-fatal section failures keyed by section name |
+
+The desktop and mobile new-chat page and both terminal clients' welcome
+panels are built on it. A backend older than the route answers `404`; clients
+then leave out what they have no figures for.
 
 ---
 
@@ -1390,7 +1419,8 @@ Authorization: Bearer <token>
 ```
 
 Preflights attachment compatibility against the thread's effective model. It
-does not send content to a model.
+does not send content to a model, and it does not create the thread: an id
+nothing has written to yet is judged by the account's default model.
 
 **Request Body:**
 ```json

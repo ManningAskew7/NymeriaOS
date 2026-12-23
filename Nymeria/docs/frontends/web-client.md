@@ -54,6 +54,27 @@ reports it opens the same sign-in view with that URL prefilled; a browser
 build not served by a backend opens on the hub directly. Routing lives in
 `src/lib/utils/firstRun.ts`.
 
+## Starting a thread
+
+Opening the app shows the new-chat page: the message box in the middle of the
+window, under a question in the new thread's own voice ("What's my role?",
+"How should I be configured?"). The questions change every few seconds, and
+hold still while you type or point at them; click one and it begins your
+message for you. One line under the box says what is going on across your
+account: threads at work, and the next scheduled task.
+
+Nothing exists yet at this point. The thread, and its row in the sidebar, comes
+into being with your first message or with the first setting you save for it, so
+you can pick its model, tools or instructions from the header before you say
+anything, and leave without leaving an empty thread behind. A slash command that
+only shows something (`/help`) starts no thread; one that changes this thread
+(`/model <name> thread`) does.
+
+Reloading the page keeps the thread you had open. Opening the app again, or a
+second window, starts on the new-chat page; your threads are in the sidebar.
+(The Outlook add-in reopens its last thread instead, since Outlook rebuilds the
+pane with every email.)
+
 ## Sending while a turn is running
 
 A follow-up appears in the queue while its receipt is pending. X withdraws that

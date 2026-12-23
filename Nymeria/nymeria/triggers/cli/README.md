@@ -14,11 +14,11 @@ Interactive terminal CLI for Nymeria.
 - `commands/`  -  slash command handlers (context, memory, model, system, threads, tools; the todo family is backend-owned since #143)
 - `rendering/`  -  terminal output formatting
 - `transport/`  -  communication layer
-- `state/`  -  CLI session state
+- `state/`  -  CLI session state; `thread_is_draft` is true while the session only holds a reserved thread id, which nothing has written to
 - `input.py`, `completion.py`  -  input handling and tab completion; `input.py` joins the two surrogate halves a Windows console delivers for one emoji, as they are inserted and again at submission (neither half can be sent or printed)
 - `autonomous.py`  -  autonomous mode support
 - `steering.py`  -  messages sent while a turn runs: handed to the backend so the turn absorbs them at its next tool boundary, tracked until they show in the transcript or return to the composer
 - `theme.py`  -  terminal color theme
 - `terminal_title.py`  -  names the terminal window or tab after the open thread and restores the old title on exit (console API on Windows, xterm title sequences elsewhere); titles are stripped of control characters first
-- `header.py`  -  CLI header display
+- `header.py`  -  the welcome panel's and status bar's facts: the open thread's (`GET /threads/{id}/overview`), or while there is none yet the account's (`GET /overview`). A launch only reads; `app.py::_start_draft_thread` registers the thread right before its first message
 - `lifecycle.py`  -  startup/shutdown
