@@ -319,6 +319,10 @@ TODO", moved into `skill-management`.)
 | `browser-control` | the `chrome_*` tools | drive the user's Chrome through the browser extension |
 | `email-management` | nothing; offers `outlook-mail` (20 tools) and `outlook-organize` (12) | the front door for the user's email: which provider kit, connecting an account, the rules common to all mail work. Default-on since 2026-11-27; the two Outlook kits are bundled but not default-on, and are reached through it |
 
+Beside the kits, two guidance skills bind nothing: `nymeria-resources`
+(default-on) and `slash-command-guide`, which is not in the default list
+because the `slash_command` tool description points at it.
+
 The trigger and hook kits open with the same four-row chooser (a time: a
 recurring `nym_todo`; an outside event: a trigger; an in-turn event: a hook;
 fixed steps as code: a workflow), because picking the wrong automation

@@ -2489,6 +2489,13 @@ slash_command(command: str)
 
 **How to use:** Tell the agent to call `/help all` first. The help output is the source of truth for syntax; the tool's own description lists a handful of examples plus the commands gated at each access level (generated from the registry, so it cannot drift from the gates).
 
+**The guide skill:** `slash-command-guide` (bundled, binds nothing) covers what `/help` does not: who each command affects when no scope is given, when a change applies, which command answers which question, and when a native tool is the better choice. The tool description points at it, so any thread with the tool can load it by name; it is not in the default skill list and costs nothing until loaded.
+
+**Scope and timing**, the two facts most often got wrong:
+
+- A bare `/model <id>` writes the server default for every user, and a bare `/provider switch <name>` writes the server default and the current thread. `/think`, `/tools enable|disable` and `/skills enable|disable` write the current thread. Add `thread` or `global` to say which.
+- A tool change for the current thread binds on the agent's next step (with `dynamic_tool_binding` on, the default); one sent with `global` binds from the next turn. A model, provider or thinking change applies from the next turn, the `llm_*` settings included: the running turn finishes on the route it started with, although `/model show`, `/context` and `/thread show` report the new value at once. A compaction inside the turn rebuilds the graph, so the rest of that turn runs on the new route.
+
 **Example commands:**
 - `/help`  -  list every supported command
 - `/status`  -  model, context, tools, tasks summary, and the running code (version, commit, uptime, and a restart hint when newer code is on disk)

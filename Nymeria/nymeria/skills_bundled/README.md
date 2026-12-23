@@ -21,6 +21,7 @@ Default-on (listed on every thread of a fresh profile; the list is
 
 Not default-on:
 
+- `slash-command-guide/`: guidance skill, binds nothing: what `/help` leaves out about the `slash_command` tool (scope defaults, timing, which command or native tool to use); reached through the pointer in that tool's description. `tests/test_slash_command_guide.py` runs the commands behind its scope table, so a changed default fails there
 - `outlook-mail/`: kit: read, search, draft, send and triage Microsoft mail (reached through `email-management`)
 - `outlook-organize/`: kit: mailbox folders, rules, categories, automatic replies, unsubscribing (reached through `email-management`)
 

@@ -100,12 +100,17 @@ comes back as a usage error naming the problem instead of doing something
 unintended. Quote values that contain spaces. Destructive commands run at
 once for you (no confirmation step), so be sure before you send one.
 
+Scope defaults differ: a bare `/model <id>` changes the server default for
+everyone, while `/think` and `/tools enable` change this thread. The
+`slash-command-guide` skill lists them, with when a change applies and which
+command answers which question: Skill(name="slash-command-guide", ttl="1h").
+
 Examples:
     /help all
     /status
     /context
     /compact --resume next: migrate the billing tests
-    /config set llm_model claude-opus-4-8
+    /model claude-opus-4-8 thread
     /memory save color "deep blue"
     /tools enable browser
     /todos add Check logs | 2h | daily

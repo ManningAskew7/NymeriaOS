@@ -655,7 +655,9 @@ def register_default_commands(service: "CommandService") -> None:
             CommandParam(
                 "scope",
                 kind="scope",
-                description="Write the global default or this thread's override",
+                # Unlike /think, a bare /model writes the server default, so
+                # the card has to say so: nothing else in it does.
+                description="thread: this conversation only. global, or no scope: the server default",
             ),
         ),
     )
@@ -3314,6 +3316,10 @@ def register_default_commands(service: "CommandService") -> None:
         # the subcommand listing (2026-08-10 outage, bug 3).
         aliases=("restart_api",),
         agent_access="full",
+        note=(
+            "Ends every running turn on the server, for every user. An agent "
+            "that sends it loses its own turn and reply."
+        ),
         requires_admin=True,
         mutates_state=True,
         danger_level="dangerous",
