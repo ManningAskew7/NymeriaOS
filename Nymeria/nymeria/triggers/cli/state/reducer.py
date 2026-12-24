@@ -415,7 +415,7 @@ def _reduce_thinking(
     state = _ensure_streaming_assistant(state, timestamp, phase="thinking")
     if not event.content:
         # The model is thinking and has sent no text yet (Claude 5.6 sends a
-        # block's summary in one piece at its end): the status line says so,
+        # block's summary only as the block ends): the status line says so,
         # and the transcript gets a step only when there is text for one.
         return replace(state, turn_status="streaming", updated_at=timestamp)
     return _update_last_assistant(

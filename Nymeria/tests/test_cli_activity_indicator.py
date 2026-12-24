@@ -433,7 +433,7 @@ def test_llm_call_started_reasoning_suppresses_the_formulating_guess() -> None:
 
 
 def test_silent_thinking_reads_thinking_until_something_arrives() -> None:
-    """A model that sends its reasoning summary in one piece (Claude 5.6)
+    """A model that holds its reasoning summary to the end (Claude 5.6)
     opens with a ``thinking`` event that has no text. The label holds through
     the silence, the transcript gets no empty step, and evidence ends it."""
     state = create_initial_state(thread_id="thread-1", now=0.0)

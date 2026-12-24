@@ -674,13 +674,13 @@ class GraphStreamProcessor:
         """Tell clients the model is thinking when it has no text to show yet.
 
         Claude 5.6 opens a thinking block with empty deltas and sends its
-        whole summary in one piece when the block ends, seconds later; under
+        summary, whole or in a quick burst, seconds later as it ends; under
         ``thinking.display: "updates"`` reasoning never carries text at all.
         Without a sign, that wait looks like a slow provider. The sign is an
         ordinary ``thinking`` event with empty content, not a new event type:
         clients already released label the turn "Thinking" on it, while an
         older CLI prints a diagnostic line for a type it does not know. Once
-        per block: the same model sends another empty delta AFTER the summary,
+        per block: the same model can send another empty delta AFTER the summary,
         and the signature that closes a block arrives as one with no text.
         """
         if block.get("signature") or not self._opens_thinking_block(block):

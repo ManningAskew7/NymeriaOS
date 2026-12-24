@@ -66,20 +66,23 @@ effective `thinking: <effort>`, and the `nymeria init` model-tuning step
 shows the configured model's supported ladder and annotates clamped levels
 with their effective target.
 
-## Claude 5.6: reasoning arrives in one piece
+## Claude 5.6: reasoning arrives at the end of the block
 
-On Opus 5.6 and Sonnet 5.6 a thinking block's summary is sent only when the
-block ends, in one piece; until then the provider's stream carries empty
-deltas (the first about half a second in). Earlier models stream the summary
-as it is written.
+On Opus 5.6 and Sonnet 5.6 a thinking block opens with no text: the provider's
+stream carries empty deltas (the first 0.3 to 1.4 s in), and the summary comes
+at the end of the block. Measured on 30 blocks (2026-12-24): the first delta
+was empty in all 30, the text began 1.6 to 8.4 s after the block opened, and
+it came in one piece (14 blocks) or as a burst of small pieces lasting at most
+1.8 s (16 blocks). Do not rely on either form. Earlier models stream the
+summary as it is written, with text in the first delta.
 
 So that the wait does not look like a slow provider, the first empty delta of
 a thinking block becomes one `thinking` event with empty `content`
 (`agent_streaming.py::_silent_thinking_events`). Every client reads "Thinking"
 on it, adds nothing to the transcript, and holds the label until something
 arrives: the summary, reply text, `tool_call_delta`, a tool call, or the next
-`llm_call_started`. A block whose first delta has text, the empty delta these
-models send after the summary, and the closing signature add no event. It is
+`llm_call_started`. A block whose first delta has text, an empty delta sent
+after the summary, and the closing signature add no event. It is
 not an event type of its own because released clients already label the turn
 "Thinking" on it, while an older terminal client prints a diagnostic line for
 a type it does not know.
