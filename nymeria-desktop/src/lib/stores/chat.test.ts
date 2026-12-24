@@ -223,6 +223,28 @@ describe('chatStore: progress updates (thinking display "updates")', () => {
     expect(tail().activityPhase).toBe('thinking');
   });
 
+  it('reads Thinking on reasoning with no text yet, and adds no step for it', () => {
+    store.addResponseStep('First. ');
+    store.addThinkingStep('');
+    store.flushStreamingBuffers();
+    expect(tail().activityPhase).toBe('thinking');
+    expect(tail().steps).toEqual([{ type: 'response', content: 'First. ' }]);
+    store.addThinkingStep('Plan the search.');
+    store.flushStreamingBuffers();
+    expect(tail().steps?.map((s) => s.type)).toEqual(['response', 'thinking']);
+  });
+
+  it('starts each model call afresh: its own reasoning flag, no Thinking left over', () => {
+    store.startAssistantModelCall(true);
+    expect(tail().reasoningCall).toBe(true);
+    store.addThinkingStep('');
+    expect(tail().activityPhase).toBe('thinking');
+    // The first call came back empty and the server sends it again.
+    store.startAssistantModelCall(false);
+    expect(tail().reasoningCall).toBe(false);
+    expect(tail().activityPhase).toBe('processing');
+  });
+
   it('leaves unmarked thinking exactly as before', () => {
     store.addThinkingStep('think ');
     store.addThinkingStep('more');

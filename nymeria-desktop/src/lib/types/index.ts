@@ -272,6 +272,7 @@ export interface Message {
   status: MessageStatus;
   activityPhase?: AssistantActivityPhase; // Streaming UI hint for silent model/tool transitions
   activityUpdatedAt?: Date;
+  reasoningCall?: boolean; // The model call in flight reasons (`llm_call_started`)
   toolCalls?: ToolCall[];         // Legacy: all tool calls (computed from steps)
   attachments?: FileAttachment[]; // File attachments for multimodal messages
   queuedBatch?: QueuedBatch;
@@ -1024,6 +1025,7 @@ export interface AttachmentValidationResult {
 
 // SSE Event types
 export type SSEEventType =
+  | 'llm_call_started'
   | 'thinking'
   | 'tool_call_delta'
   | 'tool_call'
@@ -1114,7 +1116,8 @@ export interface SSEEvent {
 export interface ThinkingEvent {
   type: 'thinking';
   // `update`: the delta belongs to a progress update, not reasoning (the
-  // wire's `"update": true`); absent on reasoning.
+  // wire's `"update": true`); absent on reasoning. An empty `message` says
+  // the model is thinking and has no text to show yet.
   data: { message: string; update?: boolean };
 }
 

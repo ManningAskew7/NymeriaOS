@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 
 from nymeria.vendor.react_agent.config import LLMConfig, LLMFallbackConfig
 from nymeria.core.agent_compaction import COMPACTING_MESSAGE
@@ -613,6 +613,120 @@ def test_repeated_reasoning_deltas_pass_through():
     # Every delta survives, repeats included; "".join reconstructs the text.
     assert emitted == deltas
     assert "".join(emitted) == "The user counts the r the r"
+
+
+def _thinking_delta(index, text="", **extra):
+    """One Anthropic thinking delta, as langchain-anthropic hands it over."""
+    return {"type": "thinking", "thinking": text, "index": index, **extra}
+
+
+def _block_stream(*blocks, run_id="model-1"):
+    """One model call whose stream carries these content blocks, a chunk each."""
+    return [
+        {"event": "on_chat_model_start", "run_id": run_id},
+        *(
+            {
+                "event": "on_chat_model_stream",
+                "run_id": run_id,
+                "data": {"chunk": AIMessageChunk(content=[block])},
+            }
+            for block in blocks
+        ),
+        {
+            "event": "on_chat_model_end",
+            "run_id": run_id,
+            "data": {"output": AIMessage(content="")},
+        },
+    ]
+
+
+def _status_and_text(events):
+    """The stream's events after ``llm_call_started``, as (type, content)."""
+    chunks, _response_parts, _graph = _collect_processor_events(events)
+    return [
+        (chunk["type"], chunk.get("content"))
+        for chunk in chunks
+        if chunk["type"] != "llm_call_started"
+    ]
+
+
+def test_thinking_that_shows_no_text_yet_is_announced_once():
+    """Claude 5.6's wire order (measured 2026-12-24): empty keepalive deltas,
+    the whole summary seconds later, one more empty delta, the signature."""
+    assert _status_and_text(_block_stream(
+        _thinking_delta(0, estimated_tokens=50),
+        _thinking_delta(0, estimated_tokens=50),
+        _thinking_delta(0, "Ann sits second.", estimated_tokens=None),
+        _thinking_delta(0, estimated_tokens=100),
+        {"type": "thinking", "signature": "sig", "index": 0},
+        {"type": "text", "text": "Four.", "index": 1},
+    )) == [
+        ("thinking", ""),
+        ("thinking", "Ann sits second."),
+        ("response", "Four."),
+    ]
+
+
+def test_thinking_that_opens_with_text_needs_no_announcement():
+    """Claude 5.5 and 4.6 stream the summary from the first delta, and 5.6
+    does for a short thought; its trailing empty delta is still not one."""
+    assert _status_and_text(_block_stream(
+        _thinking_delta(0, "Ann sits"),
+        _thinking_delta(0, " second."),
+        _thinking_delta(0, estimated_tokens=100),
+        {"type": "thinking", "signature": "sig", "index": 0},
+    )) == [("thinking", "Ann sits"), ("thinking", " second.")]
+
+
+def test_each_thinking_block_is_announced_and_so_is_the_next_calls():
+    """Block indexes restart with every model call, so a call after a tool
+    result opens on an index the previous call already used."""
+    events = _block_stream(
+        _thinking_delta(0),
+        _thinking_delta(0, "First."),
+        _thinking_delta(1),
+        _thinking_delta(1, "Second."),
+    ) + _block_stream(
+        _thinking_delta(0),
+        _thinking_delta(0, "Third."),
+        run_id="model-2",
+    )
+    assert _status_and_text(events) == [
+        ("thinking", ""), ("thinking", "First."),
+        ("thinking", ""), ("thinking", "Second."),
+        ("thinking", ""), ("thinking", "Third."),
+    ]
+
+
+def test_reasoning_that_never_carries_text_is_still_announced():
+    """``thinking.display`` "updates": reasoning blocks stay empty."""
+    assert _status_and_text(_block_stream(
+        _thinking_delta(0),
+        _thinking_delta(0),
+        {"type": "thinking", "signature": "sig", "index": 0},
+    )) == [("thinking", "")]
+
+
+def test_a_signature_alone_does_not_announce_thinking():
+    """It closes a block: by then the thinking is over."""
+    assert _status_and_text(_block_stream(
+        {"type": "thinking", "signature": "sig", "index": 0},
+    )) == []
+
+
+def test_a_tool_call_after_more_thinking_gets_its_own_hint():
+    """Reasoning, a tool call, reasoning, a second tool call in one response:
+    without a hint for the second, clients read "Thinking" while it is written."""
+    def _tool_use(index):
+        return {"type": "tool_use", "id": f"t{index}", "name": "lookup", "input": {}, "index": index}
+
+    assert [kind for kind, _ in _status_and_text(_block_stream(
+        _thinking_delta(0),
+        _tool_use(1),
+        _tool_use(1),
+        _thinking_delta(2),
+        _tool_use(3),
+    ))] == ["thinking", "tool_call_delta", "thinking", "tool_call_delta"]
 
 
 def test_graph_stream_processor_recovers_midstream_provider_failure_from_checkpoint():

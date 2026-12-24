@@ -512,6 +512,35 @@ fn a_progress_update_never_merges_into_reply_text() {
     python_agrees(&session, "0d7d1849dcceaa43");
 }
 
+/// Claude 5.6 opens a thinking block with no text and sends the whole
+/// summary at its end: the bar says Thinking, the transcript waits.
+#[test]
+fn thinking_with_no_text_yet_changes_the_phase_and_adds_no_step() {
+    let mut session = session("go");
+    feed(
+        &mut session,
+        json!({"type": "response", "content": "First."}),
+    );
+    feed(&mut session, json!({"type": "thinking", "content": ""}));
+    let reply = &project(&session)["transcript"][1];
+    assert_eq!(reply["activity"]["phase"], "thinking");
+    assert_eq!(
+        last_steps(&session),
+        [json!({"kind": "response", "text": "First.", "update": false})]
+    );
+    feed(
+        &mut session,
+        json!({"type": "thinking", "content": "Plan the search."}),
+    );
+    assert_eq!(
+        last_steps(&session),
+        [
+            json!({"kind": "response", "text": "First.", "update": false}),
+            json!({"kind": "thinking", "text": "Plan the search."}),
+        ]
+    );
+}
+
 #[test]
 fn an_empty_progress_update_adds_nothing() {
     let mut session = session("go");

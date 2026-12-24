@@ -570,11 +570,39 @@ describe('chatStore: progress updates (thinking display "updates")', () => {
     ]);
   });
 
+  it('labels a reply as thinking until something arrives, and adds no step for it', () => {
+    const arrivals: [string, () => void][] = [
+      ['its text', () => store.addThinkingStep('Plan the search.')],
+      ['an update', () => store.addThinkingStep('Checking.', true)],
+      ['reply text', () => store.addResponseStep('Here it is.')],
+      ['a tool call', () => store.addToolCallStep('tc-1', 'lookup', {})],
+      ['a provider retry', () => store.addProviderStatusStep({ providerStatus: 'retry' })],
+    ];
+    for (const [what, arrive] of arrivals) {
+      const steps = tail().steps?.length ?? 0;
+      store.addThinkingStep('');
+      store.flushStreamingBuffers();
+      expect(tail().isThinking, what).toBe(true);
+      expect(tail().steps?.length ?? 0, what).toBe(steps);
+      arrive();
+      store.flushStreamingBuffers();
+      expect(tail().isThinking, what).toBe(false);
+      expect(tail().steps?.length, what).toBe(steps + 1);
+    }
+  });
+
+  it('stops labelling a reply as thinking when a tool call is being written', () => {
+    store.addThinkingStep('');
+    store.endThinking();
+    expect(tail().isThinking).toBe(false);
+  });
+
   it('leaves unmarked thinking exactly as before', () => {
     store.addThinkingStep('think ');
     store.addThinkingStep('more');
     store.flushStreamingBuffers();
     expect(tail().steps).toEqual([{ type: 'thinking', content: 'think more' }]);
+    expect(tail().isThinking ?? false).toBe(false);
   });
 });
 

@@ -373,9 +373,9 @@ def _reduce_llm_call_started(
     (the context window plus tool results are on their way back to the
     provider), with the quiet clock restarted at dispatch. The stamped
     reasoning flag makes ``select_activity_phase`` SUPPRESS the quiet-time
-    "Formulating..." guess for a reasoning-enabled call: its thinking
-    streams visibly when it starts, so quiet is genuine waiting and
-    "Processing..." holds until real deltas arrive.
+    "Formulating..." guess for a reasoning-enabled call: the server says
+    when its thinking starts (text, or an empty ``thinking`` event before
+    any), so quiet is genuine waiting and "Processing..." holds until then.
     """
     index = _last_assistant_index(state.messages)
     if index is None:
@@ -413,6 +413,11 @@ def _reduce_thinking(
             turn_status="streaming",
         )
     state = _ensure_streaming_assistant(state, timestamp, phase="thinking")
+    if not event.content:
+        # The model is thinking and has sent no text yet (Claude 5.6 sends a
+        # block's summary in one piece at its end): the status line says so,
+        # and the transcript gets a step only when there is text for one.
+        return replace(state, turn_status="streaming", updated_at=timestamp)
     return _update_last_assistant(
         state,
         lambda message: _with_appended_thinking(message, event.content, timestamp),

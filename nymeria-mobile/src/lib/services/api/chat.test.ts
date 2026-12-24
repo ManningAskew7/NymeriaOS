@@ -314,6 +314,14 @@ describe('thinking display: progress updates and the unsupported notice', () => 
     expect(reasoning.data).toEqual({ message: 'weighing the options' });
   });
 
+  it('passes on thinking that has no text yet', async () => {
+    const events = await streamed([
+      { type: 'thinking', content: '', thread_id: 'thread' },
+      { type: 'done', thread_id: 'thread' }
+    ]);
+    expect(events[0]).toMatchObject({ type: 'thinking', data: { message: '' } });
+  });
+
   it('maps thinking_display_unsupported to a notice event carrying the server copy', async () => {
     const content = 'Updates are not supported for claude-opus-4-8, continuing in summarized reasoning mode.';
     const events = await streamed([

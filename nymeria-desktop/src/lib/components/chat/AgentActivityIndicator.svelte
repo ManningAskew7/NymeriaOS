@@ -1,14 +1,11 @@
 <script lang="ts">
-  import type { AssistantActivityPhase, Message, MessageStep } from '$lib/types';
+  import type { AssistantActivityPhase, Message } from '$lib/types';
   import { chatStore } from '$lib/stores/chat.svelte';
+  import { QUIET_TO_FORMULATING_MS, visibleActivityPhase } from '$lib/utils/agentActivity';
 
   interface Props {
     message: Message;
   }
-
-  type ToolStep = MessageStep & { type: 'tool_call' };
-
-  const QUIET_TO_FORMULATING_MS = 1000;
 
   const PHASE_TEXT: Record<AssistantActivityPhase, string> = {
     processing: 'Processing',
@@ -23,23 +20,6 @@
 
   let { message }: Props = $props();
   let quietElapsed = $state(false);
-
-  function isToolStep(step: MessageStep): step is ToolStep {
-    return step.type === 'tool_call';
-  }
-
-  function inferPhaseFromSteps(): AssistantActivityPhase {
-    const steps = message.steps || [];
-    const toolSteps = steps.filter(isToolStep);
-    const runningTools = toolSteps.filter((step) => step.status === 'running');
-    const latestStep = steps[steps.length - 1];
-
-    if (runningTools.length > 0) return 'waiting';
-    if (latestStep?.type === 'thinking') return 'thinking';
-    if (latestStep?.type === 'response' || (!latestStep && message.content)) return 'typing';
-    if (toolSteps.length > 0) return 'processing_results';
-    return 'processing';
-  }
 
   $effect(() => {
     const updatedAt =
@@ -56,18 +36,12 @@
     return () => clearTimeout(handle);
   });
 
-  let phase = $derived.by((): AssistantActivityPhase => {
-    // While the backend is compacting context, surface that explicitly instead
-    // of the generic processing/formulating labels.
-    if (chatStore.isCompacting) {
-      return 'compacting';
-    }
-    const basePhase = message.activityPhase || inferPhaseFromSteps();
-    if ((basePhase === 'processing' || basePhase === 'thinking') && quietElapsed) {
-      return 'formulating';
-    }
-    return basePhase;
-  });
+  let phase = $derived(
+    visibleActivityPhase(message, {
+      quiet: quietElapsed,
+      compacting: chatStore.isCompacting,
+    })
+  );
 </script>
 
 {#if phase !== 'typing'}

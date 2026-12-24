@@ -744,6 +744,11 @@
         break;
       }
 
+      case 'llm_call_started':
+      case 'tool_call_delta':
+        chatStore.endThinking();
+        break;
+
       case 'thinking_display_unsupported':
         // One line in the reply, as a provider status line is: the turn goes
         // on in summarized mode, so this is a notice, never an error.

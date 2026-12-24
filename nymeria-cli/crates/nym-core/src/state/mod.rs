@@ -474,6 +474,11 @@ impl Session {
                         return;
                     }
                     self.push_delta(StreamKind::Update, content, Phase::Typing, now);
+                } else if content.is_empty() {
+                    // Thinking, with no text yet (Claude 5.6 sends a block's
+                    // summary in one piece at its end): the bar says so, and
+                    // the reply gets a step only when there is text for one.
+                    self.output_reply(Phase::Thinking, now);
                 } else {
                     self.push_delta(StreamKind::Thinking, content, Phase::Thinking, now);
                 }

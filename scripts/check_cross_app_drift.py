@@ -244,6 +244,7 @@ KNOWN_DRIFT: set[str] = {
     "lib/services/api/accounts.ts",
     "lib/services/api/base.ts",
     "lib/services/api/chat.ts",
+    "lib/services/api/chatCallStatus.test.ts",
     "lib/services/api/mcp.ts",
     "lib/services/api/reporting.ts",
     "lib/services/api/skills.ts",

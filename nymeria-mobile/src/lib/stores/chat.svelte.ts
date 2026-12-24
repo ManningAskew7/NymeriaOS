@@ -111,6 +111,15 @@ export function createChatStore() {
     return last.role === 'assistant' && last.status === 'streaming';
   }
 
+  // Label the streaming reply as thinking, or not. Called on every delta, so
+  // the list is rebuilt only when the answer changes.
+  function setLastAssistantThinking(thinking: boolean) {
+    const lastIndex = messages.length - 1;
+    const last = messages[lastIndex];
+    if ((last.isThinking ?? false) === thinking) return;
+    messages = [...messages.slice(0, lastIndex), { ...last, isThinking: thinking }];
+  }
+
   return {
     get messages() {
       return messages;
@@ -548,9 +557,13 @@ export function createChatStore() {
      * `update` marks a progress update (the stream's `update: true`): its
      * deltas build their own visible step, never the collapsed reasoning
      * block (utils/reasoningEffort.ts).
+     *
+     * Empty reasoning (the model is thinking, its text comes later) labels
+     * the reply as thinking and adds no step.
      */
     addThinkingStep(content: string, update = false) {
       if (!isLastAssistantStreaming()) return;
+      setLastAssistantThinking(!content && !update);
 
       // One kind is buffered at a time (see _throttleFlush): pending reply
       // text, or thinking of the other kind, goes in first.
@@ -589,6 +602,15 @@ export function createChatStore() {
     },
 
     /**
+     * The model is no longer thinking though nothing it wrote is on screen:
+     * it is writing a tool call, or a new call was sent after one that broke
+     * off or came back empty.
+     */
+    endThinking() {
+      if (isLastAssistantStreaming()) setLastAssistantThinking(false);
+    },
+
+    /**
      * Append a one-line notice to the streaming reply: the
      * `thinking_display_unsupported` event ("updates" asked for, the model
      * cannot serve it). Drawn like a provider status line, never as an
@@ -621,6 +643,7 @@ export function createChatStore() {
     ) {
       this._forceFlush();
       if (!isLastAssistantStreaming()) return;
+      setLastAssistantThinking(false);
 
       const lastIndex = messages.length - 1;
       const lastMessage = messages[lastIndex];
@@ -665,6 +688,7 @@ export function createChatStore() {
     ) {
       this._forceFlush();
       if (!isLastAssistantStreaming()) return;
+      setLastAssistantThinking(false);
 
       const lastIndex = messages.length - 1;
       const lastMessage = messages[lastIndex];
@@ -821,6 +845,7 @@ export function createChatStore() {
      */
     addResponseStep(content: string) {
       if (!isLastAssistantStreaming()) return;
+      setLastAssistantThinking(false);
 
       // One kind is buffered at a time (see _throttleFlush).
       if (_thinkingBuffer) {

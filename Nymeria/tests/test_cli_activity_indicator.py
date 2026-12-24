@@ -432,6 +432,45 @@ def test_llm_call_started_reasoning_suppresses_the_formulating_guess() -> None:
     assert activity_state_from_ui_state(state2, now=3.0).phase == "formulating"
 
 
+def test_silent_thinking_reads_thinking_until_something_arrives() -> None:
+    """A model that sends its reasoning summary in one piece (Claude 5.6)
+    opens with a ``thinking`` event that has no text. The label holds through
+    the silence, the transcript gets no empty step, and evidence ends it."""
+    state = create_initial_state(thread_id="thread-1", now=0.0)
+    state = start_turn(state, "hello", now=1.0)
+    state = reduce_stream_event(
+        state,
+        {"type": "llm_call_started", "reasoning": True, "model": "claude-opus-5-6"},
+        now=1.5,
+    )
+    assert activity_state_from_ui_state(state, now=2.0).phase == "processing"
+
+    state = reduce_stream_event(state, {"type": "thinking", "content": ""}, now=2.5)
+    assert activity_state_from_ui_state(state, now=2.6).phase == "thinking"
+    assert activity_state_from_ui_state(state, now=62.5).phase == "thinking"
+    assert state.messages[-1].steps == ()
+    assert state.turn_status == "streaming"
+
+    state = reduce_stream_event(
+        state, {"type": "thinking", "content": "Ann sits second."}, now=63.0
+    )
+    assert [step.content for step in state.messages[-1].steps] == ["Ann sits second."]
+    state = reduce_stream_event(state, {"type": "tool_call_delta"}, now=63.1)
+    assert activity_state_from_ui_state(state, now=63.2).phase == "formulating"
+
+
+def test_silent_thinking_after_reply_text_reads_thinking_again() -> None:
+    """A second thinking block can follow a paragraph of the reply, which
+    stays one step of the transcript."""
+    state = create_initial_state(thread_id="thread-1", now=0.0)
+    state = start_turn(state, "hello", now=1.0)
+    state = reduce_stream_event(state, {"type": "response", "content": "First."}, now=2.0)
+    state = reduce_stream_event(state, {"type": "thinking", "content": ""}, now=2.5)
+    assert activity_state_from_ui_state(state, now=9.0).phase == "thinking"
+    state = reduce_stream_event(state, {"type": "response", "content": " Second."}, now=10.0)
+    assert [step.content for step in state.messages[-1].steps] == ["First. Second."]
+
+
 def test_tool_call_delta_flips_thinking_to_formulating() -> None:
     """A reasoning turn that goes straight from thinking to writing a tool
     call (no visible response text) must read Thinking -> Formulating on

@@ -529,6 +529,7 @@ the new behavior is right. stream.jsonl is never edited by hand.
 | --- | --- | --- | --- |
 | `plain-reply` | recorded | 6 | One-sentence reply, no tools. |
 | `thinking-reply` | recorded | 15 | Thinking chunks, then a short reply. |
+| `thinking-late-summary` | recorded | 26 | Claude 5.6: a `thinking` payload with empty content, the whole summary seconds later, then a tool call and a reply. |
 | `markdown-reply` | recorded | 12 | Heading, list, table and code block over several chunks. |
 | `tool-call` | recorded | 10 | One bash call and its result between two model calls. |
 | `parallel-tools` | recorded | 12 | Two calls in one step, results arriving out of call order. |

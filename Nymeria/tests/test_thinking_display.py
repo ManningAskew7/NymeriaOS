@@ -321,7 +321,8 @@ def test_a_note_streamed_under_updates_reaches_clients_marked_as_an_update():
     events = _thinking_events([
         {"event": "on_chat_model_start", "run_id": "model-1"},
         _stream_chunk([], thinking_display="updates"),
-        # A reasoning block: empty under "updates", so nothing to show.
+        # A reasoning block: empty under "updates", so clients learn that the
+        # model is thinking, unmarked, and get no text to show.
         _stream_chunk([{"type": "thinking", "thinking": "", "index": 0}]),
         _stream_chunk([{"type": "thinking", "thinking": "Found the ticket; ", "index": 1}]),
         _stream_chunk([{"type": "thinking", "thinking": "region next.", "index": 1}]),
@@ -333,6 +334,7 @@ def test_a_note_streamed_under_updates_reaches_clients_marked_as_an_update():
     ])
 
     assert events == [
+        {"type": "thinking", "content": ""},
         {"type": "thinking", "content": "Found the ticket; ", "update": True},
         {"type": "thinking", "content": "region next.", "update": True},
     ]

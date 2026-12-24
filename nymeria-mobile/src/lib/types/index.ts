@@ -252,6 +252,7 @@ export interface Message {
   noteKind?: 'transport' | 'refusal' | 'destination';
   content: string;
   steps?: MessageStep[];          // Ordered list of thinking/tool_call/response steps
+  isThinking?: boolean;           // Streaming: the model is thinking, no text of it yet
   intermediateContent?: string;   // Legacy history fallback for messages without steps
   timestamp: Date;
   status: MessageStatus;
@@ -770,7 +771,9 @@ export interface AttachmentValidationResult {
 
 // SSE Event types
 export type SSEEventType =
+  | 'llm_call_started'
   | 'thinking'
+  | 'tool_call_delta'
   | 'tool_call'
   | 'tool_result'
   | 'workspace_artifact'
@@ -858,7 +861,8 @@ export interface SSEEvent {
 export interface ThinkingEvent {
   type: 'thinking';
   // `update`: the delta belongs to a progress update, not reasoning (the
-  // wire's `"update": true`); absent on reasoning.
+  // wire's `"update": true`); absent on reasoning. An empty `message` says
+  // the model is thinking and has no text to show yet.
   data: { message: string; update?: boolean };
 }
 

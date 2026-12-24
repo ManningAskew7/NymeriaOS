@@ -69,13 +69,25 @@ with their effective target.
 ## Claude 5.6: reasoning arrives in one piece
 
 On Opus 5.6 and Sonnet 5.6 a thinking block's summary is sent only when the
-block ends, as a single `thinking` event; until then the stream carries empty
-keepalive deltas, which Nymeria drops. Earlier models stream the summary as it
-is written. So during a long thought no client has text to show, and the
-desktop and mobile thinking row, which opens on its first text and folds when
-the next step starts, can open and fold at once: the text is in the folded
-row. These models also answer easy prompts without thinking, and then there is
-no row at all.
+block ends, in one piece; until then the provider's stream carries empty
+deltas (the first about half a second in). Earlier models stream the summary
+as it is written.
+
+So that the wait does not look like a slow provider, the first empty delta of
+a thinking block becomes one `thinking` event with empty `content`
+(`agent_streaming.py::_silent_thinking_events`). Every client reads "Thinking"
+on it, adds nothing to the transcript, and holds the label until something
+arrives: the summary, reply text, `tool_call_delta`, a tool call, or the next
+`llm_call_started`. A block whose first delta has text, the empty delta these
+models send after the summary, and the closing signature add no event. It is
+not an event type of its own because released clients already label the turn
+"Thinking" on it, while an older terminal client prints a diagnostic line for
+a type it does not know.
+
+The desktop and mobile thinking row opens on its first text and folds when the
+next step starts, so a summary that lands just before the next step can open
+and fold at once: the text is in the folded row. These models also answer easy
+prompts without thinking, and then there is no row at all.
 
 ## Thinking display: summarized reasoning or progress updates
 
@@ -458,6 +470,25 @@ because the API process is the only agent runtime.
   `reasoning_passback_verified` marker per provider (a live-smoke-test flag,
   seeded for `anthropic` and `openai`; the active mechanism is always computed
   at runtime, never a static per-spec value).
+
+### What a replayed Claude block carries
+
+The text of a `thinking` block is a server-written summary and is not what the
+model reads back. The `signature` is: it holds the full reasoning, encrypted,
+and the API decrypts it on replay. So passback works although no client, and
+no log, ever sees the reasoning itself. Measured 2026-12-24 through CLIProxy
+v8.0.29:
+
+- Opus 4.6, asked to pick a number privately and call a tool, then asked for
+  the number with its block replayed as an EMPTY `thinking` string plus the
+  signature: right 9 of 9 times. With the block left out it said it no longer
+  had the number, 6 of 6. The same test over two turns of a Nymeria thread
+  was right 3 of 3.
+- Opus 5.6 and 5.5 refuse that question (`reasoning_extraction`), so for them
+  the evidence is the token count: replaying a block added 310 to 515 input
+  tokens over a summary of about 110 to 160, and exactly as many with the
+  summary blanked.
+- Haiku 4.5 did not recall across a new user message, block or no block.
 
 ### Preserved-thinking binding (Claude)
 

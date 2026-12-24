@@ -1,0 +1,23 @@
+{
+  "actions": [],
+  "backend": {
+    "checkout_commit": "1ba96050",
+    "version": "0.2.0-beta.8"
+  },
+  "description": "Claude 5.6: a thinking event with no text when the model starts thinking, its whole summary seconds later, then a tool call and a short reply.",
+  "id": "thinking-late-summary",
+  "recorded": "2026-12-24",
+  "request": {
+    "body": {
+      "client": "cli",
+      "message": "Five people (Ann, Bo, Cy, Di, Ed) sit in a row. Ann is not at an end. Bo is left of Cy. Di is next to Ed. Cy is not next to Ann. How many seatings are there? Work it out carefully in your head, then use the bash tool to run exactly `echo conformance`, then reply with exactly this sentence and nothing else: The command printed conformance.",
+      "supports_reclaim_offers": true,
+      "thread_id": "thread-1",
+      "user_id": "user-1"
+    },
+    "method": "POST",
+    "path": "/chat"
+  },
+  "source": "recorded",
+  "truncated": false
+}

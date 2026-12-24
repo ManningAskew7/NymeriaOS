@@ -381,6 +381,9 @@ class GraphStreamProcessor:
         self._streamed_text_in_current_llm_call = False
         self._streamed_reasoning_in_current_llm_call = False
         self._thinking_is_update_in_current_llm_call = False
+        # Thinking blocks of this call already known to the clients, by their
+        # content index: announced while still silent, or carrying text.
+        self._known_thinking_blocks: set[Any] = set()
         self._inline_text_stripper = InlineThinkingTextStripper()
         self._model_call_count = 0
         self._model_stream_event_count = 0
@@ -435,6 +438,7 @@ class GraphStreamProcessor:
         self._streamed_text_in_current_llm_call = False
         self._streamed_reasoning_in_current_llm_call = False
         self._thinking_is_update_in_current_llm_call = False
+        self._known_thinking_blocks.clear()
         self._emitted_tool_call_delta = False
         self._reasoning_deduper.reset()
         self._inline_text_stripper.reset()
@@ -666,6 +670,35 @@ class GraphStreamProcessor:
 
         return []
 
+    def _silent_thinking_events(self, block: dict[str, Any]) -> list[dict[str, Any]]:
+        """Tell clients the model is thinking when it has no text to show yet.
+
+        Claude 5.6 opens a thinking block with empty deltas and sends its
+        whole summary in one piece when the block ends, seconds later; under
+        ``thinking.display: "updates"`` reasoning never carries text at all.
+        Without a sign, that wait looks like a slow provider. The sign is an
+        ordinary ``thinking`` event with empty content, not a new event type:
+        clients already released label the turn "Thinking" on it, while an
+        older CLI prints a diagnostic line for a type it does not know. Once
+        per block: the same model sends another empty delta AFTER the summary,
+        and the signature that closes a block arrives as one with no text.
+        """
+        if block.get("signature") or not self._opens_thinking_block(block):
+            return []
+        return [{"type": "thinking", "content": ""}]
+
+    def _opens_thinking_block(self, block: dict[str, Any]) -> bool:
+        """Note this delta's thinking block; whether it is the block's first."""
+        index = block.get("index")
+        if index in self._known_thinking_blocks:
+            return False
+        self._known_thinking_blocks.add(index)
+        # Thinking between two tool calls of one response: the second call's
+        # arguments need their own ``tool_call_delta``, or clients would read
+        # "Thinking" for as long as they stream.
+        self._emitted_tool_call_delta = False
+        return True
+
     def _stream_content_block_events(
         self,
         block: Any,
@@ -682,13 +715,15 @@ class GraphStreamProcessor:
         block_type = block.get("type")
         if block_type == "thinking":
             text = block.get("thinking", "")
-            if text:
-                self._inline_text_stripper.reset()
-                self._streamed_reasoning_in_current_llm_call = True
-                thinking_event: dict[str, Any] = {"type": "thinking", "content": text}
-                if self._thinking_is_update_in_current_llm_call:
-                    thinking_event["update"] = True
-                return [thinking_event]
+            if not text:
+                return self._silent_thinking_events(block)
+            self._opens_thinking_block(block)
+            self._inline_text_stripper.reset()
+            self._streamed_reasoning_in_current_llm_call = True
+            thinking_event: dict[str, Any] = {"type": "thinking", "content": text}
+            if self._thinking_is_update_in_current_llm_call:
+                thinking_event["update"] = True
+            return [thinking_event]
         elif block_type == "reasoning":
             reasoning_texts = extract_reasoning_text_from_block(block)
             if reasoning_texts:

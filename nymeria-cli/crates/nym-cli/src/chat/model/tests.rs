@@ -1474,6 +1474,25 @@ fn a_reasoning_call_that_is_quiet_is_still_processing() {
 }
 
 #[test]
+fn thinking_with_no_text_yet_reads_thinking_until_something_arrives() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(0));
+    let phase = |chat: &Chat, now: u64| match chat.activity(at(now)) {
+        Activity::Working { phase, .. } => phase,
+        other => panic!("not working: {other:?}"),
+    };
+    chat.turn(
+        wire(json!({"type": "llm_call_started", "reasoning": true, "model": "m"})),
+        at(10),
+    );
+    chat.turn(wire(json!({"type": "thinking", "content": ""})), at(1000));
+    assert_eq!(phase(&chat, 1001), ActivityPhase::Thinking);
+    assert_eq!(phase(&chat, 61_000), ActivityPhase::Thinking);
+    chat.turn(wire(json!({"type": "tool_call_delta"})), at(61_001));
+    assert_eq!(phase(&chat, 61_002), ActivityPhase::Formulating);
+}
+
+#[test]
 fn a_session_at_rest_has_nothing_to_wake_for() {
     let mut chat = ready();
     assert_eq!(chat.deadline(at(0)), None);

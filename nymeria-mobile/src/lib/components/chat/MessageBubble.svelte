@@ -593,6 +593,9 @@
             {@html renderMarkdownStreaming(message.content)}
           </div>
         </div>
+      {:else if isStreaming && message.isThinking}
+        <!-- Thinking with no text to show yet, also after reply text or a tool call -->
+        <ThinkingIndicator />
       {:else if isStreaming && lastStepIsNotResponse}
         <!-- Show activity indicator while streaming (tool calls, thinking) but not during response text -->
         <div class="generating-indicator">

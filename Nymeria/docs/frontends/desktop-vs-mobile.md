@@ -429,7 +429,7 @@ centralized in mobile `app.css`, so component scroll containers only need their
 | `components/common/DirectProviderForm.svelte` | Inline API key and endpoint form with test-before-save | Desktop-only for now |
 | `components/common/StartupOverlay.svelte` | Tauri startup/readiness overlay | Source-checkout dev mode can display local backend startup; release client-only builds normally transition to ready immediately |
 | `components/common/ToggleSwitch.svelte` | Shared desktop switch primitive used by tool, trigger, and MCP management surfaces | Mobile still uses platform-specific switch markup pending a touch-target-focused mobile primitive |
-| `components/chat/AgentActivityIndicator.svelte` | Inline animated phase text for silent assistant phases (`Processing...`, `Thinking...`, `Formulating...`, `Compacting...`, `Processing results...`, `Waiting...`); `Compacting...` shows while the backend is compacting context (`chatStore.isCompacting`); visible response chunks render directly without a separate typing label or cursor | Desktop-only v1; mobile still uses its existing dots/ThinkingIndicator flow |
+| `components/chat/AgentActivityIndicator.svelte` | Inline animated phase text for silent assistant phases (`Processing...`, `Thinking...`, `Formulating...`, `Compacting...`, `Processing results...`, `Waiting...`); `Compacting...` shows while the backend is compacting context (`chatStore.isCompacting`); visible response chunks render directly without a separate typing label or cursor | Desktop-only v1; mobile shows dots, or its `ThinkingIndicator` while the model thinks with no text to show (`isThinking` on the message) |
 | `components/tools/ToolForm.svelte` | Create/edit custom tool form | Desktop-only today |
 | `components/tools/ToolTestPanel.svelte` | Test tool with parameters | Desktop-only today |
 | `stores/backendProcess.svelte.ts` | Tracks Tauri readiness and optional source-checkout managed backend state | Desktop-only; release client-only builds have no local backend process |
@@ -557,12 +557,16 @@ there too.
 
 Desktop currently has an extra presentation-only streaming component,
 `AgentActivityIndicator.svelte`, mounted from `MessageBubble.svelte` when an
-assistant stream is active but no response text is streaming. It derives its
-inline phase text from existing `message.steps`; it does not add SSE events or
-backend state. On desktop, `tool_call_delta` also flushes any pending response
+assistant stream is active but no response text is streaming. Its phase is
+`message.activityPhase`, set as stream events arrive, or read from
+`message.steps` when there is none; `utils/agentActivity.ts` decides what is
+shown. `Thinking...` holds until something else arrives, and a quiet call
+reads `Formulating...` only when `llm_call_started` did not say it reasons. On
+desktop, `tool_call_delta` also flushes any pending response
 or thinking buffer before switching the activity phase to `Formulating...`, so
 pre-tool preamble text is visible before the phase label is shown. Mobile has
-not been replicated yet.
+no phase line: `tool_call_delta` and `llm_call_started` only end its
+`Thinking…` label there.
 
 ### Themes
 

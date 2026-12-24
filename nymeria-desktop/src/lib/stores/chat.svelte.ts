@@ -634,6 +634,27 @@ export function createChatStore() {
       ];
     },
 
+    /**
+     * A model call was sent: record whether it reasons (a quiet one is then
+     * waiting for the model, not writing a tool call unseen), and end the
+     * "Thinking" of a call before it that broke off or came back empty.
+     */
+    startAssistantModelCall(reasoning: boolean) {
+      if (!isLastAssistantStreaming()) return;
+      const lastIndex = messages.length - 1;
+      const lastMessage = messages[lastIndex];
+      messages = [
+        ...messages.slice(0, lastIndex),
+        {
+          ...lastMessage,
+          reasoningCall: reasoning,
+          ...(lastMessage.activityPhase === 'thinking'
+            ? { activityPhase: 'processing' as const, activityUpdatedAt: new Date() }
+            : {})
+        }
+      ];
+    },
+
     setAssistantActivityPhase(phase: AssistantActivityPhase) {
       setLastAssistantActivityPhase(phase);
     },
@@ -714,6 +735,9 @@ export function createChatStore() {
      * deltas build their own visible step, never the collapsed reasoning
      * block (utils/reasoningEffort.ts). The phase is "typing" for one, as
      * for response text: the text is on screen, so no "Thinking" line.
+     *
+     * Empty reasoning (the model is thinking, its text comes later) sets the
+     * phase and adds no step.
      */
     addThinkingStep(content: string, update = false) {
       setLastAssistantActivityPhase(update ? 'typing' : 'thinking');

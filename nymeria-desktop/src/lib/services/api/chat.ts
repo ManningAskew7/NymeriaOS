@@ -593,6 +593,14 @@ export class ChatApi extends CredentialsApi {
     // Handle events with explicit type field (Nymeria API format)
     if (eventType) {
       switch (eventType) {
+        case 'llm_call_started':
+          return {
+            type: 'llm_call_started',
+            data: { reasoning: data.reasoning === true },
+            timestamp: new Date(),
+            threadId
+          };
+
         case 'thinking':
           // `update: true` marks a progress update (a note the model wrote
           // for the user, summarized by the API) under the "updates"

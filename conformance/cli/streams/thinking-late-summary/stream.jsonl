@@ -1,0 +1,26 @@
+{"delay_ms":193,"data":{"type": "turn_started", "turn_id": "00000000000000000000000000000001", "thread_id": "thread-1", "seq": 1}}
+{"delay_ms":499,"data":{"type": "llm_call_started", "model": "claude-opus-5-6", "reasoning": true, "thread_id": "thread-1", "seq": 2}}
+{"delay_ms":1479,"data":{"type": "thinking", "content": "", "thread_id": "thread-1", "seq": 3}}
+{"delay_ms":3625,"data":{"type": "thinking", "content": "I'm checking the constraints on the seating arrangement: Ann is in position 2, the pair D and E must sit next to each other, and I'm testing which remaining positions fit with B staying left of C.\n\nWorking through the remaining placements, I'm finding that with Ann at position 3 the pair D and E can take positions 4 and 5, which leaves B and C to fill 1 and 2 where they sit next to each other, so that case doesn't work. With Ann at position 4 and D and E in 1-2 or 2-3, none of the leftover spots keep B left of C without touching Ann, so that gives zero. Adding the cases up gives a total of 4, assuming \"left of\" can be satisfied in any arrangement.\n\n", "thread_id": "thread-1", "seq": 4}}
+{"delay_ms":1,"data":{"type": "response", "content": "There", "thread_id": "thread-1", "seq": 5}}
+{"delay_ms":1,"data":{"type": "response", "content": " are 4 ", "thread_id": "thread-1", "seq": 6}}
+{"delay_ms":1,"data":{"type": "response", "content": "seatings: B", "thread_id": "thread-1", "seq": 7}}
+{"delay_ms":0,"data":{"type": "response", "content": "\u2011A\u2011", "thread_id": "thread-1", "seq": 8}}
+{"delay_ms":1,"data":{"type": "response", "content": "C can't be ad", "thread_id": "thread-1", "seq": 9}}
+{"delay_ms":1,"data":{"type": "response", "content": "jacent, le", "thread_id": "thread-1", "seq": 10}}
+{"delay_ms":1,"data":{"type": "response", "content": "aving BADE", "thread_id": "thread-1", "seq": 11}}
+{"delay_ms":1,"data":{"type": "response", "content": "C, BAE", "thread_id": "thread-1", "seq": 12}}
+{"delay_ms":0,"data":{"type": "response", "content": "DC, DE", "thread_id": "thread-1", "seq": 13}}
+{"delay_ms":1,"data":{"type": "response", "content": "ABC and ED", "thread_id": "thread-1", "seq": 14}}
+{"delay_ms":1,"data":{"type": "response", "content": "ABC. Running", "thread_id": "thread-1", "seq": 15}}
+{"delay_ms":1,"data":{"type": "response", "content": " the command now.", "thread_id": "thread-1", "seq": 16}}
+{"delay_ms":1,"data":{"type": "tool_call_delta", "thread_id": "thread-1", "seq": 17}}
+{"delay_ms":3,"data":{"total_tokens": 33637, "context_limit": 1000000, "usage_percentage": 3.4, "compact_trigger_tokens": 200000, "context_management": "auto_compact", "model": "claude-opus-5-6", "type": "context_usage", "thread_id": "thread-1", "seq": 18}}
+{"delay_ms":14,"data":{"type": "tool_call", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "args": {"command": "echo conformance"}, "started_at": "2000-01-01T00:00:00.000000+00:00", "timeout_seconds": 300, "thread_id": "thread-1", "seq": 19}}
+{"delay_ms":85,"data":{"type": "tool_result", "id": "00000000-0000-0000-0000-000000000001", "name": "bash_execute", "result": "conformance", "started_at": "2000-01-01T00:00:00.000000+00:00", "duration_ms": 84, "thread_id": "thread-1", "seq": 20}}
+{"delay_ms":32,"data":{"type": "llm_call_started", "model": "claude-opus-5-6", "reasoning": true, "thread_id": "thread-1", "seq": 21}}
+{"delay_ms":2222,"data":{"type": "thinking", "content": "I'm checking the arrangement: D and E sit in positions 1 and 2, then A, B, and C fill 3 through 5, giving DEABC or EDABC. Both fit, so the answer is confirmed as exact.\n\n", "thread_id": "thread-1", "seq": 22}}
+{"delay_ms":0,"data":{"type": "response", "content": "The command printed con", "thread_id": "thread-1", "seq": 23}}
+{"delay_ms":0,"data":{"type": "response", "content": "formance.", "thread_id": "thread-1", "seq": 24}}
+{"delay_ms":7,"data":{"total_tokens": 34095, "context_limit": 1000000, "usage_percentage": 3.4, "compact_trigger_tokens": 200000, "context_management": "auto_compact", "model": "claude-opus-5-6", "type": "context_usage", "thread_id": "thread-1", "seq": 25}}
+{"delay_ms":15,"data":{"type": "done", "context_stats": {"thread_id": "thread-1", "model": "claude-opus-5-6", "total_tokens": 34095, "input_tokens": 67732, "output_tokens": 500, "turn_recorded": true, "turn_llm_seconds": 7.367, "tokens_per_second": 67.9, "cumulative_tokens": 68232, "context_limit": 1000000, "usage_percentage": 3.4, "compaction_count": 0, "compact_trigger_tokens": 200000, "last_compaction": null, "context_management": "auto_compact", "cost_usd_last": null, "cost_usd_cumulative": 0.0, "cost_unavailable": true}, "model": "claude-opus-5-6", "thread_id": "thread-1", "seq": 26}}

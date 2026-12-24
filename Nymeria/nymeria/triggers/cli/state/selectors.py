@@ -106,11 +106,12 @@ def select_activity_phase(
       (tool-call arguments stream under ``processing``, since only the
       first delta per call reaches the client). When the
       ``llm_call_started`` flag says the call has reasoning enabled, that
-      hypothesis is false (thinking streams visibly when it starts), so
+      hypothesis is false (the server says when thinking starts), so
       quiet is genuine waiting (the provider's prompt-processing TTFT,
       measured 3-8s+ on large contexts) and the honest "Processing..."
       holds for the whole window; ``thinking`` appears ONLY on real
-      thinking deltas. Once set it is deliberately sticky against TIME:
+      ``thinking`` events (one with no text says the model is thinking and
+      its summary comes later). Once set it is deliberately sticky against TIME:
       it must hold through delta gaps (summarizer pauses, provider
       hiccups) instead of flapping back to a guess; it ends on EVIDENCE
       instead (the reducer stores ``formulating`` on the

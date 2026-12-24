@@ -306,7 +306,7 @@
   let showActivityAfterResponse = $derived(
     isStreaming &&
     lastStepIsResponse &&
-    message.activityPhase === 'formulating'
+    (message.activityPhase === 'formulating' || message.activityPhase === 'thinking')
   );
 
   // Check if a step is the last step and actively streaming.
@@ -766,7 +766,7 @@
         <!-- Show activity indicator while streaming tool calls or thinking. -->
         <AgentActivityIndicator {message} />
       {:else if showActivityAfterResponse}
-        <!-- Show activity text only when a response preamble is followed by tool-argument streaming. -->
+        <!-- After reply text, show activity only once the model is writing a tool call or thinking again. -->
         <AgentActivityIndicator {message} />
       {:else if message.content && !hasResponseSteps}
         <!-- Legacy fallback: render message.content only if not already in response steps -->

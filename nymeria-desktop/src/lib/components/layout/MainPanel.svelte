@@ -880,6 +880,10 @@
     syncThreadIdFromEvent(event);
 
     switch (event.type) {
+      case 'llm_call_started':
+        chatStore.startAssistantModelCall((event.data as { reasoning: boolean }).reasoning);
+        break;
+
       case 'thinking': {
         // Add thinking as a step (preserves order with tool calls)
         // Backend sends 'content', but we support 'message' for backwards compatibility
