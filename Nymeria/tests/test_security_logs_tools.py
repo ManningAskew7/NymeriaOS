@@ -1052,7 +1052,9 @@ def test_noise_reads_are_counted_and_named_unless_skipped(vault):
 
 
 def test_a_day_cap_covers_the_rest_of_its_utc_day_and_only_capped_sources(vault):
-    midnight = (NOW - timedelta(hours=26)).replace(hour=0, minute=0, second=0, microsecond=0)
+    # Yesterday, never further back: a day file is read for one day either side
+    # of the window, and these events all land in today's file.
+    midnight = (NOW - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
     trip = midnight + timedelta(hours=1)
     _bulk(vault.data_dir, "alice", [
         {"source": "collector", "kind": "spool_day_cap", "event_time": trip, "summary": "day cap"},
