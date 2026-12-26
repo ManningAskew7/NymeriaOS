@@ -272,9 +272,10 @@ fn a_pipe_a_device_or_a_directory_is_refused_at_once() {
 
 #[tokio::test]
 async fn a_disk_that_stops_answering_is_given_up_on_and_named() {
-    // A hung mount: the work asks about a path and never comes back.
+    // A hung mount: the work asks about a path and never comes back. The
+    // waits leave a busy machine time to start the work.
     let (hold, held) = std::sync::mpsc::channel::<()>();
-    let answer = off_the_loop(Duration::from_millis(150), move |asking| {
+    let answer = off_the_loop(Duration::from_millis(1000), move |asking| {
         asking.about("/mnt/nas/report.pdf");
         let _ = held.recv();
         Ok(())
@@ -286,9 +287,9 @@ async fn a_disk_that_stops_answering_is_given_up_on_and_named() {
     );
     drop(hold);
     // A slow disk that keeps answering is waited for, past the wait.
-    let answer = off_the_loop(Duration::from_millis(150), |asking| {
+    let answer = off_the_loop(Duration::from_millis(1000), |asking| {
         for _ in 0..6 {
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(250));
             asking.answered();
         }
         Ok("read")

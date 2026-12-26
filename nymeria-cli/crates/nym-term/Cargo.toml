@@ -18,7 +18,7 @@ futures-core.workspace = true
 
 # The terminal settings at launch, put back after a handed-out program.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["termios"] }
+rustix = { workspace = true, features = ["event", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 crossterm_winapi.workspace = true

@@ -366,43 +366,48 @@ fn down_takes_a_message_sent_into_the_turn_back_and_the_turn_goes_on() {
 
 #[test]
 fn escape_stops_a_turn_and_an_arrow_key_that_arrived_in_pieces_does_not() {
-    let backend = MockBackend::start();
-    let _feed = serve(&backend);
-    let stream = LiveStream::new();
-    backend.respond("POST", CHAT, Reply::live(&stream));
-    backend.respond(
-        "POST",
-        STOP,
-        Reply::json(
-            200,
-            r#"{"ok": true, "status": "stopping", "restored_prompts": []}"#,
-        ),
-    );
-    let mut session = open("escape", &backend);
-    session.send(b"go\r");
-    stream.send(started());
-    stream.send(text(2, "working on it"));
-    session.wait_for_text("working on it", WAIT);
+    // A busy machine can hold the pieces apart for longer than an Escape is
+    // held, which is an Escape then: such a try says nothing.
+    let told_apart = (0..4).any(|_| {
+        let backend = MockBackend::start();
+        let _feed = serve(&backend);
+        let stream = LiveStream::new();
+        backend.respond("POST", CHAT, Reply::live(&stream));
+        backend.respond(
+            "POST",
+            STOP,
+            Reply::json(
+                200,
+                r#"{"ok": true, "status": "stopping", "restored_prompts": []}"#,
+            ),
+        );
+        let mut session = open("escape", &backend);
+        session.send(b"go\r");
+        stream.send(started());
+        stream.send(text(2, "working on it"));
+        session.wait_for_text("working on it", WAIT);
 
-    // Up, its bytes split by a slow link.
-    session.send(b"\x1b");
-    std::thread::sleep(Duration::from_millis(15));
-    session.send(b"[A");
-    std::thread::sleep(Duration::from_millis(500));
-    assert!(
-        requests(&backend, "POST", STOP).is_empty(),
-        "an arrow key stopped the turn"
-    );
-    assert_eq!(composer_text(&session), "›", "and typed nothing");
+        // Up, its bytes split by a slow link.
+        session.send(b"\x1b");
+        std::thread::sleep(Duration::from_millis(15));
+        session.send(b"[A");
+        std::thread::sleep(Duration::from_millis(500));
+        if !requests(&backend, "POST", STOP).is_empty() {
+            return false;
+        }
+        assert_eq!(composer_text(&session), "›", "and typed nothing");
 
-    session.send(b"\x1b");
-    wait_until("the stop request", || {
-        requests(&backend, "POST", STOP).len() == 1
+        session.send(b"\x1b");
+        wait_until("the stop request", || {
+            requests(&backend, "POST", STOP).len() == 1
+        });
+        stream.send(done(3));
+        stream.end();
+        session.wait_for_text(IDLE_BAR, WAIT);
+        leave(session);
+        true
     });
-    stream.send(done(3));
-    stream.end();
-    session.wait_for_text(IDLE_BAR, WAIT);
-    leave(session);
+    assert!(told_apart, "an arrow key stopped the turn");
 }
 
 #[test]

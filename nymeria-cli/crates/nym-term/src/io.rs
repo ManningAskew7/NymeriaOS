@@ -628,11 +628,21 @@ fn stdin_is_closed() -> bool {
     return false;
 }
 
-/// Whether `input` is a terminal that was closed: its settings cannot be
-/// read any more. Of anything but a terminal they never can (`NOTTY`).
+/// Whether `input` is a terminal that was closed. On Linux its settings
+/// cannot be read any more; of anything but a terminal they never can
+/// (`NOTTY`). macOS goes on answering with them, and says it was hung up only
+/// when polled.
 #[cfg(unix)]
 fn is_closed(input: impl std::os::fd::AsFd) -> bool {
-    rustix::termios::tcgetattr(input).is_err_and(|error| error != rustix::io::Errno::NOTTY)
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    match rustix::termios::tcgetattr(&input) {
+        Err(error) => error != rustix::io::Errno::NOTTY,
+        Ok(_) => {
+            let mut polled = [PollFd::new(&input, PollFlags::IN)];
+            poll(&mut polled, Some(&Timespec::default())).is_ok()
+                && polled[0].revents().contains(PollFlags::HUP)
+        }
+    }
 }
 
 impl<S: Stream<Item = io::Result<Event>> + Unpin> InputStream<S> {
@@ -978,5 +988,8 @@ mod tests {
         assert!(is_closed(&end));
         let file = File::open("/dev/null").expect("open it");
         assert!(!is_closed(file), "no terminal, so none that was closed");
+        let (pipe, writer) = io::pipe().expect("a pipe");
+        drop(writer);
+        assert!(!is_closed(pipe), "a pipe that ended is no closed terminal");
     }
 }
