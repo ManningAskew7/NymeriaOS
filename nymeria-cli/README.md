@@ -2,9 +2,10 @@
 
 `nym` is a terminal chat for Nymeria: one native binary that talks to a
 running backend over HTTP and prints into your terminal's own scrollback, so
-scrolling, selecting and copying work as in any shell. It is an experiment
-beside `nymeria cli` (the Python client), which is still the one that ships:
-there is no release or package of `nym` yet, so you build it from source.
+scrolling, selecting and copying work as in any shell. It replaces
+`nymeria cli` (the Python client), which is retired and no longer
+maintained. There is no release or package of `nym` yet, so you build it from
+source.
 
 ## Quick start
 

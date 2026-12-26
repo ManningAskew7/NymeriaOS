@@ -1,6 +1,17 @@
 # cli/
 
-Interactive terminal CLI for Nymeria.
+> **Retired (2026-12-26): this terminal client is unmaintained.** It still
+> starts and works with the backend it ships with, but it gets no new
+> features and no bug fixes, and new server features may not show in it.
+
+Interactive terminal CLI for Nymeria (`nymeria cli`).
+
+What may still change here: a security fix, whatever keeps the package
+importing and its tests green when shared code moves, and the parts other
+things use. Those are `transport/local_login.py` and `token_helper.py`
+(`nymeria cli-token`, the local sign-in for other terminal clients),
+`completion.py` (`nymeria completion`), and the reducer and one-shot renderer
+the shared corpus in `conformance/cli/` is generated from.
 
 ## Start here
 

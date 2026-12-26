@@ -624,8 +624,9 @@ Callable thread invocations stream supported agent events (including thinking, t
 
 Input interfaces and event-driven adapters that route messages to the agent:
 
-**CLI** (`cli.py`):
-- Interactive terminal interface
+**CLI** (`triggers/cli/`):
+- Interactive terminal interface. Unmaintained: it still works, but gets no new
+  features or fixes
 - Rich formatting for responses
 - Slash-command registry merges local interactive commands with backend global
   command proxies. Local commands include `/clear`, `/exit`,

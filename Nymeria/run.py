@@ -1743,7 +1743,14 @@ Examples:
     subparsers = parser.add_subparsers(dest="command", help="Command to run")
 
     # CLI subcommand
-    cli_parser = subparsers.add_parser("cli", help="Start CLI interface")
+    cli_parser = subparsers.add_parser(
+        "cli",
+        help="Start the terminal client (unmaintained)",
+        description=(
+            "Start the Python terminal client. It is no longer maintained: it "
+            "still works, but gets no new features or fixes."
+        ),
+    )
     cli_parser.add_argument(
         "thread_ref",
         nargs="*",

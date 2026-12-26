@@ -2,8 +2,10 @@
 
 Recorded `POST /chat` event streams and the state a terminal client must reach
 after reading them. The corpus is language-neutral: plain JSON and JSONL files
-that the Python CLI (`Nymeria/nymeria/triggers/cli/`) is tested against today
-and that any other terminal client reads the same way. When two clients reduce
+that the Python CLI (`Nymeria/nymeria/triggers/cli/`) is tested against and that
+any other terminal client reads the same way. That client is retired and
+unmaintained (2026-12-26); its reducer stays the reference the expected files
+are generated from, so it still learns a changed wire key. When two clients reduce
 the same stream to the same projection, they agree on what the user saw.
 
 The Python suite is `Nymeria/tests/test_cli_conformance.py` (replay, hygiene,

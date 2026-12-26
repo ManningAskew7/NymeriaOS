@@ -1,4 +1,4 @@
-"""CLI package for Nymeria — backward-compatible entry point."""
+"""The Python terminal client: retired 2026-12-26, unmaintained (see README.md)."""
 
 from __future__ import annotations
 

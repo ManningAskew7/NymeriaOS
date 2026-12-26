@@ -1,13 +1,16 @@
 # Parity with the Python terminal client
 
-The Rust client runs beside the Python client (`Nymeria/nymeria/triggers/cli/`)
-until it can do everything that client does. This directory is how "everything"
-is judged.
+The Rust client was built beside the Python client
+(`Nymeria/nymeria/triggers/cli/`) until it could do what that client does, and
+this directory is how that was judged. **The Python client was retired on
+2026-12-26, so this register is frozen.** It stays as the record of what
+differs and why, and the code and tests cite it by number. A file here is
+edited when the behavior it describes changes; new behavior needs no file.
 
 - **`deviations/`**: every place the Rust client differs on purpose. One short
   file each: what the Python client does, what the Rust client does, and why.
   A difference without a file here is a parity failure, not a design choice.
-  Set a file's status to `implemented` when the behavior ships with its test.
+  A file's status is `implemented` when the behavior shipped with its test.
 - **`MATRIX.md`**: one row per behavior of the Python client (commands, key
   bindings, event types, flags, status segments, form features), marked
   `same`, `deviation` (with its file), `gap` (with the backlog item that
