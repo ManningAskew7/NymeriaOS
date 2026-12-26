@@ -22,7 +22,7 @@ tokio.workspace = true
 
 # Signals to the pager it runs, and opening an `@file` without blocking.
 [target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["process", "fs"] }
+rustix = { workspace = true, features = ["process", "fs", "system"] }
 
 [dev-dependencies]
 nym-testkit.workspace = true

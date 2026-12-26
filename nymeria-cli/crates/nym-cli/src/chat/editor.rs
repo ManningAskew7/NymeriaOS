@@ -293,10 +293,11 @@ mod tests {
 
     #[test]
     fn the_file_is_private_and_removed_afterwards() {
-        // The "editor" reports the modes it found as the new text.
+        // The "editor" reports the modes it found as the new text: GNU's
+        // `stat`, or else the BSD one (macOS).
         let edited = edit(
             "x",
-            "sh -c 'stat -c \"%a %n\" \"$0\" \"$(dirname \"$0\")\" > \"$0.out\"; mv \"$0.out\" \"$0\"'",
+            "sh -c 'd=\"$(dirname \"$0\")\"; { stat -c \"%a %n\" \"$0\" \"$d\" 2>/dev/null || stat -f \"%Lp %N\" \"$0\" \"$d\"; } > \"$0.out\"; mv \"$0.out\" \"$0\"'",
         )
         .expect("ran");
         let mut lines = edited.lines();

@@ -3,3 +3,8 @@
 # in LF-only files.
 *.cmd text eol=crlf
 *.bat text eol=crlf
+
+# The terminal client's tests compare these byte for byte, and a Windows
+# clone would otherwise turn their line endings into CRLF.
+conformance/** text=auto eol=lf
+nymeria-cli/** text=auto eol=lf

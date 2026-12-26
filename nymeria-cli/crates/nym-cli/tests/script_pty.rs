@@ -81,14 +81,14 @@ fn recorded(home: &Path) -> Vec<Vec<i32>> {
 /// Whether `pid` runs: a zombie, which only waits to be reaped, does not.
 /// Signal 0 sends nothing.
 fn alive(pid: i32) -> bool {
-    let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-        .ok()
-        .and_then(|stat| {
-            stat.rsplit_once(") ")
-                .map(|(_, rest)| rest.starts_with('Z'))
-        })
-        .unwrap_or(false);
-    !zombie && Pid::from_raw(pid).is_some_and(|pid| test_kill_process(pid).is_ok())
+    // `ps`, not `/proc`, which macOS does not have.
+    let zombie = || {
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .is_ok_and(|ps| ps.stdout.trim_ascii_start().starts_with(b"Z"))
+    };
+    Pid::from_raw(pid).is_some_and(|pid| test_kill_process(pid).is_ok()) && !zombie()
 }
 
 /// The shell and child of a run of [`HANGS`] going now.

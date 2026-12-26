@@ -167,16 +167,23 @@ fn host_name() -> String {
     let from_env = ["HOSTNAME", "COMPUTERNAME"]
         .iter()
         .find_map(|name| std::env::var(name).ok());
-    let from_file = || {
-        ["/proc/sys/kernel/hostname", "/etc/hostname"]
-            .iter()
-            .find_map(|path| std::fs::read_to_string(path).ok())
-    };
     from_env
-        .or_else(from_file)
+        .or_else(system_name)
         .map(|name| sanitize(name.trim()).into_owned())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| "unknown-host".to_owned())
+}
+
+#[cfg(unix)]
+fn system_name() -> Option<String> {
+    let name = rustix::system::uname();
+    Some(name.nodename().to_string_lossy().into_owned())
+}
+
+/// Windows always sets `COMPUTERNAME`.
+#[cfg(not(unix))]
+fn system_name() -> Option<String> {
+    None
 }
 
 /// Settles which token a proven login keeps, and keeps it with `keep` (the

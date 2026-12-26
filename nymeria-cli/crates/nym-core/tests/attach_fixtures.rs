@@ -98,10 +98,12 @@ fn an_unreadable_file_is_refused_with_the_reason() {
         .as_array()
         .expect("vectors")
     {
-        let path = Path::new(CWD).join(vector["file_name"].as_str().expect("a name"));
+        // Joined by hand: the vectors use `/`, and `Path::join` writes `\` on
+        // Windows.
+        let path = format!("{CWD}/{}", vector["file_name"].as_str().expect("a name"));
         let reason = vector["reason"].as_str().expect("a reason");
         assert_eq!(
-            attach::unreadable(&path.display().to_string(), reason),
+            attach::unreadable(&path, reason),
             vector["expected"]
                 .as_str()
                 .expect("a text")

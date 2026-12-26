@@ -533,3 +533,17 @@ fn a_rejected_tokens_answer_names_the_address_on_one_line() {
         "{said:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn the_token_label_has_the_systems_own_name() {
+    // Not from a file: macOS has none that holds it, and a shell there
+    // exports no `HOSTNAME`.
+    let name = std::process::Command::new("uname")
+        .arg("-n")
+        .output()
+        .expect("uname");
+    let name = String::from_utf8_lossy(&name.stdout).trim().to_owned();
+    assert!(!name.is_empty());
+    assert_eq!(super::system_name(), Some(name));
+}
