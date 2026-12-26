@@ -3,6 +3,7 @@
     "artifacts": [],
     "context_attached": null,
     "context_stats": {
+      "compact_threshold_mode": "tokens",
       "compact_trigger_tokens": 300000,
       "compaction_count": 0,
       "context_limit": 1000000,
@@ -10,15 +11,15 @@
       "cost_unavailable": true,
       "cost_usd_cumulative": 0.0,
       "cost_usd_last": null,
-      "cumulative_tokens": 47549,
-      "input_tokens": 47535,
+      "cumulative_tokens": 47811,
+      "input_tokens": 47797,
       "last_compaction": null,
       "model": "claude-sonnet-5-5",
       "output_tokens": 14,
       "thread_id": "thread-1",
-      "tokens_per_second": 13.4,
-      "total_tokens": 47535,
-      "turn_llm_seconds": 1.041,
+      "tokens_per_second": 9.6,
+      "total_tokens": 47797,
+      "turn_llm_seconds": 1.464,
       "turn_recorded": true,
       "usage_percentage": 4.8
     },
@@ -27,11 +28,11 @@
     "last_compaction": null,
     "model": "claude-sonnet-5-5",
     "session_usage": {
-      "input": 47535,
+      "input": 47797,
       "output": 14,
       "per_model": {
         "claude-sonnet-5-5": [
-          47535,
+          47797,
           14
         ]
       },
@@ -70,14 +71,14 @@
       "tool_call_count": null
     }
   },
-  "final_digest": "c71916c39c1982e3",
+  "final_digest": "03ee9ee593c18267",
   "line_digests": [
     "72931f92a488e6ba",
     "4db736f11d30d9c0",
     "473ddd0cc50fef13",
     "88dfc3efda4b84a6",
-    "dd7315779a7632cf",
-    "c71916c39c1982e3"
+    "fd20975660c6baad",
+    "03ee9ee593c18267"
   ],
   "projection": 1,
   "start_digest": "72931f92a488e6ba"

@@ -1,14 +1,15 @@
 {
   "actions": [],
   "backend": {
-    "checkout_commit": "9496231f",
+    "checkout_commit": "bae74e7d",
     "version": "0.2.0-beta.8"
   },
   "description": "A one-sentence reply with no tools: the smallest complete holder turn.",
   "id": "plain-reply",
-  "recorded": "2026-12-19",
+  "recorded": "2026-12-26",
   "request": {
     "body": {
+      "client": "cli",
       "message": "Reply with exactly this sentence and nothing else: Hello from the conformance corpus. Do not use any tools.",
       "supports_reclaim_offers": true,
       "thread_id": "thread-1",
