@@ -13,6 +13,9 @@
 #   Source - hackable: git clone plus an editable uv install, so code edits
 #            (yours or the agent's own) apply on the next restart, with git
 #            for diff/branch/revert safety.
+# A fourth, --nym, installs only the terminal client (one ready-made binary),
+# for this machine's backend or one somewhere else:
+#   curl -fsSL https://nymeriaos.com/install.sh | sh -s -- --nym
 #
 # Cautious users: download and read this script before running it, e.g.
 #   curl -fsSL https://nymeriaos.com/install.sh -o install.sh
@@ -21,7 +24,8 @@
 #
 # Overridable via environment variables:
 #   NYMERIA_PYPI_SIMPLE_INDEX_URL Alternative simple index for the Slim install
-#   NYMERIA_INSTALL_MODE          "slim", "full", or "source" (same as the flags)
+#   NYMERIA_INSTALL_MODE          "slim", "full", "source" or "nym" (same as the
+#                                 flags)
 #   NYMERIA_REPO_URL              Git repo for the Source and Full tracks (default:
 #                                 https://github.com/ManningAskew7/NymeriaOS.git)
 #   NYMERIA_SOURCE_DIR            Checkout dir for those tracks (default: ~/NymeriaOS)
@@ -201,6 +205,82 @@ Next steps:
   nymeria init      # guided setup (provider, model, API key)
   nymeria doctor    # verify the install
   nymeria slim      # start the single-process backend
+
+$NYM_HINT
+EOF
+}
+
+# ---------------------------------------------------------------------------
+# Terminal client (a ready-made binary from the newest release that has one)
+# ---------------------------------------------------------------------------
+NYM_RELEASES_API="https://api.github.com/repos/ManningAskew7/NymeriaOS/releases"
+NYM_RELEASES_PAGE="https://github.com/ManningAskew7/NymeriaOS/releases"
+NYM_SOURCE_PAGE="https://github.com/ManningAskew7/NymeriaOS/tree/main/nymeria-cli"
+NYM_HINT="To chat in the terminal, install the terminal client, nym:
+  curl -fsSL https://nymeriaos.com/install.sh | sh -s -- --nym"
+
+nym_target() {  # prints the release target of this machine, or fails
+    case "$OS/$(uname -m 2>/dev/null)" in
+        linux/x86_64|linux/amd64)  echo "x86_64-unknown-linux-musl" ;;
+        linux/aarch64|linux/arm64) echo "aarch64-unknown-linux-musl" ;;
+        macos/x86_64)              echo "x86_64-apple-darwin" ;;
+        macos/arm64)               echo "aarch64-apple-darwin" ;;
+        *) return 1 ;;
+    esac
+}
+
+install_nym() {
+    _target="$(nym_target)" \
+        || die "There is no ready-made nym for this machine ($(uname -sm)). Build it from source: $NYM_SOURCE_PAGE"
+    _archive="nym-$_target.tar.gz"
+    _bindir="$HOME/.local/bin"
+    _new="$_bindir/.nym.new.$$"
+    _tmpdir="$(mktemp -d)" || die "could not create a temporary directory."
+    trap 'rm -rf "$_tmpdir"; rm -f "$_new"' EXIT
+
+    # The releases come newest first; the first one that carries this file is
+    # the one. (GitHub's /releases/latest/ skips the betas.)
+    fetch "$NYM_RELEASES_API?per_page=20" "$_tmpdir/releases.json" \
+        || die "could not read the list of releases. Try again later, or download $_archive from $NYM_RELEASES_PAGE"
+    _url="$(tr ',' '\n' < "$_tmpdir/releases.json" \
+        | sed -n "s|.*\"browser_download_url\": *\"\([^\"]*/$_archive\)\".*|\1|p" \
+        | sed -n 1p)"
+    [ -n "$_url" ] || die "no recent release has $_archive. See $NYM_RELEASES_PAGE"
+
+    info "Downloading $_url ..."
+    fetch "$_url" "$_tmpdir/$_archive" || die "the download failed."
+    fetch "$_url.sha256" "$_tmpdir/$_archive.sha256" || die "the download of the checksum failed."
+    _expected="$(awk 'NR == 1 {print $1}' "$_tmpdir/$_archive.sha256")"
+    [ -n "$_expected" ] || die "the published checksum is empty. Nothing was installed."
+    if verify_sha256 "$_tmpdir/$_archive" "$_expected"; then
+        info "Checksum verified."
+    else
+        _rc=$?
+        [ "$_rc" = "2" ] && die "Cannot verify the download: no sha256sum/shasum/openssl available."
+        die "The download does not match its SHA-256 (expected $_expected). Nothing was installed."
+    fi
+
+    tar -xzf "$_tmpdir/$_archive" -C "$_tmpdir" nym || die "could not unpack $_archive."
+    mkdir -p "$_bindir"
+    # Run it from where it will live before it replaces anything.
+    cp "$_tmpdir/nym" "$_new"
+    chmod 755 "$_new"
+    _version="$("$_new" --version)" || die "the downloaded nym does not run on this machine. Nothing was installed."
+    mv -f "$_new" "$_bindir/nym"
+    info "Installed $_version in $_bindir."
+
+    _found="$(command -v nym 2>/dev/null || true)"
+    if [ -z "$_found" ]; then
+        warn "$_bindir is not on your PATH. Add it, or start the client with: $_bindir/nym"
+    elif [ "$_found" != "$_bindir/nym" ]; then
+        warn "another nym comes first on your PATH: $_found"
+    fi
+    cat <<EOF
+
+Next steps:
+  nym               # start chatting; type /login inside it for a backend
+                    # on another machine
+To update it later, run the same install command again.
 EOF
 }
 
@@ -247,6 +327,8 @@ Next steps:
   nymeria init      # guided setup (provider, model, API key)
   nymeria doctor    # verify the install
   nymeria slim      # start the single-process backend (live code from $SRCDIR)
+
+$NYM_HINT
 
 This track is for hacking on Nymeria, including letting the agent modify its
 own source: the install is editable, so edits under $SRCDIR apply on the next
@@ -322,6 +404,8 @@ Or drive the single container by hand from $SRCDIR/Nymeria:
   docker compose -f docker-compose.single.yml up -d --build
   docker compose -f docker-compose.single.yml exec nymeria-single cat /data/BOOTSTRAP_TOKEN.txt
 
+$NYM_HINT
+
 Update later with:
   git -C "$SRCDIR" pull --ff-only
   docker compose -f docker-compose.single.yml up -d --build   # rebuilds when needed
@@ -335,13 +419,15 @@ usage() {
     cat <<EOF
 NymeriaOS installer
 
-Usage: install.sh [--slim | --full | --source] [--non-interactive] [-h|--help]
+Usage: install.sh [--slim | --full | --source | --nym] [--non-interactive] [-h|--help]
 
   --slim             Install the single-process (uv/SQLite) track.
   --full             Install the Docker track: a source checkout plus Docker,
                      then the wizard runs the container(s) built from it.
   --source           Install from a git checkout (editable; for hacking on
                      Nymeria or letting the agent modify its own source).
+  --nym              Install or update only the terminal client, nym: a
+                     ready-made binary in ~/.local/bin.
   --non-interactive  Do not prompt; defaults to --slim unless another track
                      flag is given.
 
@@ -357,6 +443,7 @@ main() {
             --slim) MODE="slim" ;;
             --full) MODE="full" ;;
             --source) MODE="source" ;;
+            --nym) MODE="nym" ;;
             --non-interactive|-y) INTERACTIVE=0 ;;
             -h|--help) usage; exit 0 ;;
             *) die "unknown option: $1 (see --help)" ;;
@@ -372,6 +459,7 @@ main() {
         slim)   install_slim ;;
         full)   install_full ;;
         source) install_source ;;
+        nym)    install_nym ;;
         *)      die "unknown install mode: $MODE" ;;
     esac
 }

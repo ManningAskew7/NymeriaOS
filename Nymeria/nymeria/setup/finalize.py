@@ -82,6 +82,7 @@ from .voice_catalog import (
     voice_drop_env,
     voice_env_for_state,
 )
+from ..terminal_client import nym_install_command, nym_install_shell, nym_is_installed
 from ..subprocess_env import (
     NETWORK_RUNTIME_PASSTHROUGH,
     package_manager_env_names,
@@ -3630,7 +3631,12 @@ def _start_section(
             items.append(Field("Remove", _install_command(state, "service", "uninstall")))
     else:
         items.append(Field("Backend", _install_command(state, "slim"), style="bold"))
-    items.append(Field("Terminal chat", _install_command(state, "cli")))
+    # `nym` takes the same `--root`, so it finds this install and its token.
+    nym = _install_command(state).replace("nymeria", "nym", 1)
+    items.append(Field("Terminal chat", nym))
+    if not nym_is_installed():
+        items.append(Field("Install nym", nym_install_command()))
+        items.append(Note(f"Run this first{nym_install_shell()}: nym is a program of its own."))
     return section
 
 

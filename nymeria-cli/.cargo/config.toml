@@ -1,0 +1,4 @@
+# Windows: link the C runtime in. Without this nym.exe needs VCRUNTIME140.dll,
+# which a Windows without Visual Studio or its redistributable may not have.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

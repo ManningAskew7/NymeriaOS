@@ -13,11 +13,19 @@
 
         irm https://nymeriaos.com/install.ps1 | iex
 
+    With -Nym it installs only the terminal client, nym (one ready-made
+    binary), for this machine's backend or one somewhere else:
+        & ([scriptblock]::Create((irm https://nymeriaos.com/install.ps1))) -Nym
+
     Cautious users: download and read this script before running it, e.g.
         irm https://nymeriaos.com/install.ps1 -OutFile install.ps1
     (that URL redirects to https://raw.githubusercontent.com/ManningAskew7/NymeriaOS/main/install.ps1)
         notepad install.ps1
         powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+.PARAMETER Nym
+    Install or update only the terminal client, nym, in
+    %USERPROFILE%\.local\bin. Nothing else is installed or asked.
 
 .PARAMETER NonInteractive
     Do not prompt. Skips the setup wizard and the autostart prompt (an
@@ -41,6 +49,7 @@
 
 [CmdletBinding()]
 param(
+    [switch]$Nym,
     [switch]$NonInteractive,
     [switch]$NoAutostart,
     [switch]$Help
@@ -193,6 +202,103 @@ function Show-WheelFailureHelp {
 }
 
 # ---------------------------------------------------------------------------
+# Terminal client (a ready-made binary from the newest release that has one)
+# ---------------------------------------------------------------------------
+$script:NymReleasesApi = 'https://api.github.com/repos/ManningAskew7/NymeriaOS/releases'
+$script:NymReleasesPage = 'https://github.com/ManningAskew7/NymeriaOS/releases'
+$script:NymInstallCommand = '& ([scriptblock]::Create((irm https://nymeriaos.com/install.ps1))) -Nym'
+
+function Install-Nym {
+    # A 32-bit PowerShell on 64-bit Windows names the real one in the second.
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+    $target = switch ($arch) {
+        'AMD64' { 'x86_64-pc-windows-msvc' }
+        'ARM64' { 'aarch64-pc-windows-msvc' }
+        default {
+            Write-Err "There is no ready-made nym for this machine ($arch)."
+            throw 'unsupported-arch'
+        }
+    }
+    $archive = "nym-$target.zip"
+    # The progress bar makes Windows PowerShell's downloads many times slower.
+    $ProgressPreference = 'SilentlyContinue'
+
+    # The releases come newest first; the first one that carries this file is
+    # the one. (GitHub's /releases/latest/ skips the betas.)
+    try {
+        $releases = Invoke-RestMethod -Uri "$($script:NymReleasesApi)?per_page=20" -UseBasicParsing
+    } catch {
+        Write-Err "Could not read the list of releases. Try again later, or download $archive from $($script:NymReleasesPage)"
+        throw
+    }
+    $url = $null
+    foreach ($release in $releases) {
+        $asset = $release.assets | Where-Object { $_.name -eq $archive } | Select-Object -First 1
+        if ($asset) { $url = $asset.browser_download_url; break }
+    }
+    if (-not $url) {
+        Write-Err "No recent release has $archive. See $($script:NymReleasesPage)"
+        throw 'nym-not-released'
+    }
+
+    $work = Join-Path ([IO.Path]::GetTempPath()) "nym-install-$([Guid]::NewGuid().ToString('N'))"
+    $toolBin = Join-Path $env:USERPROFILE '.local\bin'
+    $staged = Join-Path $toolBin 'nym.new.exe'
+    $installed = Join-Path $toolBin 'nym.exe'
+    try {
+        New-Item -ItemType Directory -Path $work | Out-Null
+        Write-Info "Downloading $url ..."
+        $zip = Join-Path $work $archive
+        Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing
+        Invoke-WebRequest -Uri "$url.sha256" -OutFile "$zip.sha256" -UseBasicParsing
+        $expected = ("$(Get-Content "$zip.sha256" -TotalCount 1)" -split '\s+')[0]
+        $actual = (Get-FileHash -Algorithm SHA256 -Path $zip).Hash
+        if ($actual -ne $expected) {
+            Write-Err "The download does not match its SHA-256 (expected $expected). Nothing was installed."
+            throw 'nym-checksum-mismatch'
+        }
+        Write-Info 'Checksum verified.'
+
+        Expand-Archive -Path $zip -DestinationPath $work
+        New-Item -ItemType Directory -Path $toolBin -Force | Out-Null
+        # Run it from where it will live before it replaces anything.
+        Copy-Item (Join-Path $work 'nym.exe') $staged -Force
+        $version = & $staged --version
+        if ($LASTEXITCODE -ne 0) {
+            Write-Err 'The downloaded nym does not run on this machine. Nothing was installed.'
+            throw 'nym-does-not-run'
+        }
+        try {
+            Move-Item $staged $installed -Force
+        } catch {
+            # Windows does not replace a program that is running.
+            Write-Err "Could not replace $installed. Close every running nym and try again."
+            throw
+        }
+        Write-Info "Installed $version in $toolBin."
+    } finally {
+        Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item $staged -Force -ErrorAction SilentlyContinue
+    }
+
+    Add-ToUserPath -Directory $toolBin
+    # What a NEW terminal will start: the saved PATH, system part first. This
+    # session's own PATH already has the new folder in front.
+    $saved = @('Machine', 'User') | ForEach-Object { [Environment]::GetEnvironmentVariable('PATH', $_) }
+    $found = ($saved -join ';') -split ';' | Where-Object { $_ } |
+        ForEach-Object { Join-Path ([Environment]::ExpandEnvironmentVariables($_)) 'nym.exe' } |
+        Where-Object { Test-Path $_ -PathType Leaf -ErrorAction SilentlyContinue } | Select-Object -First 1
+    if ($found -and $found -ne $installed) {
+        Write-Warn "Another nym comes first on your PATH: $found"
+    }
+    Write-Host ''
+    Write-Host 'Next steps:'
+    Write-Host '  nym               # start chatting; type /login inside it for a backend'
+    Write-Host '                    # on another machine'
+    Write-Host 'To update it later, run the same install command again.'
+}
+
+# ---------------------------------------------------------------------------
 # Setup wizard + doctor
 # ---------------------------------------------------------------------------
 function Invoke-Wizard {
@@ -267,6 +373,10 @@ shell.Run """$nymeriaExe"" slim", 0, False
 # ---------------------------------------------------------------------------
 function Main {
     Invoke-Preflight
+    if ($Nym) {
+        Install-Nym
+        return
+    }
     Install-Uv
     Install-Nymeria
     Invoke-Wizard
@@ -281,6 +391,9 @@ function Main {
     Write-Host ''
     Write-Host 'Then open http://localhost:8000 and paste the bootstrap token,'
     Write-Host 'or point the desktop app at http://localhost:8000.'
+    Write-Host ''
+    Write-Host 'To chat in the terminal, install the terminal client, nym:'
+    Write-Host "  $($script:NymInstallCommand)"
 }
 
 Main

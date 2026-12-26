@@ -9,6 +9,11 @@ Ordinary dependencies installed from PyPI or npm are not listed: they are
 resolved at install time from their own registries, not copied into this tree.
 `Nymeria/pyproject.toml` and `nymeria-desktop/package.json` list them.
 
+The ready-made builds of the terminal client (`nym`) do contain their
+dependencies. Each archive carries their license texts in
+`THIRD-PARTY-LICENSES.txt`, which `nymeria-cli/tools/third_party_licenses.py`
+collects at build time.
+
 ---
 
 ## 1. Alpine.js

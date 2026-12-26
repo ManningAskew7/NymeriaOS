@@ -1,13 +1,13 @@
 # Parity matrix: the Python terminal client against `nym`
 
-One row per behavior of the Python client (`Nymeria/nymeria/triggers/cli/`), judged against the Rust client in this directory's crates, as of main at `d3a0b4f7` with milestone 7's second review fixes (`fix(cli-rs): review fixes for refused messages, drafts, the export flag and where a token may go`). The parity gate (`Nymeria/docs/private/plans/rust-cli-port/PLAN.md` section 9.3) is "no `gap` rows".
+One row per behavior of the Python client (`Nymeria/nymeria/triggers/cli/`), judged against the Rust client in this directory's crates, as of main at `d3a0b4f7` with milestone 7's second review fixes (`fix(cli-rs): review fixes for refused messages, drafts, the export flag and where a token may go`). The parity gate (PLAN.md section 9.3) is "no `gap` rows".
 
 - **`same`**: `nym` does it the same way. Evidence is a test (`path::function`, paths under `nymeria-cli/crates/`), a shared fixture under `conformance/cli/`, or "read in code" naming the Rust file where no test exists.
 - **`deviation`**: differs on purpose. `Dnn` is the file in `deviations/` (register: `README.md`).
-- **`gap`**: Python does it and `nym` does not, does it wrongly, or does it differently with no deviation file. The evidence says where it is filed: a backlog number (`Nymeria/docs/private/plans/backlog/`) or `unfiled`. A difference with no deviation file stays a gap until a file records it or the code changes. Where the behavior a row names holds and only a detail differs (wording, the stream a message goes to), the row is `same` and the detail is listed under [Differences with no deviation file](#differences-with-no-deviation-file).
+- **`gap`**: Python does it and `nym` does not, does it wrongly, or does it differently with no deviation file. The evidence says where it is filed: a backlog number or `unfiled`. A difference with no deviation file stays a gap until a file records it or the code changes. Where the behavior a row names holds and only a detail differs (wording, the stream a message goes to), the row is `same` and the detail is listed under [Differences with no deviation file](#differences-with-no-deviation-file).
 - **`dropped`**: deliberately not carried over, with the reason and where the decision is recorded.
 
-Shorthand in the evidence column: "differential" is `nym-core/tests/differential.rs::random_streams_reduce_as_the_python_client_reduces_them` (generated streams reduced by both clients' reducers); "fixture `name`" is a case of `conformance/cli/commands/exchanges.json` (section 5) or a file in `conformance/cli/forms/fixtures/` (section 8); "vector `name`" is a case of `conformance/cli/attachments/parse.json`; `snapshots__*` and `transcript_snapshots__*` are reviewed snapshots in `nym-render/tests/snapshots/`. Python paths are relative to `Nymeria/nymeria/triggers/cli/` unless rooted. The rows were seeded from the four inventories in `Nymeria/docs/private/plans/rust-cli-port/` and checked against the Python code, which won where they disagree (commit `6b5fc20b` made six of the Python client's endpoint wrappers server commands).
+Shorthand in the evidence column: "differential" is `nym-core/tests/differential.rs::random_streams_reduce_as_the_python_client_reduces_them` (generated streams reduced by both clients' reducers); "fixture `name`" is a case of `conformance/cli/commands/exchanges.json` (section 5) or a file in `conformance/cli/forms/fixtures/` (section 8); "vector `name`" is a case of `conformance/cli/attachments/parse.json`; `snapshots__*` and `transcript_snapshots__*` are reviewed snapshots in `nym-render/tests/snapshots/`. Python paths are relative to `Nymeria/nymeria/triggers/cli/` unless rooted. The rows were seeded from four inventories of the Python client and checked against the Python code, which won where they disagree (commit `6b5fc20b` made six of the Python client's endpoint wrappers server commands).
 
 ## Counts
 
@@ -49,7 +49,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | LF07 | `--transport api\|local\|auto`, `--fat`, `--thin` pick the engine | deviation | D65, D19; `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` (`--fat`, `--thin`; `--transport` is refused as unknown, untested) |
 | LF08 | `--keep-db-backend` (fat mode) | dropped | Fat mode is out of scope (D19); PLAN.md 4.14 lists it dropped; `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
 | LF09 | `--renderer rich\|plain\|auto` | dropped | One renderer; PLAN.md 4.14 (dropped) and 13 (renderer paths not ported); unknown to `nym-cli/src/args.rs`, untested |
-| LF10 | `--rich-scroll-region`, `--no-rich-scroll-region` | dropped | No scroll regions (nymeria-cli/CLAUDE.md rule); PLAN.md 4.14; `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
+| LF10 | `--rich-scroll-region`, `--no-rich-scroll-region` | dropped | No scroll regions (a rule of this client); PLAN.md 4.14; `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
 | LF11 | `--api-url URL` beats every other address source | same | `nym-cli/src/config.rs::flags_beat_everything` |
 | LF12 | `--api-key TOKEN` beats every other token source | same | `nym-cli/src/config.rs::flags_beat_everything` |
 | LF13 | `--user-id ID` names the user to act as (default `default`) | same | `nym-cli/src/config.rs::flags_beat_everything`, `nym-cli/src/connect.rs::a_named_user_is_acted_as_and_the_default_one_is_not` (header rule: D45) |
@@ -246,7 +246,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 
 ## 6. Key bindings
 
-Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`ComposerController._build_key_bindings`, 657-842), `repl_runtime.py:2245-2274`, and the prompt_toolkit 3.0.52 defaults the client leaves live. Inventory: `Nymeria/docs/private/plans/rust-cli-port/inventory-rendering-input.md` 4.2 to 4.5.
+Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`ComposerController._build_key_bindings`, 657-842), `repl_runtime.py:2245-2274`, and the prompt_toolkit 3.0.52 defaults the client leaves live. Inventory: rendering and input, 4.2 to 4.5.
 
 | Id | Behavior (Python client) | Status | Evidence |
 | --- | --- | --- | --- |
@@ -759,7 +759,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/input.py` (`parse_composer_submiss
 | TH13 | No enhanced key reporting is asked for | deviation | D15 (kitty flags pushed; decision table in m0-results.md section 6) |
 | TH14 | Output the stream encoding cannot carry is replaced with `?` (capabilities.py:376, app.py:376) | deviation | D163; read in code: `nym-term/src/io.rs` (no test) |
 | TH15 | The terminal caret is placed in the composer (IME input) | same | `nym-term/tests/engine.rs::first_frame_paints_the_live_region_at_the_cursor_and_places_the_caret` |
-| TH16 | Cursor position reports are requested | dropped | m0-results.md section 3 ("No startup cursor seed") and nymeria-cli/CLAUDE.md rules; `nym-term/tests/engine.rs::the_engine_never_enters_the_alternate_screen_enables_the_mouse_or_asks_a_question` |
+| TH16 | Cursor position reports are requested | dropped | m0-results.md section 3 ("No startup cursor seed") and the rules of this client; `nym-term/tests/engine.rs::the_engine_never_enters_the_alternate_screen_enables_the_mouse_or_asks_a_question` |
 | TH17 | Every way out restores the terminal modes | same | `nym-cli/tests/script_pty.rs::every_way_out_kills_the_running_commands_and_restores_the_terminal` (the window title too: `nym-cli/tests/support/mod.rs` `assert_restored`) |
 | TH18 | `/copy` inside GNU screen runs a clipboard program as anywhere else | deviation | D27 (no program runs there unless `NYM_CLIPBOARD=native`: a screen session keeps the environment it started with and may be attached from another machine; the terminal write is refused too, since screen drops OSC 52); `nym-term/src/caps.rs::the_clipboard_route_is_decided_from_the_environment`, `nym-cli/src/chat/clipboard_io.rs::the_setting_and_gnu_screen_decide_when_a_program_goes_first` |
 

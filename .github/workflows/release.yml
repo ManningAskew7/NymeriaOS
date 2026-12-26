@@ -158,11 +158,18 @@ jobs:
           path: nymeria-desktop/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
 
+  # The terminal client (`nym`, nymeria-cli/) for Linux, macOS and Windows.
+  # Its version is one of the manifests the tag check above compares.
+  terminal-client:
+    name: Build terminal client
+    uses: ./.github/workflows/nym-build.yml
+
   github-release:
     name: Upload GitHub Release assets
     needs:
       - python-package
       - windows-desktop
+      - terminal-client
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -185,6 +192,15 @@ jobs:
           name: nymeria-windows-installer
           path: desktop-dist
 
+      # install.sh and install.ps1 find these by name (nym-<target>.tar.gz or
+      # .zip, each with a .sha256): a rename breaks `--nym` for everyone.
+      - name: Download terminal client archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: nym-*
+          merge-multiple: true
+          path: nym-dist
+
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -195,9 +211,9 @@ jobs:
           fi
 
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" Nymeria/dist/*.whl Nymeria/dist/*.tar.gz desktop-dist/*.exe --clobber
+            gh release upload "$GITHUB_REF_NAME" Nymeria/dist/*.whl Nymeria/dist/*.tar.gz desktop-dist/*.exe nym-dist/* --clobber
           else
-            gh release create "$GITHUB_REF_NAME" Nymeria/dist/*.whl Nymeria/dist/*.tar.gz desktop-dist/*.exe "${release_args[@]}"
+            gh release create "$GITHUB_REF_NAME" Nymeria/dist/*.whl Nymeria/dist/*.tar.gz desktop-dist/*.exe nym-dist/* "${release_args[@]}"
           fi
 
   private-python-index:

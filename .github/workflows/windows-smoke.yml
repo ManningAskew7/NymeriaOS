@@ -71,7 +71,7 @@ jobs:
       - name: Run hermetic file/storage/env tests
         env:
           PYTHONPATH: Nymeria
-        run: python -m pytest Nymeria/tests/test_subprocess_env.py Nymeria/tests/test_storage_paths.py Nymeria/tests/test_file_edit_tool.py Nymeria/tests/test_file_read_extraction.py -q
+        run: python -m pytest Nymeria/tests/test_subprocess_env.py Nymeria/tests/test_storage_paths.py Nymeria/tests/test_file_edit_tool.py Nymeria/tests/test_file_read_extraction.py Nymeria/tests/test_install_nym.py -q
 
       - name: Run command-guard tests
         env:

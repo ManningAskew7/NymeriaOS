@@ -66,6 +66,47 @@ def _write_fixture(root: Path, version: str = "0.1.0") -> None:
         ),
         encoding="utf-8",
     )
+    (root / "nymeria-cli").mkdir()
+    (root / "nymeria-cli" / "Cargo.toml").write_text(
+        "\n".join(
+            [
+                "[workspace]",
+                'members = ["crates/*"]',
+                "",
+                "[workspace.package]",
+                f'version = "{version}"',
+                'rust-version = "1.100"',
+                "",
+                "[workspace.dependencies]",
+                'clap = { version = "=4.6.10" }',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (root / "nymeria-cli" / "Cargo.lock").write_text(
+        "\n".join(
+            [
+                "[[package]]",
+                'name = "nym-cli"',
+                f'version = "{version}"',
+                "dependencies = [",
+                ' "nym-core",',
+                "]",
+                "",
+                "[[package]]",
+                'name = "nym-core"',
+                f'version = "{version}"',
+                "",
+                "[[package]]",
+                'name = "nym-other"',  # someone else's crate of that name
+                'version = "7.7.7"',
+                'source = "registry+https://github.com/rust-lang/crates.io-index"',
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
 
 
 def test_checkout_version_files_are_synced() -> None:
@@ -75,7 +116,7 @@ def test_checkout_version_files_are_synced() -> None:
     # version here breaks on every release bump (it did on the
     # 0.1.0 -> 0.1.0-beta.1 bump) while adding no safety beyond the
     # release workflow's own `sync_versions.py --check --tag` gate. What
-    # this test pins is that all five manifests agree.
+    # this test pins is that every manifest agrees.
     assert re.fullmatch(r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", version)
     assert set(versions.values()) == {version}
 
@@ -91,6 +132,30 @@ def test_set_version_updates_all_manifests(tmp_path: Path) -> None:
     assert 'serde = { version = "1", features = ["derive"] }' in (
         tmp_path / "nymeria-desktop" / "src-tauri" / "Cargo.toml"
     ).read_text(encoding="utf-8")
+
+
+def test_set_version_moves_every_crate_of_the_terminal_client(tmp_path: Path) -> None:
+    _write_fixture(tmp_path)
+    sync_versions.update_versions("0.2.0-beta.1", tmp_path)
+
+    manifest = (tmp_path / "nymeria-cli" / "Cargo.toml").read_text(encoding="utf-8")
+    assert '[workspace.package]\nversion = "0.2.0-beta.1"\nrust-version = "1.100"' in manifest
+    assert 'clap = { version = "=4.6.10" }' in manifest
+    lock = (tmp_path / "nymeria-cli" / "Cargo.lock").read_text(encoding="utf-8")
+    assert lock.count('version = "0.2.0-beta.1"') == 2
+    assert 'name = "nym-other"\nversion = "7.7.7"' in lock
+
+
+def test_a_terminal_client_crate_left_behind_is_out_of_sync(tmp_path: Path) -> None:
+    _write_fixture(tmp_path)
+    path = tmp_path / "nymeria-cli" / "Cargo.lock"
+    lock = path.read_text(encoding="utf-8")
+    path.write_text(
+        lock.replace('name = "nym-core"\nversion = "0.1.0"', 'name = "nym-core"\nversion = "0.0.9"'),
+        encoding="utf-8",
+    )
+    with pytest.raises(sync_versions.VersionManagementError, match="0.0.9, 0.1.0"):
+        sync_versions.ensure_versions_synced(tmp_path)
 
 
 def test_find_package_version_line_locates_version_in_package_section() -> None:

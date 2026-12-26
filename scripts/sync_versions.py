@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Synchronize release versions across Nymeria backend and desktop manifests."""
+"""Synchronize release versions across the backend, desktop and terminal client manifests."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ VERSION_FILES = {
     "desktop Cargo": Path("nymeria-desktop/src-tauri/Cargo.toml"),
     "desktop Tauri": Path("nymeria-desktop/src-tauri/tauri.conf.json"),
     "desktop Cargo lock": Path("nymeria-desktop/src-tauri/Cargo.lock"),
+    "terminal client Cargo": Path("nymeria-cli/Cargo.toml"),
+    "terminal client Cargo lock": Path("nymeria-cli/Cargo.lock"),
 }
 
 
@@ -62,7 +64,7 @@ def _read_text(root: Path, path: Path) -> str:
 
 
 def _write_text(root: Path, path: Path, text: str) -> None:
-    (root / path).write_text(text, encoding="utf-8")
+    (root / path).write_text(text, encoding="utf-8", newline="\n")
 
 
 def _read_json(root: Path, path: Path) -> dict[str, object]:
@@ -109,42 +111,44 @@ def _update_json_version(root: Path, path: Path, version: str) -> None:
 _TOML_PACKAGE_VERSION_RE = re.compile(r'^version\s*=\s*"([^"]+)"\s*$')
 
 
-def _find_package_version_line(lines: list[str]) -> int | None:
-    """Index of the ``version = "..."`` line in the ``[package]`` section.
+def _find_package_version_line(lines: list[str], section: str = "[package]") -> int | None:
+    """Index of the ``version = "..."`` line in ``section``.
 
-    Returns None if there is no ``[package]`` section or it has no version line
+    Returns None if there is no such section or it has no version line
     before the next ``[`` section header. Lines are stripped for matching, so
     callers may pass either ``splitlines()`` or ``splitlines(keepends=True)``
     output (the indices line up either way).
     """
-    in_package = False
+    in_section = False
     for index, line in enumerate(lines):
         stripped = line.strip()
-        if stripped == "[package]":
-            in_package = True
+        if stripped == section:
+            in_section = True
             continue
-        if in_package and stripped.startswith("["):
+        if in_section and stripped.startswith("["):
             return None
-        if in_package and _TOML_PACKAGE_VERSION_RE.match(stripped):
+        if in_section and _TOML_PACKAGE_VERSION_RE.match(stripped):
             return index
     return None
 
 
-def _read_package_version_from_toml(text: str, label: str) -> str:
+def _read_package_version_from_toml(text: str, label: str, section: str = "[package]") -> str:
     lines = text.splitlines()
-    index = _find_package_version_line(lines)
+    index = _find_package_version_line(lines, section)
     if index is None:
-        raise VersionManagementError(f"could not find [package] version in {label}")
+        raise VersionManagementError(f"could not find {section} version in {label}")
     match = _TOML_PACKAGE_VERSION_RE.match(lines[index].strip())
     assert match is not None  # guaranteed by _find_package_version_line
     return match.group(1)
 
 
-def _replace_package_version_in_toml(text: str, version: str, label: str) -> str:
+def _replace_package_version_in_toml(
+    text: str, version: str, label: str, section: str = "[package]"
+) -> str:
     lines = text.splitlines(keepends=True)
-    index = _find_package_version_line(lines)
+    index = _find_package_version_line(lines, section)
     if index is None:
-        raise VersionManagementError(f"could not update [package] version in {label}")
+        raise VersionManagementError(f"could not update {section} version in {label}")
     lines[index] = re.sub(r'"[^"]+"', f'"{version}"', lines[index], count=1)
     return "".join(lines)
 
@@ -169,6 +173,30 @@ def _replace_cargo_lock_version(text: str, version: str) -> str:
     return updated
 
 
+# The terminal client is a workspace: its crates share one version, and the
+# lockfile repeats it once per crate. A crate of the workspace has no `source`
+# line; one from a registry has it right after the version.
+_CLIENT_SECTION = "[workspace.package]"
+_CLIENT_LOCK_RE = re.compile(
+    r'(?m)(^\[\[package\]\]\nname = "nym-[a-z]+"\nversion = ")([^"]+)("\n)(?!source = )'
+)
+
+
+def _read_client_lock_version(text: str) -> str:
+    found = sorted({match.group(2) for match in _CLIENT_LOCK_RE.finditer(text)})
+    if not found:
+        raise VersionManagementError("could not find the nym crates in nymeria-cli/Cargo.lock")
+    # More than one means a crate was left behind: joined, it equals no version.
+    return ", ".join(found)
+
+
+def _replace_client_lock_version(text: str, version: str) -> str:
+    updated, count = _CLIENT_LOCK_RE.subn(rf"\g<1>{version}\g<3>", text)
+    if not count:
+        raise VersionManagementError("could not update the nym crates in nymeria-cli/Cargo.lock")
+    return updated
+
+
 def read_versions(root: Path | None = None) -> dict[str, str]:
     root = root or default_root()
     backend_text = _read_text(root, VERSION_FILES["backend"])
@@ -181,6 +209,14 @@ def read_versions(root: Path | None = None) -> dict[str, str]:
         "desktop Cargo": _read_package_version_from_toml(cargo_text, "Cargo.toml"),
         "desktop Tauri": _read_json_version(root, VERSION_FILES["desktop Tauri"]),
         "desktop Cargo lock": _read_cargo_lock_version(cargo_lock_text),
+        "terminal client Cargo": _read_package_version_from_toml(
+            _read_text(root, VERSION_FILES["terminal client Cargo"]),
+            "nymeria-cli/Cargo.toml",
+            _CLIENT_SECTION,
+        ),
+        "terminal client Cargo lock": _read_client_lock_version(
+            _read_text(root, VERSION_FILES["terminal client Cargo lock"])
+        ),
     }
 
 
@@ -208,6 +244,21 @@ def update_versions(version: str, root: Path | None = None) -> None:
         root,
         cargo_lock_path,
         _replace_cargo_lock_version(_read_text(root, cargo_lock_path), version),
+    )
+
+    client_path = VERSION_FILES["terminal client Cargo"]
+    client_lock_path = VERSION_FILES["terminal client Cargo lock"]
+    _write_text(
+        root,
+        client_path,
+        _replace_package_version_in_toml(
+            _read_text(root, client_path), version, "nymeria-cli/Cargo.toml", _CLIENT_SECTION
+        ),
+    )
+    _write_text(
+        root,
+        client_lock_path,
+        _replace_client_lock_version(_read_text(root, client_lock_path), version),
     )
 
 

@@ -773,6 +773,33 @@ def test_a_start_that_never_reaches_the_repl_leaves_the_title_alone(
     assert repl.title_controls_made == 0
 
 
+@pytest.mark.parametrize("renderer", ["plain", "rich"])
+@pytest.mark.parametrize(
+    ("platform", "words"),
+    [
+        ("linux", "Install it with: curl -fsSL https://nymeriaos.com/install.sh | sh -s -- --nym"),
+        ("darwin", "Install it with: curl -fsSL https://nymeriaos.com/install.sh | sh -s -- --nym"),
+        ("win32", "Install it in PowerShell with: & ([scriptblock]::Create((irm https://nymeriaos.com/install.ps1))) -Nym"),
+    ],
+)
+def test_the_retired_notice_gives_the_install_command_until_nym_is_here(
+    capsys, monkeypatch: pytest.MonkeyPatch, renderer: str, platform: str, words: str
+) -> None:
+    # Whole and on one line, brackets included: it is there to be copied.
+    monkeypatch.setattr("nymeria.terminal_client.sys.platform", platform)
+    monkeypatch.setattr("nymeria.terminal_client.shutil.which", lambda _name: None)
+    repl = Repl(monkeypatch)
+    repl.app._render_retired_notice(FakeTerminalCapabilities(renderer=renderer))
+    captured = capsys.readouterr()
+    assert f"{words}\n" in captured.out + captured.err
+
+    monkeypatch.setattr("nymeria.terminal_client.shutil.which", lambda _name: "/bin/nym")
+    repl.app._render_retired_notice(FakeTerminalCapabilities(renderer=renderer))
+    captured = capsys.readouterr()
+    assert "Install" not in captured.out + captured.err
+    assert "Use nym" in " ".join((captured.out + captured.err).split())
+
+
 def test_an_interactive_start_says_the_client_is_retired_and_names_nym(
     capsys, monkeypatch: pytest.MonkeyPatch
 ) -> None:

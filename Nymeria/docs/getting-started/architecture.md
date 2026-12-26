@@ -626,7 +626,8 @@ Input interfaces and event-driven adapters that route messages to the agent:
 
 **CLI** (`triggers/cli/`):
 - Interactive terminal interface. Retired: it still works, but gets no new
-  features or fixes; `nym`, the new terminal client, replaces it
+  features or fixes; `nym`, the new terminal client, replaces it (install:
+  [Quick start](QUICKSTART.md#terminal-client); source: `nymeria-cli/`)
 - Rich formatting for responses
 - Slash-command registry merges local interactive commands with backend global
   command proxies. Local commands include `/clear`, `/exit`,

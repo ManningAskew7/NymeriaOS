@@ -890,8 +890,9 @@ the top). Other hosting shapes accept the flag and ignore it with a note. CLIPro
 routing is deferred and is not part of `nymeria init` in this phase; use a direct
 provider API key.
 
-On finish, the wizard prints how to connect: the `nymeria cli` start command
-and the backend URL always print, and the freshly minted account token value
+On finish, the wizard prints how to connect: how to start the terminal
+client (or to install it, when `nym` is not on this machine) and the backend
+URL always print, and the freshly minted account token value
 prints too when enabled. A near-final toggle controls this (default on in the
 interactive wizard); headless runs default to hiding the token so it never
 lands in captured stdout, and `--print-creds` / `--no-print-creds` overrides it

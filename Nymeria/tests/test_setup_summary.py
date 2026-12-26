@@ -111,7 +111,7 @@ def test_a_fresh_install_ends_on_one_card_with_everything_once(monkeypatch, tmp_
     flat = _flat(card)
     assert "Web UI http://localhost:8000" in flat
     for label, command in (
-        ("Backend", "slim"), ("Terminal chat", "cli"), ("Show again", "info"),
+        ("Backend", "slim"), ("Show again", "info"),
         ("Re-run setup", "init"), ("Health check", "doctor"),
     ):
         assert f"{label} {finalize_mod._nymeria_command(command, root=root)}" in flat, label
@@ -279,8 +279,21 @@ def test_every_command_names_the_root_a_bare_command_would_miss(tmp_path, monkey
     root = tmp_path / "elsewhere"
     text = _summary_text(WizardState(hosting=HostingOption.LOCAL, root=root), tmp_path)
     quoted = finalize_mod._shell_arg(str(root))
-    for command in ("slim", "cli", "info", "init", "doctor", "telegram-bot"):
+    for command in ("slim", "info", "init", "doctor", "telegram-bot"):
         assert f"nymeria --root {quoted} {command}" in text, command
+
+
+@pytest.mark.parametrize("installed", [True, False])
+def test_the_card_offers_nym_for_terminal_chat(monkeypatch, tmp_path, installed):
+    monkeypatch.setattr(finalize_mod, "nym_is_installed", lambda: installed)
+    text = _summary_text(WizardState(hosting=HostingOption.LOCAL, root=tmp_path), tmp_path)
+    lines = [line.strip() for line in text.splitlines()]
+    # It reaches THIS install: the port and the token are that root's.
+    quoted = finalize_mod._shell_arg(str(tmp_path))
+    assert f"Terminal chat: nym --root {quoted}" in lines
+    install = f"Install nym: {finalize_mod.nym_install_command()}"
+    assert (install in lines) is not installed
+    assert "nymeria cli" not in text
 
 
 def test_a_reconfigure_says_setup_was_updated(tmp_path):
@@ -517,7 +530,7 @@ def test_a_real_card_keeps_every_command_on_one_line(monkeypatch, tmp_path, caps
     capsys.readouterr()
     _rc, out = _info(root, monkeypatch=monkeypatch, width=width)
     lines = out.splitlines()
-    for command in ("slim", "cli", "info", "init", "doctor", "telegram-bot"):
+    for command in ("slim", "info", "init", "doctor", "telegram-bot"):
         expected = finalize_mod._nymeria_command(command, root=root)
         assert any(expected in line for line in lines), command
 

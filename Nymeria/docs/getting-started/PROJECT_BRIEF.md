@@ -144,7 +144,7 @@ FastAPI service exposes:
 
 Interactive local terminal interface for chat and operations. Retired: it still
 works, but gets no new features or fixes. `nym`, the new terminal client,
-replaces it.
+replaces it (install: [Quick start](QUICKSTART.md#terminal-client)).
 
 ### Worker (`run.py worker`)
 

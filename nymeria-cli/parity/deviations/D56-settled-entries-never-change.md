@@ -24,4 +24,4 @@ Python keeps one message where the Rust client has two: the late reply's steps f
 
 ## Why
 
-Scrollback cannot be rewritten (PLAN.md 4.3): a renderer commits settled entries for good and keeps only the rest live, without comparing transcripts after every event. Output after a turn's end belongs to a later turn (a background turn attaching, D06), not to the finished reply.
+Scrollback cannot be rewritten: a renderer commits settled entries for good and keeps only the rest live, without comparing transcripts after every event. Output after a turn's end belongs to a later turn (a background turn attaching, D06), not to the finished reply.

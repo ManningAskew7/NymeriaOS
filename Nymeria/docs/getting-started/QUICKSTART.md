@@ -44,7 +44,8 @@ Docker, so the script clones the repository and builds the images locally, and
 it can install Docker for you on Linux), or **Source** (hackable: a git checkout
 with an editable install, for working on Nymeria or letting the agent modify its
 own source). Non-interactive use: `... | sh -s -- --slim`, `--full`, or
-`--source`. Cautious users can download and read the script first:
+`--source`. `--nym` installs only [the terminal client](#terminal-client).
+Cautious users can download and read the script first:
 
 ```bash
 curl -fsSL https://nymeriaos.com/install.sh -o install.sh
@@ -54,6 +55,30 @@ The short URLs redirect to the scripts in the public repository,
 `https://raw.githubusercontent.com/ManningAskew7/NymeriaOS/main/install.sh`
 and `install.ps1` beside it; fetch those directly if you would rather not go
 through the redirect.
+
+### Terminal client
+
+`nym` is the terminal chat: one native binary for Linux, macOS and Windows. It
+works with a backend on the same machine or on another one, and is installed on
+its own:
+
+```bash
+curl -fsSL https://nymeriaos.com/install.sh | sh -s -- --nym
+```
+
+On Windows, in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://nymeriaos.com/install.ps1))) -Nym
+```
+
+The script downloads the build for your machine from the newest
+[release](https://github.com/ManningAskew7/NymeriaOS/releases) that has one,
+checks it against its published SHA-256, and puts it in `~/.local/bin`. Run the
+same command again to update; `nymeria upgrade` does not touch it. Then start
+`nym`. With a backend installed on the same machine it signs itself in; for
+another one, type `/login https://your.backend` inside it. The full guide is
+[`nymeria-cli/README.md`](https://github.com/ManningAskew7/NymeriaOS/blob/main/nymeria-cli/README.md).
 
 ### Manual install: the Stable channel
 
@@ -536,7 +561,7 @@ Make sure you've set the API key for your chosen provider in your environment fi
 
 - Read the full documentation in `docs/`
 - Customize Nymeria's personality in `nymeria/config/soul.md`
-- Explore other entry points like `python3 run.py cli` (the old terminal client, retired in favor of `nym`), `python3 run.py worker`, or `python3 run.py mcp`
+- Explore other entry points like `python3 run.py cli` (the old terminal client, retired in favor of [`nym`](#terminal-client)), `python3 run.py worker`, or `python3 run.py mcp`
 - Run as foreground gateway: `python3 run.py service run`
 - Install the slim backend as a background service (starts at boot/login, restarts on crash): `python3 run.py service install`; manage it with `python3 run.py service status|restart|uninstall` (or the `nymeria service ...` console script)
 - Enable tab completion: `python3 run.py completion bash >> ~/.bashrc && source ~/.bashrc` (also supports `zsh` and `fish`)

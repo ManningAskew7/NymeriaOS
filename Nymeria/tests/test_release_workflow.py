@@ -7,6 +7,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
+NYM_BUILD_WORKFLOW = ROOT / ".github" / "workflows" / "nym-build.yml"
 DESKTOP_PACKAGE_JSON = ROOT / "nymeria-desktop" / "package.json"
 DESKTOP_CARGO_LOCK = ROOT / "nymeria-desktop" / "src-tauri" / "Cargo.lock"
 TAURI_CONFIG = ROOT / "nymeria-desktop" / "src-tauri" / "tauri.conf.json"
@@ -201,7 +202,7 @@ def test_release_workflow_uploads_dist_files_to_github_release() -> None:
     release_job = jobs["github-release"]
     commands = _run_commands(release_job)
 
-    assert release_job["needs"] == ["python-package", "windows-desktop"]
+    assert release_job["needs"] == ["python-package", "windows-desktop", "terminal-client"]
     assert release_job["permissions"]["contents"] == "write"
     assert any(
         step.get("uses", "").startswith("actions/download-artifact@")
@@ -216,6 +217,60 @@ def test_release_workflow_uploads_dist_files_to_github_release() -> None:
     assert any("gh release upload" in command for command in commands)
     assert any("gh release create" in command for command in commands)
     assert any("desktop-dist/*.exe" in command for command in commands)
+
+
+# What install.sh and install.ps1 can ask for, by the name they build.
+NYM_ARCHIVES = {
+    "nym-x86_64-unknown-linux-musl.tar.gz",
+    "nym-aarch64-unknown-linux-musl.tar.gz",
+    "nym-x86_64-apple-darwin.tar.gz",
+    "nym-aarch64-apple-darwin.tar.gz",
+    "nym-x86_64-pc-windows-msvc.zip",
+    "nym-aarch64-pc-windows-msvc.zip",
+}
+
+
+def _nym_build() -> dict:
+    return yaml.safe_load(NYM_BUILD_WORKFLOW.read_text(encoding="utf-8"))
+
+
+def test_release_attaches_the_terminal_client_archives() -> None:
+    jobs = _load_release_workflow()["jobs"]
+    assert jobs["terminal-client"]["uses"] == "./.github/workflows/nym-build.yml"
+    # PyYAML reads the bare key `on` as True.
+    assert "workflow_call" in _nym_build()[True]
+
+    release_job = jobs["github-release"]
+    download = next(
+        step["with"] for step in release_job["steps"] if step.get("with", {}).get("pattern")
+    )
+    assert download == {"pattern": "nym-*", "merge-multiple": True, "path": "nym-dist"}
+    publish = [c for c in _run_commands(release_job) if "gh release" in c]
+    assert publish and publish[0].count("nym-dist/*") == 2, "both create and upload attach them"
+
+
+def test_the_build_makes_every_archive_the_installers_ask_for() -> None:
+    build = _nym_build()["jobs"]["build"]
+    targets = {entry["target"] for entry in build["strategy"]["matrix"]["include"]}
+    built = {f"nym-{t}.zip" if "windows" in t else f"nym-{t}.tar.gz" for t in targets}
+    assert built == NYM_ARCHIVES
+    scripts = "\n".join(step.get("run", "") for step in build["steps"])
+    assert "dist/nym-${{ matrix.target }}.tar.gz" in scripts
+    assert "dist/nym-${{ matrix.target }}.zip" in scripts
+
+    installers = (ROOT / "install.sh").read_text(encoding="utf-8") + (
+        ROOT / "install.ps1"
+    ).read_text(encoding="utf-8")
+    for target in targets:
+        assert target in installers, f"no installer asks for {target}"
+
+
+def test_a_called_build_never_shares_the_releases_concurrency_group() -> None:
+    # In a called workflow `github.workflow` is the caller's name ("Release"),
+    # and group names ignore case: the release would wait on itself.
+    group = _nym_build()["concurrency"]["group"]
+    assert "github.workflow" not in group
+    assert group != _load_release_workflow()["concurrency"]["group"]
 
 
 def test_release_workflow_optionally_publishes_to_private_python_index() -> None:

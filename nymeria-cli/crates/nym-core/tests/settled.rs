@@ -1,4 +1,4 @@
-//! What a scrollback renderer builds on (PLAN.md 4.3): which leading
+//! What a scrollback renderer builds on: which leading
 //! entries no later event can change (`Session::settled_len`), what each
 //! event changed (the `TranscriptChange` that `apply` returns), and that
 //! nothing is left streaming behind a compaction or a finished turn.

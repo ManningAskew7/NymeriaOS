@@ -73,12 +73,13 @@ runs BuildKit's Dockerfile check against both `Dockerfile.full` and
 
 The Python package version is defined once in `Nymeria/nymeria/__init__.py`;
 `Nymeria/pyproject.toml` reads that value through setuptools dynamic metadata.
-The desktop release metadata must stay in sync with it:
+The desktop and terminal client metadata must stay in sync with it:
 
 - `nymeria-desktop/package.json`
 - `nymeria-desktop/src-tauri/Cargo.toml`
 - `nymeria-desktop/src-tauri/tauri.conf.json`
 - `nymeria-desktop/src-tauri/Cargo.lock`
+- `nymeria-cli/Cargo.toml` and `nymeria-cli/Cargo.lock`
 
 Check the current checkout before tagging:
 

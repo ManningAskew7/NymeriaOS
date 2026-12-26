@@ -82,6 +82,25 @@ Optional extras install as `uv tool install "nymeriaos[discord]"` (also
 `telegram`, `slack`, `bots`, `postgres`, `redis`, `voice`, `browser`,
 `firebase`, `all`).
 
+## Terminal client
+
+`nym` is the terminal chat: one native binary for Linux, macOS and Windows
+that talks to a backend on this machine or any other. Install or update it
+with:
+
+```bash
+curl -fsSL https://nymeriaos.com/install.sh | sh -s -- --nym
+```
+
+On Windows, in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://nymeriaos.com/install.ps1))) -Nym
+```
+
+Then run `nym`. Its guide is [nymeria-cli/README.md](nymeria-cli/README.md).
+It replaces the older `nymeria cli`, which is no longer maintained.
+
 ## Desktop app
 
 The Windows desktop app is attached to each
@@ -109,6 +128,7 @@ the backend serves.
   [accounts](Nymeria/docs/agent-systems/accounts.md), and the rest of
   [`agent-systems/`](Nymeria/docs/agent-systems/).
 - Clients: [web UI](Nymeria/docs/frontends/web-client.md),
+  [terminal](nymeria-cli/README.md),
   [desktop](Nymeria/docs/frontends/desktop-client-only.md), and the
   [chat-platform bots](Nymeria/docs/chat-apps/).
 - Working on the code: `CLAUDE.md` (the code map, also for coding agents),

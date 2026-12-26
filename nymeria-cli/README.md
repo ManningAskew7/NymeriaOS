@@ -4,16 +4,28 @@
 running backend over HTTP and prints into your terminal's own scrollback, so
 scrolling, selecting and copying work as in any shell. It replaces
 `nymeria cli` (the Python client), which is retired and no longer
-maintained. There is no release or package of `nym` yet, so you build it from
-source.
+maintained. It has the version number of the NymeriaOS release it came with.
 
 ## Quick start
 
+Linux and macOS:
+
 ```bash
-cd nymeria-cli
-cargo install --path crates/nym-cli --locked   # needs Rust (rustup) and a C compiler
-nym                                            # a new thread
-nym -c                                         # the last one
+curl -fsSL https://nymeriaos.com/install.sh | sh -s -- --nym
+```
+
+Windows, in PowerShell:
+
+```powershell
+& ([scriptblock]::Create((irm https://nymeriaos.com/install.ps1))) -Nym
+```
+
+That puts the build for your machine in `~/.local/bin`; the same command
+updates it ([Installing](#installing)). Then:
+
+```bash
+nym        # a new thread
+nym -c     # the last one
 ```
 
 With a backend installed on this machine, `nym` signs itself in. For another
@@ -35,11 +47,11 @@ model; without `thread` it changes the default for every thread**
 
 ## What does not work yet
 
-- **macOS:** never built, never run.
+- **macOS:** new. Built for every release; nobody has used it there yet.
 - **Windows:** new. The basics work in a console; the window closing,
   `/copy`, the editor and the pager have not been tried.
-- **Linux on arm64:** started only under an emulator, never on a real
-  machine.
+- **Windows and Linux on arm64:** new. Built for every release; nobody has used
+  them there yet.
 - **`/model set <id>`** changes the default for every thread. In the Python
   client it changes only the open thread. How it should work here is not
   decided yet.
@@ -514,7 +526,34 @@ segment, cut to 200 characters. One that fails or prints nothing keeps its
 last line. In the line after a turn, the segment is what the command showed
 when the turn ended. An agent that changes the status bar cannot add one.
 
-## Building in detail
+## Installing
+
+The install scripts look for the newest
+[release](https://github.com/ManningAskew7/NymeriaOS/releases) that has a build
+for your machine, check the download against its published SHA-256, run it
+once, and only then put it in `~/.local/bin` (`%USERPROFILE%\.local\bin` on
+Windows). A failed check leaves the `nym` you have untouched. Nothing else is
+installed. To update, run the same command again; on Windows, close `nym`
+first. To remove it, delete the file.
+
+By hand: download `nym-<your platform>.tar.gz` (`.zip` on Windows) and its
+`.sha256` from the release, and put `nym` anywhere on your `PATH`. The
+binaries are not signed: macOS stops one that a browser downloaded
+(`xattr -d com.apple.quarantine nym` lets it run), and Windows may warn. The
+install scripts do not run into this on macOS.
+
+The archive also holds `LICENSE` and the licenses of what `nym` is built with
+(`THIRD-PARTY-LICENSES.txt`, `RUST-LIBRARY-COPYRIGHT.html`).
+
+## Building from source
+
+```bash
+git clone https://github.com/ManningAskew7/NymeriaOS.git
+cd NymeriaOS/nymeria-cli
+cargo install --path crates/nym-cli --locked
+```
+
+It needs:
 
 - **Rust through rustup.** The version is pinned in `rust-toolchain.toml`;
   rustup installs it the first time you build here.
@@ -544,10 +583,10 @@ anywhere on your `PATH`. Use `aarch64-unknown-linux-musl` for 64-bit Arm.
 | Platform | State |
 | --- | --- |
 | Linux, x86_64 | Built and tested: the full test suite runs here, against the real binary in a pseudo-terminal too. The static build was run here as well. |
-| Linux, arm64 | The static build runs under an emulator (`qemu`) on the x86_64 machine: it lists threads and sends a message, and the tests that drive the real binary pass there, all but the one that times the first frame. Never run on an arm64 machine. |
-| macOS (Intel and Apple silicon) | Never built and never run. Linking needs Apple's SDK, so it cannot be built on Linux. |
+| Linux, arm64 | Built and started on an arm64 machine for every release. The tests that drive the real binary pass under an emulator (`qemu`), all but the one that times the first frame. Nobody has used it on an arm64 machine yet. |
+| macOS (Intel and Apple silicon) | Built and started on a Mac for every release, where the test suite runs too. Nobody has used it on a Mac yet. |
 | Windows, x86_64 | Built with the Visual Studio tools and run on Windows 11. Tests drive the real binary in a console there: drawing, typing, pastes, Ctrl+C, resizing and leaving. Closing the window, `clip.exe`, the editor and the pager are written from the documentation and have not been seen working. |
-| Windows, arm64 | Never built and never run. |
+| Windows, arm64 | Built and started on an arm64 machine for every release, where the library tests run. Nobody has used it there yet. |
 
-A manual GitHub workflow (`nym-build.yml`) builds all of them on machines of
-their own; it has not been run yet.
+`.github/workflows/nym-build.yml` builds all six on machines of their own for
+each release.

@@ -2,56 +2,33 @@ name: Terminal client builds
 
 # Builds the Rust terminal client (`nym`, nymeria-cli/) for its six release
 # targets, each on a runner of its own platform and architecture, and keeps
-# one archive and its SHA-256 per target as workflow artifacts. Nothing is
-# released: no tag, no GitHub Release, no package upload, no secret.
-# Publishing is a separate decision.
+# one archive and its SHA-256 per target as workflow artifacts. It publishes
+# nothing itself: release.yml calls it on a version tag and attaches what it
+# built to the GitHub Release. Started by hand, it is a trial build.
 #
-# Manual only: GitHub-hosted runners consume paid minutes for this account
-# (macOS at 10x and Windows at 2x the Linux rate). This file is held out of
-# the public mirror with the client (scripts/publish_prep/paths_to_remove.txt).
+# Never on a push: in a private repository these runners use paid minutes
+# (macOS at 10x and Windows at 2x the Linux rate).
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
+# A name of its own: in a called workflow `github.workflow` is the CALLER's
+# name, so a group built from it would be the release's own group, and the
+# release would wait for itself.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: nym-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # One cheap Linux job decides whether there is a client to build, so the
-  # matrix (macOS and Windows included) never starts for nothing. A job's
-  # `if` cannot call hashFiles; a step's can.
-  client:
-    name: Look for the client
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      present: ${{ steps.look.outputs.present }}
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Look for nymeria-cli/Cargo.toml
-        id: look
-        run: |
-          if [ -f nymeria-cli/Cargo.toml ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          fi
-
   build:
     name: nym ${{ matrix.target }}
-    needs: client
-    if: ${{ needs.client.outputs.present == 'true' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     strategy:
-      # The macOS and Windows builds have never run anywhere else: one
-      # failing must not hide what the others do.
+      # One target failing must not hide what the others do.
       fail-fast: false
       matrix:
         include:
@@ -128,19 +105,37 @@ jobs:
               exit 1
             fi
           fi
+          # This machine has Visual Studio, so a missing runtime would not show
+          # by running it: nymeria-cli/.cargo/config.toml links it in.
+          if [ "$RUNNER_OS" = "Windows" ] && grep -qaiE 'vcruntime[0-9]+|api-ms-win-crt' "$binary"; then
+            echo "::error::$binary needs the Visual C++ runtime"
+            exit 1
+          fi
+
+      # The dependencies' licenses ask for their text to come with the binary.
+      - name: Collect the license texts
+        run: |
+          mkdir -p dist licenses
+          cp "$GITHUB_WORKSPACE/LICENSE" licenses/LICENSE
+          # The standard library's notices come with the toolchain.
+          cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" licenses/RUST-LIBRARY-COPYRIGHT.html
+          extra=()
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            zig="$("$RUNNER_TEMP/zigbuild/bin/python" -c 'import os, ziglang; print(os.path.dirname(ziglang.__file__))')"
+            extra=("musl=$zig/lib/libc/musl/COPYRIGHT")
+          fi
+          python3 tools/third_party_licenses.py ${{ matrix.target }} licenses/THIRD-PARTY-LICENSES.txt "${extra[@]}"
 
       - name: Package the binary (Linux and macOS)
         if: ${{ runner.os != 'Windows' }}
         run: |
-          mkdir -p dist
-          tar -czf "dist/nym-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" nym
+          tar -czf "dist/nym-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" nym -C "$PWD/licenses" LICENSE THIRD-PARTY-LICENSES.txt RUST-LIBRARY-COPYRIGHT.html
 
       - name: Package the binary (Windows)
         if: ${{ runner.os == 'Windows' }}
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target/${{ matrix.target }}/release/nym.exe" -DestinationPath "dist/nym-${{ matrix.target }}.zip"
+          Compress-Archive -Path "target/${{ matrix.target }}/release/nym.exe", "licenses/*" -DestinationPath "dist/nym-${{ matrix.target }}.zip"
 
       - name: Write the checksum
         working-directory: nymeria-cli/dist
@@ -162,11 +157,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # The tests come after the upload: on a platform where they have never
-      # run, a failure is a finding to read, and the binary is still there
-      # to try. The emulator and pseudo-terminal suites included.
+      # The tests come after the upload, so the binary is there to try. They
+      # fail a trial run; on a release tag a failure is reported but does not
+      # hold back the release page (PyPI has published by then, and these
+      # suites drive real terminals against the clock). So trial before a tag.
+      # The emulator and pseudo-terminal suites are included.
       - name: Run the test suite (macOS)
         if: ${{ runner.os == 'macOS' }}
+        continue-on-error: ${{ startsWith(github.ref, 'refs/tags/') }}
         run: cargo test --workspace --locked
 
       # Only what compiles on Windows. nym-cli's tests are written for Unix:
@@ -175,4 +173,5 @@ jobs:
       # compile for Windows.
       - name: Run the library tests (Windows)
         if: ${{ runner.os == 'Windows' }}
+        continue-on-error: ${{ startsWith(github.ref, 'refs/tags/') }}
         run: cargo test --locked -p nym-core -p nym-protocol -p nym-render -p nym-term -p nym-testkit

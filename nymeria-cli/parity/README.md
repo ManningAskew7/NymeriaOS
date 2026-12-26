@@ -16,6 +16,11 @@ edited when the behavior it describes changes; new behavior needs no file.
   `same`, `deviation` (with its file), `gap` (with the backlog item that
   closes it) or `dropped` (with the reason). The parity gate is "no `gap`
   rows".
+- **Names without a file here.** `PLAN.md` (the design), `m0-results.md` to
+  `m7-results.md` (what each milestone built and measured), the inventories and
+  numbers such as `#590` (the backlog) are the maintainer's own working notes.
+  They are cited here and in code comments to say where a decision was taken;
+  they are not in this repository, and nothing needs them.
 - **The shared corpus** lives at the repo root in `conformance/cli/`: recorded
   event streams with the expected reduced state, read by both test suites. A
   wire-contract change lands with a new or updated fixture.

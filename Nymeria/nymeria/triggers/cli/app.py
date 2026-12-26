@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Literal, Optional, Protocol, TYPE_CHECKING
 
 
+from ...terminal_client import nym_install_command, nym_install_shell, nym_is_installed
 from .capabilities import (
     TerminalCapabilities,
     detect_terminal_capabilities,
@@ -2100,11 +2101,19 @@ class CLIApp:
 
         One-shot, list and export runs say nothing: scripts read those.
         """
-        if capabilities.renderer == "plain":
-            sys.stderr.write(f"{RETIRED_NOTICE}\n")
-            sys.stderr.flush()
-            return
-        self.state.console.print(f"[yellow]{RETIRED_NOTICE}[/yellow]")
+        lines = [RETIRED_NOTICE]
+        if not nym_is_installed():
+            lines.append(f"Install it{nym_install_shell()} with: {nym_install_command()}")
+        for line in lines:
+            if capabilities.renderer == "plain":
+                sys.stderr.write(f"{line}\n")
+                sys.stderr.flush()
+            else:
+                # As typed and on one line: the command has square brackets,
+                # which are markup to Rich, and is there to be copied.
+                self.state.console.print(
+                    line, style="yellow", markup=False, highlight=False, soft_wrap=True
+                )
 
     def _render_startup_notice(
         self,

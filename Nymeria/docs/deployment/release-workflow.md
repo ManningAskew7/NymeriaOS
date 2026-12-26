@@ -11,7 +11,8 @@ The `python-package` job builds the Python distribution artifacts:
 2. Runs `npm run build` in `nymeria-desktop/`.
 3. Copies `nymeria-desktop/build/` into `Nymeria/nymeria/frontend/`, which is
    the package-data location shipped by `pyproject.toml`.
-4. Verifies the tag matches the synchronized backend/desktop version with
+4. Verifies the tag matches the synchronized backend, desktop and terminal
+   client version with
    `python scripts/sync_versions.py --check --tag "$GITHUB_REF_NAME"`.
 5. Builds the wheel and source distribution with `python -m build`.
 6. Runs `twine check` before uploading artifacts.
@@ -50,9 +51,23 @@ running `npm run tauri build`:
 cargo install tauri-cli --locked
 ```
 
-The GitHub Release job downloads both artifacts and attaches the `.whl`,
-`.tar.gz`, and Windows installer `.exe` files to the tag's release. Tags
-containing `alpha`, `beta`, or `rc` are marked as prereleases.
+The `terminal-client` job builds `nym` (`nymeria-cli/`) by calling
+`.github/workflows/nym-build.yml`: six targets (Linux, macOS and Windows, each
+on x86_64 and arm64), each on a machine of its own platform. Every target is
+one archive, `nym-<target>.tar.gz` (`.zip` on Windows), with a `.sha256` beside
+it. The archive holds the binary, `LICENSE`, and the license texts of what is
+compiled in. The macOS and Windows jobs also run the client's tests, after the
+upload; on a tag a failure there is reported without holding the release back,
+so make a trial build first (below). `install.sh --nym` and `install.ps1 -Nym` find the archives by name in
+the newest release that has them, so a renamed archive breaks both. The
+binaries are not signed. Start `nym-build.yml` by hand for a trial build that
+publishes nothing.
+
+The GitHub Release job downloads these artifacts and attaches the `.whl`,
+`.tar.gz`, Windows installer `.exe`, and terminal client files to the tag's
+release. It waits for all three jobs, so a failed terminal client build holds
+the release page back (PyPI does not wait). Tags containing `alpha`, `beta`, or
+`rc` are marked as prereleases.
 
 The `docker-images` job builds three container images (`nymeria-full`,
 `nymeria-slim`, and `nymeria-single`) and can optionally push them to the
@@ -117,14 +132,14 @@ emits PEP 740 attestations by default.
 
 ```bash
 python scripts/sync_versions.py --set 0.2.0-beta.1
-git add Nymeria/nymeria/__init__.py nymeria-desktop/package.json nymeria-desktop/src-tauri/Cargo.toml nymeria-desktop/src-tauri/Cargo.lock nymeria-desktop/src-tauri/tauri.conf.json
+git add Nymeria/nymeria/__init__.py nymeria-desktop/package.json nymeria-desktop/src-tauri/Cargo.toml nymeria-desktop/src-tauri/Cargo.lock nymeria-desktop/src-tauri/tauri.conf.json nymeria-cli/Cargo.toml nymeria-cli/Cargo.lock
 git commit -m "Bump version to 0.2.0-beta.1"
 git tag v0.2.0-beta.1
 git push origin main v0.2.0-beta.1
 ```
 
 After the workflow finishes, confirm the GitHub Release has the wheel, source
-distribution, and Windows installer attached. `PUBLISH_IMAGES` stays off for
+distribution, Windows installer, and twelve `nym-*` files attached. `PUBLISH_IMAGES` stays off for
 the beta, so expect no container images in the registry. If `PUBLISH_PYPI` is
 enabled, confirm the new version appears at
 `https://pypi.org/project/nymeriaos/`.

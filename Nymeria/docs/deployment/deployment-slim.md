@@ -140,6 +140,9 @@ from PowerShell:
 irm https://nymeriaos.com/install.ps1 | iex
 ```
 
+With `-Nym` the same script installs only the terminal client
+([Quick start](../getting-started/QUICKSTART.md#terminal-client)).
+
 Update later with `nymeria upgrade`. On Windows it finishes in a new window,
 because Windows keeps a running program's files locked: it waits for the
 command to exit, closes every running NymeriaOS process (the backend and any
