@@ -3,7 +3,7 @@
 
 use nym_testkit::backend::{MockBackend, Reply};
 
-pub const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.8"}"#;
+pub const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.9"}"#;
 pub const ME: &str =
     r#"{"id": "sam", "email": "sam@example.com", "display_name": "Sam", "role": "admin"}"#;
 

@@ -18,7 +18,7 @@ use serde_json::Value;
 
 pub const NYM: &str = env!("CARGO_BIN_EXE_nym");
 pub const WAIT: Duration = Duration::from_secs(20);
-pub const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.8", "configured": true}"#;
+pub const HEALTH: &str = r#"{"status": "ok", "version": "0.2.0-beta.9", "configured": true}"#;
 pub const ME: &str =
     r#"{"id": "default", "email": "owner@localhost", "display_name": "Owner", "role": "admin"}"#;
 pub const TOKEN: &str = "nym_test_token";

@@ -377,7 +377,7 @@ fn a_cached_catalog_opens_the_panel_before_the_backend_answers() {
         "api_url": backend.base_url(),
         "user": "default",
         "identity": "default",
-        "backend_version": "0.2.0-beta.8",
+        "backend_version": "0.2.0-beta.9",
         "commands": corpus::json("commands/catalog-admin.json"),
     }]});
     std::fs::write(dir.join("nym_catalog.json"), cached.to_string()).expect("the cache");
@@ -408,7 +408,7 @@ fn a_cached_catalog_opens_the_panel_before_the_backend_answers() {
     );
     assert_eq!(
         (&kept["user"], &kept["identity"], &kept["backend_version"]),
-        (&json!("default"), &json!("default"), &json!("0.2.0-beta.8"))
+        (&json!("default"), &json!("default"), &json!("0.2.0-beta.9"))
     );
     assert_eq!(saved["catalogs"].as_array().map(Vec::len), Some(1));
 }

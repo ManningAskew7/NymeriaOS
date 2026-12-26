@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(live.client.base_url(), backend.base_url());
         assert!(live.warnings.is_empty(), "{:?}", live.warnings);
         // The command catalog cache is kept per backend version.
-        assert_eq!(live.backend_version, "0.2.0-beta.8");
+        assert_eq!(live.backend_version, "0.2.0-beta.9");
 
         let requests = backend.requests();
         let paths: Vec<&str> = requests.iter().map(|r| r.path.as_str()).collect();

@@ -4,10 +4,9 @@
 
 use std::cmp::Ordering;
 
-/// The oldest backend this client is built for: the version the shared
-/// conformance corpus was recorded against. Older backends lack parts of the
-/// stream contract the client relies on (client-id stamping, reclaim offers).
-pub const MIN_BACKEND_VERSION: &str = "0.2.0-beta.8";
+/// The oldest backend this client is built for. Older ones lack server
+/// commands it forwards to and parts of the stream contract it relies on.
+pub const MIN_BACKEND_VERSION: &str = "0.2.0-beta.9";
 
 /// The one warning a version check can give.
 #[derive(Clone, Debug, PartialEq, Eq)]

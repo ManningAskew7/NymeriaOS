@@ -15,7 +15,7 @@ use nym_testkit::backend::{EventScript, LiveStream, MockBackend, RecordedRequest
 use nym_testkit::corpus;
 use serde_json::Value;
 
-const OK: &str = r#"{"status": "ok", "version": "0.2.0-beta.8", "configured": true}"#;
+const OK: &str = r#"{"status": "ok", "version": "0.2.0-beta.9", "configured": true}"#;
 
 fn config(base_url: String) -> ClientConfig {
     ClientConfig {

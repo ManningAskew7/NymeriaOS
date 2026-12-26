@@ -109,7 +109,7 @@ fn keep_catalogs(home: &Path, url: &str) {
             "api_url": address,
             "user": "default",
             "identity": "default",
-            "backend_version": "0.2.0-beta.8",
+            "backend_version": "0.2.0-beta.9",
             "commands": commands,
         })
     })

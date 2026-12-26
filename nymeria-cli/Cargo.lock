@@ -1003,7 +1003,7 @@ dependencies = [
 
 [[package]]
 name = "nym-cli"
-version = "0.0.1"
+version = "0.2.0-beta.9"
 dependencies = [
  "clap",
  "nym-core",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "nym-core"
-version = "0.0.1"
+version = "0.2.0-beta.9"
 dependencies = [
  "icu_normalizer",
  "nym-testkit",
@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "nym-protocol"
-version = "0.0.1"
+version = "0.2.0-beta.9"
 dependencies = [
  "base64 0.23.1",
  "nym-testkit",
@@ -1046,7 +1046,7 @@ dependencies = [
 
 [[package]]
 name = "nym-render"
-version = "0.0.1"
+version = "0.2.0-beta.9"
 dependencies = [
  "insta",
  "nym-core",
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "nym-term"
-version = "0.0.1"
+version = "0.2.0-beta.9"
 dependencies = [
  "base64 0.23.1",
  "crossterm",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "nym-testkit"
-version = "0.0.1"
+version = "0.2.0-beta.9"
 dependencies = [
  "alacritty_terminal",
  "base64 0.23.1",
