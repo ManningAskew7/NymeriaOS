@@ -497,7 +497,7 @@ fn the_status_bar_listing_says_what_a_script_segment_is() {
     assert_eq!(level, CommandLevel::Info);
     let lines: Vec<&str> = output.lines().collect();
     assert_eq!(lines[0], "Status bars");
-    assert!(lines[1].starts_with("  top    (default) activity notice context_percent"));
+    assert!(lines[1].starts_with("  top    (default) activity notice model_effort context_usage"));
     assert_eq!(lines[2], "  under  (hidden)");
     assert_eq!(lines[3], "  turn   (hidden)  (after each turn)");
     assert!(

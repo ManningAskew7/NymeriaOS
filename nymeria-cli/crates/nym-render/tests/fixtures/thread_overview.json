@@ -14,6 +14,9 @@
     "recovered": false,
     "recovery_sources": []
   },
+  "threads": {
+    "active_count": 3
+  },
   "status": {
     "thread_id": "c0ffee12-3456-4789-abcd-ef0123456789",
     "revision": "1f0c2a9e-7d41-6b3a-8002-5c1e9d7a3b10",
@@ -33,6 +36,7 @@
     "usage_percentage": 45.3,
     "compaction_count": 2,
     "compact_trigger_tokens": 360000,
+    "compact_threshold_mode": "percentage",
     "last_compaction": "2026-12-17T03:12:44+00:00",
     "context_management": "auto_compact",
     "cost_usd_last": null,

@@ -699,6 +699,7 @@ def test_context_usage_is_a_known_event_carrying_the_occupancy_figures() -> None
             "context_limit": 1_000_000,
             "usage_percentage": 18.1,
             "compact_trigger_tokens": None,
+            "compact_threshold_mode": None,
             "context_management": "none",
             "model": "model-a",
             "seq": 41,
@@ -714,6 +715,7 @@ def test_context_usage_is_a_known_event_carrying_the_occupancy_figures() -> None
         "context_limit": 1_000_000,
         "usage_percentage": 18.1,
         "compact_trigger_tokens": None,
+        "compact_threshold_mode": None,
         "context_management": "none",
         "model": "model-a",
     }

@@ -439,29 +439,58 @@ def test_set_still_rejects_script_refs_on_the_turn_bar() -> None:
     assert "[Error]" in result and "script:" in result
 
 
-def test_tool_segment_and_off_constants_match_the_cli_side() -> None:
-    """Drift gate: the backend tool's hand-copied literals must track the
-    CLI's registries (the CLI re-validates on apply, so drift degrades to an
-    ack error; this pins it at the source instead)."""
+def test_tool_segment_and_off_constants_match_the_python_client() -> None:
+    """Drift gate: the backend tool's hand-copied literals must track what a
+    client takes (it re-validates on apply, so drift degrades to an ack
+    error; this pins it at the source instead). The Python client is frozen:
+    it lacks exactly the segments added since."""
     import nymeria.tools.cli_statusbar as tool_mod
     from nymeria.triggers.cli import statusbar_config
     from nymeria.triggers.cli.rendering.status_bar import ALL_SEGMENT_KEYS
 
-    assert tool_mod._ALL_SEGMENTS == ALL_SEGMENT_KEYS
+    assert set(tool_mod._ALL_SEGMENTS) == set(ALL_SEGMENT_KEYS) | set(
+        tool_mod._RUST_ONLY_SEGMENTS
+    )
+    assert not set(ALL_SEGMENT_KEYS) & set(tool_mod._RUST_ONLY_SEGMENTS)
     assert set(tool_mod._OFF_REFS) == set(statusbar_config._OFF_REFS)
 
 
+def test_tool_segments_match_the_rust_client() -> None:
+    """The same gate against the maintained client, read from its source."""
+    import re
+    from pathlib import Path
+
+    import nymeria.tools.cli_statusbar as tool_mod
+
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "nymeria-cli/crates/nym-render/src/status/layout.rs"
+    )
+    if not source.is_file():
+        pytest.skip("the Rust client is absent from the public mirror")
+    code = source.read_text(encoding="utf-8")
+    names = dict(re.findall(r'Self::(\w+) => "(\w+)"', code))
+
+    def listed(constant: str) -> tuple[str, ...]:
+        block = re.search(rf"pub const {constant}: [^=]+= \[(.*?)\];", code, re.DOTALL)
+        assert block, constant
+        return tuple(names[key] for key in re.findall(r"SegmentKey::(\w+)", block[1]))
+
+    assert tool_mod._BUILTIN_SEGMENTS == listed("DEFAULT_TOP")
+    assert tool_mod._EXTRA_SEGMENTS == listed("EXTRA_SEGMENTS")
+
+
 def test_every_segment_key_is_named_in_the_set_tool_description() -> None:
-    """The description is all an agent reads: a key added to both registries
-    (so the drift gate above passes) must also be named there."""
+    """The description is all an agent reads: a key added to the registries
+    (so the drift gates above pass) must also be named there."""
     import re
 
-    from nymeria.triggers.cli.rendering.status_bar import ALL_SEGMENT_KEYS
+    from nymeria.tools.cli_statusbar import _ALL_SEGMENTS
 
     description = cli_statusbar_set.description
     missing = [
         key
-        for key in ALL_SEGMENT_KEYS
+        for key in _ALL_SEGMENTS
         if not re.search(rf"(?<![\w]){re.escape(key)}(?![\w])", description)
     ]
     assert not missing, f"keys missing from cli_statusbar_set's description: {missing}"

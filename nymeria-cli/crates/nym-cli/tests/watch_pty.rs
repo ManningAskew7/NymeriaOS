@@ -76,13 +76,15 @@ fn feed_looked_once(backend: &MockBackend) {
     });
 }
 
-/// The feed says something changed, and the screen shows it: whatever the
+/// The feed says something changed, and the window shows it: whatever the
 /// feed sent before it was read.
 fn feed_read_up_to_here(session: &PtySession, feed: &LiveStream, title: &str) {
     feed.send(
         json!({"type": "thread_updated", "thread_id": "thread-1", "title": title}).to_string(),
     );
-    session.wait_for_text(title, WAIT);
+    session.wait_for("the title on the window", WAIT, |emu| {
+        emu.title().as_deref() == Some(title)
+    });
 }
 
 /// The row of the line holding `text`, from the client's own output on.

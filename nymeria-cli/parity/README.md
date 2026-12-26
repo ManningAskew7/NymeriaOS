@@ -186,6 +186,7 @@ is judged.
 | [D196](deviations/D196-what-arrives-during-the-editor-is-kept.md) | Input | What comes back while the editor has the draft goes below its text; notices said meanwhile are said again after it |
 | [D197](deviations/D197-the-wording-of-this-clients-own-lines.md) | Wording | What this client says by itself is in its own words (one word for one thing, what happened first, no system error number); a notice too long for the bar is also written to the transcript, once; lines the shared corpus compares stay as they are |
 | [D198](deviations/D198-a-signal-always-ends-the-process.md) | Lifecycle | A signal ends the process within about five seconds also when the session is stuck: a second thread puts the terminal back and exits with 128 plus the signal |
+| [D199](deviations/D199-the-default-bar-and-its-reading-again.md) | Status bar | The default bar is activity, model/effort, context against its trigger and window, other active threads and latency; it is read again after each command and turn and once a minute at rest |
 
 ## Open gaps
 

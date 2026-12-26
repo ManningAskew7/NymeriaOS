@@ -532,7 +532,9 @@ fn before_the_first_message_a_command_has_the_facts_read_again() {
         Some(overview_of("default", Some(false))),
         Some(overview_of("default", None)),
     );
+    assert!(chat.reasoning_hint.is_some());
     assert!(chat.unstarted_read("0000abcd", number, none));
+    assert_eq!(chat.reasoning_hint, None, "the answer is newer");
     assert_eq!(chat.resume_thread(), None, "nothing to resume");
     assert_eq!(chat.overview, None);
     assert_eq!(chat.account, Some(Ok(overview_of("default", None))));
@@ -552,7 +554,9 @@ fn before_the_first_message_a_command_has_the_facts_read_again() {
         thread: None,
         account: Some(Err("HTTP 500".to_owned())),
     };
+    chat.model_hint = Some("hinted".to_owned());
     assert!(!chat.unstarted_read("0000abcd", number, failed));
+    assert_eq!(chat.model_hint.as_deref(), Some("hinted"));
     assert_eq!(chat.overview, Some(Ok(written)));
     assert_eq!(chat.account, Some(Ok(overview_of("default", None))));
     assert_eq!(chat.resume_thread(), Some("0000abcd"));
@@ -572,6 +576,22 @@ fn an_older_backend_leaves_it_to_the_hint_whether_the_thread_is_there() {
         assert_eq!(chat.unstarted_read("0000abcd", number, read), there);
         assert_eq!(chat.resume_thread().is_some(), there);
     }
+}
+
+/// The minute's poll was on its way when a command changed what it reads.
+#[test]
+fn a_poll_asked_for_before_a_command_does_not_undo_what_the_command_read() {
+    let mut chat = admin_unopened();
+    let Some(Effect::Poll { thread_id, number }) = chat.tick(at(60_000)).pop() else {
+        panic!("a poll was due");
+    };
+    run(&mut chat, "/model new global", at(60_001));
+    let read = read_asked(&answer(&mut chat, &said("ok"), at(60_002))).expect("read again");
+    let new = Some(overview_of("new", None));
+    assert!(chat.unstarted_read("0000abcd", read, unstarted(None, new)));
+    let old = Some(overview_of("old", None));
+    assert!(!chat.polled(thread_id.as_deref(), number, None, old));
+    assert_eq!(chat.account, Some(Ok(overview_of("new", None))));
 }
 
 /// Reads cross: only the last command's counts, and none once the first
@@ -631,6 +651,23 @@ fn nothing_is_read_again_for_a_command_that_failed_or_left_or_on_an_open_thread(
     assert_eq!(read_asked(&answer(&mut chat, &said("ok"), at(2))), None);
 }
 
+/// Few commands hint at what they changed (`/model x global` does not): what
+/// the bar shows is read again after any that worked.
+#[test]
+fn the_bar_is_read_again_after_a_command_that_worked() {
+    let polls = |chat: &mut Chat, now: u64| matches!(chat.tick(at(now))[..], [Effect::Poll { .. }]);
+    let mut chat = admin();
+    run(&mut chat, "/model m global", at(1));
+    assert_eq!(answer(&mut chat, &said("ok"), at(2)), vec![]);
+    assert_eq!(chat.deadline(at(2)), Some(at(2)));
+    assert!(polls(&mut chat, 2));
+    assert!(!polls(&mut chat, 3), "once");
+    run(&mut chat, "/model nope", at(4));
+    let failed = json!({"success": false, "markdown": "no"});
+    answer(&mut chat, &failed, at(5));
+    assert!(!polls(&mut chat, 6));
+}
+
 // ----- state hints --------------------------------------------------------
 
 #[test]
@@ -638,7 +675,7 @@ fn a_model_reasoning_or_label_hint_is_the_new_value_at_once() {
     let mut chat = admin();
     run(&mut chat, "/model claude-sonnet-5-5", at(1));
     answer(&mut chat, &form_fixture("hint-model")["response"], at(2));
-    assert_eq!(chat.session.model, "claude-sonnet-5-5");
+    assert_eq!(chat.model_hint.as_deref(), Some("claude-sonnet-5-5"));
     run(&mut chat, "/think high", at(3));
     answer(
         &mut chat,
@@ -668,7 +705,7 @@ fn a_model_reasoning_or_label_hint_is_the_new_value_at_once() {
         &json!({"success": false, "data": {"state": {"model": "x"}}}),
         at(10),
     );
-    assert_eq!(chat.session.model, "claude-sonnet-5-5");
+    assert_eq!(chat.model_hint.as_deref(), Some("claude-sonnet-5-5"));
 }
 
 #[test]

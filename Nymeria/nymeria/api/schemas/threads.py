@@ -56,6 +56,7 @@ class ThreadOverviewResponse(BaseModel):
     """Resolved read model for one thread's header/dashboard status."""
 
     thread: dict[str, Any]
+    threads: dict[str, Any] = Field(default_factory=dict)
     status: dict[str, Any]
     context: dict[str, Any]
     config_summary: dict[str, Any]

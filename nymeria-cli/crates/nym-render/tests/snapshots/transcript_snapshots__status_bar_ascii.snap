@@ -9,16 +9,16 @@ expression: out
 == busy at 80 ==
 |[spinner:\] [accent:Thinking... 4.2s][sep: | ][busy:Warning: Provider fallback: claude-opus-4-8 is answering]
 == busy at 120 ==
-|[spinner:\] [accent:Thinking... 4.2s][sep: | ][busy:Warning: Provider fallback: claude-opus-4-8 is answering][sep: | ][status:ctx 91%][sep: | ][status:queued 2]
+|[spinner:\] [accent:Thinking... 4.2s][sep: | ][busy:Warning: Provider fallback: claude-opus-4-8 is answering][sep: | ][status:claude-opus-5/high]
 == busy at 200 ==
-|[spinner:\] [accent:Thinking... 4.2s][sep: | ][busy:Warning: Provider fallback: claude-opus-4-8 is answering][sep: | ][status:ctx 91%][sep: | ][status:queued 2][sep: | ][status:Build doctor: the failing t...][sep: | ][status:claude-opus-5][sep: | ][accent:think high][sep: | ][status:181k/200k][sep: | ][status:45 t/s][sep: | ][status:api 24ms]
+|[spinner:\] [accent:Thinking... 4.2s][sep: | ][busy:Warning: Provider fallback: claude-opus-4-8 is answering][sep: | ][status:claude-opus-5/high][sep: | ][status:181k/200k/400k [#########-]][sep: | ][status:queued 2][sep: | ][status:Active threads 3][sep: | ][status:api 24ms]
 == idle at 20 ==
 |[accent:Ready][sep: | ][status:disconnected]
 == idle at 40 ==
-|[accent:Ready][sep: | ][status:disconnected][sep: | ][status:New Chat]
+|[accent:Ready][sep: | ][status:disconnected]
 == idle at 80 ==
-|[accent:Ready][sep: | ][status:disconnected][sep: | ][status:New Chat]
+|[accent:Ready][sep: | ][status:disconnected]
 == idle at 120 ==
-|[accent:Ready][sep: | ][status:disconnected][sep: | ][status:New Chat]
+|[accent:Ready][sep: | ][status:disconnected]
 == idle at 200 ==
-|[accent:Ready][sep: | ][status:disconnected][sep: | ][status:New Chat]
+|[accent:Ready][sep: | ][status:disconnected]

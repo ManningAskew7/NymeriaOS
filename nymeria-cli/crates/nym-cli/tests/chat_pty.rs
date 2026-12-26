@@ -138,9 +138,11 @@ fn a_reply_is_printed_once_and_a_replay_prints_the_same_rows() {
             .iter()
             .rposition(|row| row.starts_with(IDLE_BAR))
             .expect("the status bar");
+        // The panel's latency is the last one measured.
         all[from..to]
             .iter()
-            .map(|row| row.trim_end().to_owned())
+            .map(|row| row.split("api ok").next().unwrap_or(row).trim_end())
+            .map(str::to_owned)
             .collect()
     };
     let live = transcript(&session);
@@ -713,7 +715,9 @@ fn the_feed_renames_the_thread_closes_a_prompt_answered_elsewhere_and_answers_a_
         json!({"type": "thread_updated", "thread_id": "thread-1", "title": "Renamed by the feed"})
             .to_string(),
     );
-    session.wait_for_text("Renamed by the feed", WAIT);
+    session.wait_for("the new title on the window", WAIT, |emu| {
+        emu.title().as_deref() == Some("Renamed by the feed")
+    });
     // Another thread's events, and copies made for queued prompts, show nowhere.
     feed.send(
         json!({"type": "thread_updated", "thread_id": "other", "title": "Someone else's"})
@@ -1155,6 +1159,29 @@ fn a_running_tool_shows_its_time_passing_and_lands_as_one_row() {
         1,
         "one row, not a running one and a finished one"
     );
+    leave(session);
+}
+
+#[test]
+fn a_model_changed_elsewhere_during_a_turn_is_in_the_bar_once_the_turn_ends() {
+    let backend = MockBackend::start();
+    let _feed = serve(&backend);
+    let overview = include_str!("../../nym-render/tests/fixtures/thread_overview.json");
+    let changed = overview.replace("claude-opus-5-5", "claude-sonnet-5-5");
+    backend.respond_in_order(
+        "GET",
+        "/threads/thread-1/overview",
+        vec![Reply::json(200, overview), Reply::json(200, changed)],
+    );
+    let stream = LiveStream::new();
+    backend.respond("POST", CHAT, Reply::live(&stream));
+    let mut session = open("model-elsewhere", &backend);
+    session.wait_for_text("Ready | claude-opus-5-5/high | ", WAIT);
+    a_turn_streaming(&mut session, &stream, "go on", "still going");
+    assert_eq!(session.emu().count("claude-sonnet-5-5"), 0);
+    stream.send(done(3));
+    stream.end();
+    session.wait_for_text("Ready | claude-sonnet-5-5/high | ", WAIT);
     leave(session);
 }
 

@@ -59,6 +59,7 @@ fn a_refused_message_comes_back_once_and_is_not_sent_again() {
     effects.extend(chat.turn(done(), at(23)));
     effects.extend(chat.turn(ended(Delivery::Answered), at(23)));
     effects.extend(chat.tick(at(60_000)));
+    effects.retain(|effect| !matches!(effect, Effect::Poll { .. }));
     assert_eq!(chat.composer.text(), "");
     assert_eq!(notice_text(&chat, at(24)), "", "nothing more is said");
     assert_eq!(effects, vec![], "nothing is sent");
@@ -477,6 +478,8 @@ fn what_was_said_while_the_editor_had_the_terminal_is_said_when_it_is_back() {
     assert_eq!(chat.composer.text(), "draft, longer");
     let mut said = Vec::new();
     let mut now = at(60_000);
+    // The bar's own reading again falls due meanwhile, once.
+    chat.tick(now);
     while let Some(notice) = chat.notice(now) {
         said.push(notice.text);
         now = chat.deadline(now).expect("it ends");

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ from ..config.model_capabilities import (
     clamp_reasoning_effort,
 )
 from ..core.accounts import AuthenticatedUser
+from ..core.activity_log import get_activity_log
 from ..core.checkpoint_status import (
     get_graph_state_revision,
     get_latest_checkpoint_revision,
@@ -175,8 +176,20 @@ def build_thread_overview(
     except Exception as exc:  # noqa: BLE001
         record_error("chat_apps", exc)
 
+    # The other threads: the open one is on screen already.
+    threads: dict[str, Any] = {}
+    try:
+        threads = {
+            "active_count": len(
+                _active_threads(agent, settings, user_id) - {thread_id}
+            )
+        }
+    except Exception as exc:  # noqa: BLE001
+        record_error("threads", exc)
+
     return {
         "thread": thread,
+        "threads": threads,
         "status": status,
         "context": context,
         "config_summary": config_summary,
@@ -254,7 +267,7 @@ def build_account_overview(
         "threads": section(
             "threads",
             {"total_count": 0, "working_count": 0},
-            lambda: _threads_section(agent, user_id),
+            lambda: _threads_section(agent, settings, user_id),
         ),
         "todos": section(
             "todos", _todos_defaults(), lambda: _todos_section(agent, settings, user_id, None)
@@ -274,10 +287,32 @@ def build_account_overview(
     }
 
 
-def _threads_section(agent: Any, user_id: str) -> dict[str, Any]:
+def _threads_section(agent: Any, settings: Any, user_id: str) -> dict[str, Any]:
     owned = set(agent.accounts_repo.list_threads_for_user(user_id))
-    working = {lock["thread_id"] for lock in agent._thread_locks.active_locks()}
-    return {"total_count": len(owned), "working_count": len(owned & working)}
+    return {
+        "total_count": len(owned),
+        "working_count": len(owned & _working_threads(agent)),
+        "active_count": len(_active_threads(agent, settings, user_id)),
+    }
+
+
+def _working_threads(agent: Any) -> set[str]:
+    """Every thread a turn is running on right now, whoever owns it."""
+    return {lock["thread_id"] for lock in agent._thread_locks.active_locks()}
+
+
+def _active_threads(agent: Any, settings: Any, user_id: str) -> set[str]:
+    """The user's threads at work now, or that ran a turn within the window.
+
+    Neither record is whole alone. The locks see every turn end, a callable
+    thread's too, but forget at a restart. The activity log outlives one, but
+    has no entry for a callable thread's turn, and has a chat turn's start only.
+    """
+    since = utc_now() - timedelta(minutes=settings.active_threads_window_minutes)
+    recent = get_activity_log().threads_with_turns_since(user_id, since)
+    recent |= agent._thread_locks.turns_ended_since(since.timestamp())
+    owned = set(agent.accounts_repo.list_threads_for_user(user_id))
+    return owned & (recent | _working_threads(agent))
 
 
 def _status_defaults(thread_id: str) -> dict[str, Any]:

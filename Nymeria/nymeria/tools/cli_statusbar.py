@@ -36,17 +36,23 @@ logger = logging.getLogger(__name__)
 
 _TIMEOUT_SECONDS = 10
 
-# Kept in sync with the CLI's built-in segment registry
-# (triggers/cli/rendering/status_bar.py DEFAULT_SEGMENT_KEYS /
-# EXTRA_SEGMENT_KEYS / GROUP_SEGMENT_KEYS, order included); the CLI
-# re-validates on apply, so drift degrades to a clear ack error, not a crash.
+# Kept in sync with the Rust terminal client's registry
+# (nymeria-cli/crates/nym-render/src/status/layout.rs DEFAULT_TOP /
+# EXTRA_SEGMENTS, order included). The unmaintained Python client
+# (triggers/cli) knows all but the three in _RUST_ONLY_SEGMENTS. Whichever
+# client answers re-validates on apply, so drift degrades to a clear ack
+# error, not a crash.
 # The default top bar's order, which is also its priority order.
 _BUILTIN_SEGMENTS = (
-    "activity", "notice", "context_percent", "queued", "thread", "model",
-    "reasoning", "context_tokens", "tps", "connection", "cwd",
+    "activity", "notice", "model_effort", "context_usage", "queued",
+    "active_threads", "connection",
 )
+_RUST_ONLY_SEGMENTS = ("model_effort", "context_usage", "active_threads")
 # Valid refs everywhere, excluded from the default top-bar order.
-_EXTRA_SEGMENTS = ("turn_time", "cost", "context_window", "context_bar", "brand")
+_EXTRA_SEGMENTS = (
+    "thread", "model", "reasoning", "context_percent", "context_tokens", "tps",
+    "cwd", "turn_time", "cost", "context_window", "context_bar", "brand",
+)
 # Group refs: each expands in place to its member segments.
 _GROUP_SEGMENTS = ("context",)
 _ALL_SEGMENTS = _BUILTIN_SEGMENTS + _EXTRA_SEGMENTS + _GROUP_SEGMENTS
@@ -126,9 +132,10 @@ async def cli_statusbar_get(
     end-of-turn summary line printed into the transcript: null = default
     segments, empty list = hidden, list = pinned refs), plus the available
     built-in segment keys (the default bar, in priority order), extra keys
-    (valid only in a pinned layout: turn_time, cost, context_window,
-    context_bar, brand), and group keys with their members. A bar's order
-    is its priority order:
+    (shown only by a pinned layout), and group keys with their members.
+    These are the connected client's own: an older one has other defaults
+    and may lack some keys, so go by what it returns. A bar's order is its
+    priority order:
     a terminal too narrow for the whole bar drops whole segments from the
     right, so the last-listed go first. A notice is cut rather than
     dropped, and a first segment wider than the whole terminal is cut to
@@ -166,22 +173,30 @@ async def cli_statusbar_set(
     ref is one of:
     - a built-in segment key. The default top bar uses these, in this
       priority order: activity (Ready or the working state), notice
-      (transient errors and warnings), context_percent ("ctx 23%": how close
-      compaction is, or the window share when compaction cannot come
-      first), queued ("queued 2", messages waiting to send), thread (its
-      title, "Main"), model, reasoning ("think high"), context_tokens
-      (tokens used over the compaction point or the window, "45k/200k"),
-      tps (last turn's tokens per second, "48 t/s"), connection (API health
-      and latency: "api 249ms", "local", "api error", "disconnected"), cwd
-      (the working directory, "~/proj"). While the connection is broken
-      (api error, disconnected) the default bar moves connection up to
-      right after activity; a pinned layout keeps it where it is listed, so
-      keep connection early in a pinned bar.
-    - an extra key, valid only in a pinned layout: turn_time (the last
+      (transient errors and warnings), model_effort (the model and its
+      reasoning effort, "claude-opus-5-5/high"), context_usage (tokens in
+      use, the compaction trigger and the model's window, then a fill bar:
+      "35k/200k/1M [..]", "18%/80%/1M [..]" when the trigger is a
+      percentage, "3/5 turns/1M [..]" for a sliding window), queued
+      ("queued 2", messages waiting to send), active_threads ("Active
+      threads 3", the user's other threads that worked lately), connection
+      (API health and latency: "api 249ms", "api error", "disconnected").
+      While the connection is broken (api error, disconnected) the default
+      bar moves connection up to right after activity; a pinned layout
+      keeps it where it is listed, so keep connection early in a pinned
+      bar. An older client has no model_effort, context_usage or
+      active_threads and refuses them: cli_statusbar_get lists what the
+      connected one knows.
+    - an extra key, shown only by a pinned layout: thread (its title,
+      "Main"), model, reasoning ("think high"), context_percent ("ctx 23%":
+      how close compaction is, or the window share when compaction cannot
+      come first), context_tokens (tokens used over the compaction point or
+      the window, "45k/200k"), tps (last turn's tokens per second, "48
+      t/s"), cwd (the working directory, "~/proj"), turn_time (the last
       turn's wall time), cost (its price), context_window (share of the
       model's window, "5% of 1M"), context_bar (the fill graphic), brand
-      (the "Nymeria" label). To bring one back, pin the full default list
-      with it added where it should rank.
+      (the "Nymeria" label). To add one, pin the full default list with it
+      placed where it should rank.
     - "context", a group that expands in place to context_percent,
       context_window, context_tokens, context_bar.
     - "text:<literal>" for a static label.

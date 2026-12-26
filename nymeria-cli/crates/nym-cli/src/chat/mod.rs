@@ -45,7 +45,9 @@ use std::time::Duration;
 use nym_core::composer::{History, PasteBursts};
 use nym_core::steering::{MessageId, Ticket};
 use nym_core::text::{one_line, sanitize};
-use nym_protocol::{Client, CommandOutcome, Delivery, Health, Overview, StopOutcome, Withdrawal};
+use nym_protocol::{
+    Client, CommandOutcome, Delivery, Error, Health, Overview, StopOutcome, Withdrawal,
+};
 use nym_render::status::{cli_config_command, cli_config_save_failed};
 use nym_term::caps::Platform;
 use nym_term::engine::{Engine, Frame, fresh_line};
@@ -188,6 +190,13 @@ enum Report {
         thread_id: String,
         context: bool,
         result: Box<Result<Overview, String>>,
+    },
+    /// The bar's latency, and the overview it is drawn from.
+    Polled {
+        thread_id: Option<String>,
+        number: u64,
+        latency_ms: Option<u64>,
+        overview: Option<Box<Overview>>,
     },
     /// What is said of a thread not started yet, read again after a command.
     Unstarted {
@@ -623,6 +632,12 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                             pump.changed();
                         }
                     }
+                    Report::Polled { thread_id, number, latency_ms, overview } => {
+                        let overview = overview.map(|overview| *overview);
+                        if chat.polled(thread_id.as_deref(), number, latency_ms, overview) {
+                            pump.changed();
+                        }
+                    }
                     Report::Unstarted { thread_id, number, read } => {
                         if chat.unstarted_read(&thread_id, number, *read) {
                             pump.changed();
@@ -878,6 +893,24 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                         });
                     }
                 }
+                Effect::Poll { thread_id, number } => {
+                    if let Some(client) = client.clone() {
+                        let reports = report_sender.clone();
+                        tokio::spawn(async move {
+                            let latency_ms = health(&client).await.ok().map(|(_, took)| took);
+                            let overview = match &thread_id {
+                                Some(thread_id) => client.overview(thread_id).await.ok(),
+                                None => client.account_overview().await.ok().flatten(),
+                            };
+                            let _ = reports.send(Report::Polled {
+                                thread_id,
+                                number,
+                                latency_ms,
+                                overview: overview.map(Box::new),
+                            });
+                        });
+                    }
+                }
                 Effect::ReadUnstarted { thread_id, number } => {
                     if let Some(client) = client.clone() {
                         let reports = report_sender.clone();
@@ -1045,15 +1078,10 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
                     match client.clone() {
                         Some(client) => {
                             tokio::spawn(async move {
-                                let asked = std::time::Instant::now();
-                                let answer = client
-                                    .health()
+                                let answer = health(&client)
                                     .await
                                     .map_err(|error| (error.to_string(), Backend::after(&error)));
-                                let took =
-                                    u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
-                                let _ = reports
-                                    .send(Report::Health(answer.map(|health| (health, took))));
+                                let _ = reports.send(Report::Health(answer));
                             });
                         }
                         None => {
@@ -1085,6 +1113,14 @@ async fn session(args: &Args, settings: Settings, signals: &mut Guarded) -> Resu
         thread_id: chat.resume_thread().map(str::to_owned),
         lines: chat.farewell(),
     })
+}
+
+/// The backend's health, and the milliseconds its answer took.
+async fn health(client: &Client) -> Result<(Health, u64), Error> {
+    let asked = std::time::Instant::now();
+    let health = client.health().await?;
+    let took = u64::try_from(asked.elapsed().as_millis()).unwrap_or(u64::MAX);
+    Ok((health, took))
 }
 
 /// Tells the model the window's size and the composer's width.

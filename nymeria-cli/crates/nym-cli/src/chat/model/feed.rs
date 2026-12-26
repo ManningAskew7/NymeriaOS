@@ -76,6 +76,9 @@ impl Chat {
                     // hid is looked for, and so are prompts.
                     let back = self.watch.feed_up();
                     let mut effects = self.carry_watch(back, now);
+                    if changed {
+                        self.poll_soon(now);
+                    }
                     if changed || !effects.is_empty() {
                         effects.push(Effect::Watch(WatchEffect::FetchPrompts));
                     }

@@ -382,6 +382,7 @@ impl Chat {
         let Some(watched) = self.watched.take() else {
             return Vec::new();
         };
+        self.poll_soon(now);
         if !watched.ended
             && let Some(thread_id) = self.watched_thread()
         {

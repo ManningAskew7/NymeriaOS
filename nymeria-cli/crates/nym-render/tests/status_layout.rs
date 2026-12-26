@@ -11,22 +11,22 @@ use std::time::Duration;
 use nym_core::event::JsonMap;
 use nym_core::state::{Outcome, TurnSummary};
 use nym_render::status::{
-    Activity, ActivityPhase, ContextFigures, DEFAULT_TOP, EXTRA_SEGMENTS, LayoutChange,
-    NoticeLevel, SegmentGroup, SegmentKey, SegmentRef, StatusBarLayout, StatusNotice, Trigger,
-    UsageFigures, cli_config_command, cli_config_save_failed,
+    Activity, ActivityPhase, Connection, ContextFigures, Cwd, DEFAULT_TOP, EXTRA_SEGMENTS,
+    LayoutChange, NoticeLevel, SegmentGroup, SegmentKey, SegmentRef, StatusBarLayout, StatusNotice,
+    Trigger, UsageFigures, cli_config_command, cli_config_save_failed,
 };
-use nym_render::{BarCtx, StatusInput, status_bar, turn_summary};
+use nym_render::{BarCtx, RenderCaps, StatusInput, status_bar, turn_summary};
 use serde_json::{Value, json};
-use transcript_support::{UNICODE, theme};
+use transcript_support::{ASCII, UNICODE, annotate, theme};
 
-/// The Python client's `ALL_SEGMENT_KEYS`, in its order.
-const PYTHON_NAMES: &str = "activity, notice, context_percent, queued, thread, model, reasoning, \
-                            context_tokens, tps, connection, cwd, turn_time, cost, \
-                            context_window, context_bar, brand, context";
+/// Every name, as a refusal lists them.
+const NAMES: &str = "activity, notice, model_effort, context_usage, queued, active_threads, \
+                     connection, thread, model, reasoning, context_percent, context_tokens, tps, \
+                     cwd, turn_time, cost, context_window, context_bar, brand, context";
 
 fn unknown(name: &str) -> String {
     format!(
-        "Unknown segment: {name}. The segments are {PYTHON_NAMES}. text:<words> shows words of \
+        "Unknown segment: {name}. The segments are {NAMES}. text:<words> shows words of \
          your own, script:<command> the first line it prints."
     )
 }
@@ -46,27 +46,30 @@ fn args(value: Value) -> JsonMap {
 }
 
 #[test]
-fn key_names_are_the_python_clients() {
+fn the_default_bar_and_the_extras_are_these_keys() {
     let names = |keys: &[SegmentKey]| keys.iter().map(|key| key.name()).collect::<Vec<_>>();
     assert_eq!(
         names(&DEFAULT_TOP),
         [
             "activity",
             "notice",
-            "context_percent",
+            "model_effort",
+            "context_usage",
             "queued",
-            "thread",
-            "model",
-            "reasoning",
-            "context_tokens",
-            "tps",
-            "connection",
-            "cwd"
+            "active_threads",
+            "connection"
         ]
     );
     assert_eq!(
         names(&EXTRA_SEGMENTS),
         [
+            "thread",
+            "model",
+            "reasoning",
+            "context_percent",
+            "context_tokens",
+            "tps",
+            "cwd",
             "turn_time",
             "cost",
             "context_window",
@@ -229,6 +232,7 @@ fn bar(layout: &[SegmentRef]) -> String {
                 limit: Some(1_000_000.0),
                 percent: Some(40.0),
                 trigger: Trigger::Tokens(200_000.0),
+                ..ContextFigures::default()
             },
             ..UsageFigures::default()
         },
@@ -268,6 +272,260 @@ fn a_group_expands_in_place_and_a_segment_named_twice_shows_once() {
     );
     assert!(spelled_out.starts_with("m1 | ctx "), "{spelled_out}");
     assert_eq!(bar(&[]), "", "a pinned empty bar is a blank row");
+}
+
+/// Everything a bar can show, for a session at rest.
+fn full_input() -> StatusInput {
+    StatusInput {
+        activity: Some(Activity::Ready),
+        usage: UsageFigures::from_stats(&args(json!({
+            "total_tokens": 35_000,
+            "context_limit": 1_000_000,
+            "compact_trigger_tokens": 200_000,
+            "compact_threshold_mode": "tokens",
+            "tokens_per_second": 18.0,
+        }))),
+        queued: 2,
+        thread: Some("Casual Greeting".into()),
+        model: Some("claude-opus-5-6".into()),
+        reasoning: Some("think medium".into()),
+        active_threads: Some(3),
+        connection: Some(Connection::Ok {
+            latency_ms: Some(62),
+        }),
+        cwd: Some(Cwd {
+            path: "/src".into(),
+            home: None,
+        }),
+        ..StatusInput::default()
+    }
+}
+
+/// The row of `layout` (`None`: the default bar) with each piece's color.
+fn drawn(input: &StatusInput, layout: Option<&[&str]>, caps: RenderCaps) -> String {
+    let theme = theme();
+    let ctx = BarCtx {
+        width: 200,
+        theme: &theme,
+        caps,
+        spinner: None,
+    };
+    let layout = layout.map(refs);
+    let row = status_bar(input, layout.as_deref(), &ctx);
+    annotate(&[row]).trim_end().to_owned()
+}
+
+fn text(input: &StatusInput, layout: Option<&[&str]>) -> String {
+    let theme = theme();
+    let ctx = BarCtx {
+        width: 200,
+        theme: &theme,
+        caps: UNICODE,
+        spinner: None,
+    };
+    let layout = layout.map(refs);
+    status_bar(input, layout.as_deref(), &ctx).text()
+}
+
+#[test]
+fn the_default_bar_reads_model_context_threads_and_latency() {
+    assert_eq!(
+        text(&full_input(), None),
+        "Ready | claude-opus-5-6/medium | 35k/200k/1M [██░░░░░░░░] | queued 2 | Active threads 3 \
+         | api 62ms"
+    );
+    let broken = StatusInput {
+        connection: Some(Connection::Error),
+        ..full_input()
+    };
+    assert!(text(&broken, None).starts_with("Ready | api error | claude-opus-5-6/medium | "));
+}
+
+#[test]
+fn a_layout_saved_with_the_old_default_segments_reads_as_it_did() {
+    let old = [
+        "activity",
+        "context_percent",
+        "thread",
+        "model",
+        "reasoning",
+        "context_tokens",
+        "tps",
+        "connection",
+        "cwd",
+    ];
+    assert_eq!(
+        text(&full_input(), Some(&old)),
+        "Ready | ctx 18% | Casual Greeting | claude-opus-5-6 | think medium | 35k/200k | 18 t/s \
+         | api 62ms | /src"
+    );
+}
+
+#[test]
+fn the_context_reads_as_the_user_set_compaction() {
+    let shown = |stats: Value| {
+        let input = StatusInput {
+            usage: UsageFigures::from_stats(&args(stats)),
+            ..StatusInput::default()
+        };
+        text(&input, Some(&["context_usage"]))
+    };
+    let cases = [
+        // A token trigger, and a server too old to say how it was set.
+        (
+            json!({"total_tokens": 35_000, "context_limit": 1_000_000,
+                   "compact_trigger_tokens": 200_000, "compact_threshold_mode": "tokens"}),
+            "35k/200k/1M [██░░░░░░░░]",
+        ),
+        (
+            json!({"total_tokens": 35_000, "context_limit": 1_000_000,
+                   "compact_trigger_tokens": 200_000}),
+            "35k/200k/1M [██░░░░░░░░]",
+        ),
+        // A percentage: both shares are of the window, the bar of the way.
+        (
+            json!({"total_tokens": 400_000, "context_limit": 1_000_000,
+                   "compact_trigger_tokens": 800_000, "compact_threshold_mode": "percentage"}),
+            "40%/80%/1M [█████░░░░░]",
+        ),
+        // A sliding window, measured in turns whatever the tokens say.
+        (
+            json!({"total_tokens": 35_000, "context_limit": 1_000_000,
+                   "compact_trigger_tokens": null, "compact_threshold_mode": null,
+                   "context_cycles": 3, "sliding_window_cycles": 5}),
+            "3/5 turns/1M [██████░░░░]",
+        ),
+        // Nothing to reach before the window: off, or a trigger at it.
+        (
+            json!({"total_tokens": 350_000, "context_limit": 1_000_000,
+                   "compact_trigger_tokens": null}),
+            "350k/1M [████░░░░░░]",
+        ),
+        (
+            json!({"total_tokens": 350_000, "context_limit": 1_000_000,
+                   "compact_trigger_tokens": 1_000_000, "compact_threshold_mode": "percentage"}),
+            "350k/1M [████░░░░░░]",
+        ),
+        // Past the trigger the bar is full, not wider.
+        (
+            json!({"total_tokens": 250_000, "context_limit": 1_000_000,
+                   "compact_trigger_tokens": 200_000}),
+            "250k/200k/1M [██████████]",
+        ),
+        // Turns left from before the mode was changed.
+        (
+            json!({"total_tokens": 35_000, "context_limit": 1_000_000,
+                   "compact_trigger_tokens": 200_000, "context_management": "auto_compact",
+                   "context_cycles": 4, "sliding_window_cycles": 5}),
+            "35k/200k/1M [██░░░░░░░░]",
+        ),
+        // A window that holds or keeps no turns is not a position in one.
+        (
+            json!({"total_tokens": 35_000, "context_limit": 1_000_000,
+                   "context_cycles": 0, "sliding_window_cycles": 5}),
+            "35k/1M [░░░░░░░░░░]",
+        ),
+        (
+            json!({"total_tokens": 35_000, "context_limit": 1_000_000,
+                   "context_cycles": 3, "sliding_window_cycles": 0}),
+            "35k/1M [░░░░░░░░░░]",
+        ),
+        // What is not known is not guessed.
+        (json!({"total_tokens": 35_000}), "ctx 35k"),
+        (
+            json!({"total_tokens": 35_000, "context_limit": 0}),
+            "ctx 35k",
+        ),
+        (json!({"usage_percentage": 40.0}), "ctx 40% [████░░░░░░]"),
+        (json!({}), ""),
+    ];
+    for (stats, expected) in cases {
+        assert_eq!(shown(stats.clone()), expected, "{stats}");
+    }
+}
+
+#[test]
+fn the_context_is_colored_by_the_share_of_the_window_and_drawn_for_the_terminal() {
+    let shown = |used: u64, turns: Option<u64>, caps| {
+        let mut stats = args(json!({
+            "total_tokens": used, "context_limit": 1_000_000, "compact_trigger_tokens": 990_000,
+        }));
+        if let Some(turns) = turns {
+            stats.insert("context_cycles".into(), turns.into());
+            stats.insert("sliding_window_cycles".into(), 10.into());
+        }
+        let input = StatusInput {
+            usage: UsageFigures::from_stats(&stats),
+            ..StatusInput::default()
+        };
+        drawn(&input, Some(&["context_usage"]), caps)
+    };
+    assert_eq!(
+        shown(790_000, None, ASCII),
+        "|[status:790k/990k/1M [########--]]"
+    );
+    assert_eq!(
+        shown(800_000, None, UNICODE),
+        "|[busy:800k/990k/1M [████████░░]]"
+    );
+    assert_eq!(
+        shown(950_000, None, UNICODE),
+        "|[error:950k/990k/1M [██████████]]"
+    );
+    assert_eq!(
+        shown(950_000, Some(1), UNICODE),
+        "|[error:1/10 turns/1M [█░░░░░░░░░]]",
+        "few turns can still fill the window"
+    );
+}
+
+#[test]
+fn the_model_carries_its_effort() {
+    let shown = |model: Option<&str>, reasoning: Option<&str>, connection| {
+        let input = StatusInput {
+            model: model.map(str::to_owned),
+            reasoning: reasoning.map(str::to_owned),
+            connection: Some(connection),
+            ..StatusInput::default()
+        };
+        text(&input, Some(&["model_effort"]))
+    };
+    let up = Connection::Ok { latency_ms: None };
+    assert_eq!(shown(Some("opus"), Some("think high"), up), "opus/high");
+    assert_eq!(shown(Some("opus"), Some("think on"), up), "opus/on");
+    assert_eq!(shown(Some("opus"), None, up), "opus", "thinking is off");
+    assert_eq!(
+        shown(None, Some("think high"), up),
+        "",
+        "no model, no effort"
+    );
+    assert_eq!(
+        shown(Some("opus"), Some("think high"), Connection::Disconnected),
+        ""
+    );
+    let long = "m".repeat(45);
+    assert_eq!(
+        shown(Some(&long), Some("think high"), up),
+        format!("{}.../high", "m".repeat(37)),
+        "a long name is cut, never its effort"
+    );
+}
+
+#[test]
+fn no_active_threads_is_said_and_an_unknown_count_is_not() {
+    let shown = |active_threads, connection| {
+        let input = StatusInput {
+            active_threads,
+            connection: Some(connection),
+            ..StatusInput::default()
+        };
+        text(&input, Some(&["active_threads"]))
+    };
+    let up = Connection::Ok { latency_ms: None };
+    assert_eq!(shown(Some(0), up), "Active threads 0");
+    assert_eq!(shown(Some(12), up), "Active threads 12");
+    assert_eq!(shown(None, up), "");
+    assert_eq!(shown(Some(12), Connection::Disconnected), "");
 }
 
 fn layout_of(top: Option<&[&str]>, under: &[&str], turn: Option<&[&str]>) -> StatusBarLayout {
@@ -371,10 +629,13 @@ fn statusbar_get_answers_with_the_python_payload() {
                 "turn": null,
                 "turn_default_segments": ["turn_time", "tps"],
                 "builtin_segments": [
-                    "activity", "notice", "context_percent", "queued", "thread", "model",
-                    "reasoning", "context_tokens", "tps", "connection", "cwd"
+                    "activity", "notice", "model_effort", "context_usage", "queued",
+                    "active_threads", "connection"
                 ],
-                "extra_segments": ["turn_time", "cost", "context_window", "context_bar", "brand"],
+                "extra_segments": [
+                    "thread", "model", "reasoning", "context_percent", "context_tokens", "tps",
+                    "cwd", "turn_time", "cost", "context_window", "context_bar", "brand"
+                ],
                 "segment_groups": {
                     "context": ["context_percent", "context_window", "context_tokens", "context_bar"]
                 },

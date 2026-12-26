@@ -22,6 +22,7 @@ use nym_core::pytext;
 use nym_core::row::{Row, Span, Style};
 use nym_core::state::{Outcome, TurnSummary};
 use nym_core::text::{self, ELLIPSIS, one_line, truncate};
+use serde_json::Value;
 
 use crate::overview::{first_number, number};
 use crate::plain::fit_row;
@@ -157,8 +158,26 @@ pub enum Trigger {
     Tokens(f64),
 }
 
-/// The context window figures: tokens in use, the window, the share in use
-/// and the compaction trigger.
+/// How the user states the compaction trigger, so `context_usage` words it
+/// the same way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TriggerUnit {
+    /// A token count; also what a backend too old to say counts as.
+    #[default]
+    Tokens,
+    /// A share of the model's window.
+    Percent,
+}
+
+/// Where a sliding window stands: the turns it holds and the turns it keeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TurnWindow {
+    pub held: f64,
+    pub kept: f64,
+}
+
+/// The context window figures: tokens in use, the window, the share in use,
+/// the compaction trigger, and the sliding window when there is one instead.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ContextFigures {
     pub used: Option<f64>,
@@ -166,6 +185,8 @@ pub struct ContextFigures {
     /// Percent of the window in use, 0 to 100.
     pub percent: Option<f64>,
     pub trigger: Trigger,
+    pub trigger_unit: TriggerUnit,
+    pub turns: Option<TurnWindow>,
 }
 
 impl ContextFigures {
@@ -193,11 +214,27 @@ impl ContextFigures {
                 _ => Trigger::Off,
             },
         };
+        let trigger_unit = match stats.get("compact_threshold_mode").and_then(Value::as_str) {
+            Some("percentage") => TriggerUnit::Percent,
+            _ => TriggerUnit::Tokens,
+        };
+        // Live figures merge into the last turn's, whose turns stay behind
+        // when the mode has changed since.
+        let sliding = stats
+            .get("context_management")
+            .and_then(Value::as_str)
+            .is_none_or(|mode| mode == "sliding_window");
+        let turns = first_number(stats, &["context_cycles"])
+            .zip(first_number(stats, &["sliding_window_cycles"]))
+            .filter(|(held, kept)| sliding && *held > 0.0 && *kept > 0.0)
+            .map(|(held, kept)| TurnWindow { held, kept });
         Self {
             used,
             limit,
             percent,
             trigger,
+            trigger_unit,
+            turns,
         }
     }
 }
@@ -252,7 +289,11 @@ pub struct StatusInput {
     pub queued: usize,
     pub thread: Option<String>,
     pub model: Option<String>,
+    /// As `/think` labels it: `think high`, `think on`; `None` when off.
     pub reasoning: Option<String>,
+    /// The user's other threads that are working or worked lately; `None`
+    /// from a backend that does not count them.
+    pub active_threads: Option<i64>,
     pub connection: Option<Connection>,
     pub cwd: Option<Cwd>,
     pub last_turn: Option<LastTurn>,
@@ -437,6 +478,31 @@ fn segment(key: SegmentKey, input: &StatusInput, ctx: &BarCtx<'_>) -> Option<Seg
                 keep: true,
             })
         }
+        SegmentKey::ModelEffort => {
+            let model = model_label(input)?;
+            let effort = input
+                .reasoning
+                .as_deref()
+                .map(one_line)
+                .map(|label| label.strip_prefix("think ").unwrap_or(&label).to_owned())
+                .filter(|effort| !effort.is_empty());
+            let text = match effort {
+                Some(effort) => format!("{model}/{effort}"),
+                None => model,
+            };
+            Segment::new(text, Look::Plain)
+        }
+        SegmentKey::ContextUsage => context_usage(&usage.context, ctx),
+        SegmentKey::ActiveThreads => {
+            // Whatever was counted, the threads went on without this client.
+            if input.connection == Some(Connection::Disconnected) {
+                return None;
+            }
+            Segment::new(
+                format!("Active threads {}", input.active_threads?),
+                Look::Plain,
+            )
+        }
         SegmentKey::ContextPercent => context_piece(&usage.context, Piece::Percent, ctx),
         SegmentKey::ContextWindow => context_piece(&usage.context, Piece::Window, ctx),
         SegmentKey::ContextTokens => context_piece(&usage.context, Piece::Tokens, ctx),
@@ -447,15 +513,7 @@ fn segment(key: SegmentKey, input: &StatusInput, ctx: &BarCtx<'_>) -> Option<Seg
             truncate(&one_line(input.thread.as_deref()?), THREAD_MAX_CELLS),
             Look::Plain,
         ),
-        SegmentKey::Model => {
-            if input.connection == Some(Connection::Disconnected) {
-                return None;
-            }
-            Segment::new(
-                truncate(&one_line(input.model.as_deref()?), MODEL_MAX_CELLS),
-                Look::Plain,
-            )
-        }
+        SegmentKey::Model => Segment::new(model_label(input)?, Look::Plain),
         SegmentKey::Reasoning => Segment::new(one_line(input.reasoning.as_deref()?), Look::Accent),
         SegmentKey::Tps => {
             let rate = usage.tokens_per_second?;
@@ -494,6 +552,15 @@ fn segment(key: SegmentKey, input: &StatusInput, ctx: &BarCtx<'_>) -> Option<Seg
         }
         SegmentKey::Brand => Segment::new("Nymeria".to_owned(), Look::Accent),
     }
+}
+
+/// The model id, cut to its cap; `None` while disconnected, or unknown.
+fn model_label(input: &StatusInput) -> Option<String> {
+    if input.connection == Some(Connection::Disconnected) {
+        return None;
+    }
+    let model = truncate(&one_line(input.model.as_deref()?), MODEL_MAX_CELLS);
+    (!model.is_empty()).then_some(model)
 }
 
 /// A notice as the bar words it, whole; `None` with nothing to say.
@@ -541,6 +608,63 @@ fn spinner_frame(ctx: &BarCtx<'_>) -> Option<&'static str> {
         &ASCII_FRAMES
     };
     ctx.spinner.map(|index| frames[index % frames.len()])
+}
+
+/// The default bar's context figure: what is in use, where compaction
+/// starts, the model's window, then a bar of the way to compaction. The
+/// first two read as the user set the trigger: `35k/200k/1M`, `18%/80%/1M`,
+/// or `12/50 turns/1M` for a sliding window. With nothing before the window
+/// to reach, `35k/1M` and a bar of the window.
+fn context_usage(figures: &ContextFigures, ctx: &BarCtx<'_>) -> Option<Segment> {
+    let limit = figures.limit.filter(|limit| *limit > 0.0);
+    let window = limit.map(|limit| format!("/{}", fmt_tokens(limit)));
+    let window = window.as_deref().unwrap_or_default();
+    let trigger = match (figures.trigger, limit) {
+        (Trigger::Tokens(trigger), Some(limit)) if trigger > 0.0 && trigger < limit => {
+            Some((trigger, limit))
+        }
+        _ => None,
+    };
+    let (text, reached) = if let Some(TurnWindow { held, kept }) = figures.turns {
+        let text = format!("{held:.0}/{kept:.0} turns{window}");
+        (text, Some(held / kept * 100.0))
+    } else {
+        match (figures.used, trigger, figures.percent) {
+            (Some(used), Some((trigger, limit)), Some(percent)) => {
+                let text = match figures.trigger_unit {
+                    TriggerUnit::Tokens => {
+                        format!("{}/{}{window}", fmt_tokens(used), fmt_tokens(trigger))
+                    }
+                    TriggerUnit::Percent => {
+                        format!("{percent:.0}%/{:.0}%{window}", trigger / limit * 100.0)
+                    }
+                };
+                (text, Some(used / trigger * 100.0))
+            }
+            (Some(used), None, Some(percent)) if limit.is_some() => {
+                (format!("{}{window}", fmt_tokens(used)), Some(percent))
+            }
+            (_, _, Some(percent)) => (format!("ctx {percent:.0}%"), Some(percent)),
+            // Nothing beside it to say what a bare count counts.
+            (Some(used), _, None) => (format!("ctx {}", fmt_tokens(used)), None),
+            (None, _, None) => return None,
+        }
+    };
+    let text = match reached {
+        Some(reached) => format!("{text} [{}]", context_bar(reached, None, ctx.caps)),
+        None => text,
+    };
+    Segment::new(text, context_look(figures.percent))
+}
+
+/// The share of the model's window in use colors every context figure,
+/// whatever it is measured against.
+fn context_look(window_percent: Option<f64>) -> Look {
+    match window_percent {
+        Some(percent) if percent >= 95.0 => Look::Error,
+        Some(percent) if percent >= 80.0 => Look::Warning,
+        _ => Look::Plain,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -609,12 +733,7 @@ fn context_piece(figures: &ContextFigures, piece: Piece, ctx: &BarCtx<'_>) -> Op
         }
         (None, _, None) => return None,
     };
-    let look = match window_percent {
-        Some(percent) if percent >= 95.0 => Look::Error,
-        Some(percent) if percent >= 80.0 => Look::Warning,
-        _ => Look::Plain,
-    };
-    Segment::new(text, look)
+    Segment::new(text, context_look(window_percent))
 }
 
 fn context_bar(percent: f64, fraction: Option<f64>, caps: RenderCaps) -> String {

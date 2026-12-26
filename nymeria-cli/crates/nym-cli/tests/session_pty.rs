@@ -569,19 +569,12 @@ fn the_welcome_and_the_bar_show_what_the_server_says_about_the_thread() {
         .rposition(|row| row.starts_with("─") && row.chars().all(|c| c == '─'))
         .unwrap_or_else(|| panic!("no composer in {rows:#?}"));
     let bar = &rows[rule - 3];
+    // The model and its effort, how full the context is against where it is
+    // compacted (set as a percentage) and the window, the other threads.
     assert!(
-        bar.starts_with("Ready"),
-        "{:#?}",
-        &rows[rule.saturating_sub(6)..]
-    );
-    assert!(
-        bar.contains("Analyst") && bar.contains("claude-opus-5-5"),
-        "{bar}"
-    );
-    // Reasoning and how full the context is against its compaction point.
-    assert!(bar.contains("think high"), "{bar}");
-    assert!(
-        bar.contains("ctx 50%") && bar.contains("181k/360k"),
+        bar.starts_with(
+            "Ready | claude-opus-5-5/high | 45%/90%/400k [█████░░░░░] | Active threads 3 | api "
+        ),
         "{bar}"
     );
     session.send(b"\x04");
@@ -692,12 +685,8 @@ fn a_thread_the_overview_has_no_title_for_keeps_the_listed_one() {
             Reply::json(200, overview),
         );
         let mut session = start_connected(test, &backend, "-r thread-1", 100, 24);
-        session.wait_for("the listed title on the bar and the window", WAIT, |emu| {
+        session.wait_for("the listed title on the window", WAIT, |emu| {
             emu.title().as_deref() == Some("Fixture notes")
-                && emu
-                    .screen_text()
-                    .iter()
-                    .any(|row| row.starts_with("Ready | Fixture notes"))
         });
         session.send(b"\x04");
         session.wait_for_text("exit=0", WAIT);

@@ -449,10 +449,11 @@ impl Chat {
             self.thread = None;
             self.title = None;
             self.overview = None;
+            // Before the session goes: the model hinted is no word on this place.
+            self.hints_settled();
             self.session = Session::new(None);
             self.new_thread_written = false;
             self.claiming = None;
-            self.reasoning_hint = None;
             self.catalog_moved();
             effects.push(Effect::NewThread);
         } else if !first {
@@ -473,6 +474,7 @@ impl Chat {
         self.backend_version = connected.backend_version;
         self.identity = Some(connected.identity);
         self.latency_ms = Some(connected.latency_ms);
+        self.poll_later(now);
         // Not read again for a thread that stays open.
         if self.thread.is_none() {
             self.account = connected.account;

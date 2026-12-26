@@ -1155,6 +1155,7 @@ Top-level sections:
 | Section | Contents |
 |---------|----------|
 | `thread` | id/title/platform/pin/callable/recovery metadata, and `exists`: false for an id nothing has written to yet (a client reserves one before its first message) |
+| `threads` | `active_count`: the user's OTHER threads (never this one) that a turn is running on now or ran on within `ACTIVE_THREADS_WINDOW_MINUTES` (60). Every turn counts, a callable thread's too, and so does a scheduled workflow. After a restart, turns callable threads ran before it are forgotten |
 | `status` | processing flag and checkpoint revision |
 | `context` | token counts, context limit, compaction stats, context mode |
 | `config_summary` | customization flags and prompt char counts, not prompt bodies |
@@ -1206,7 +1207,7 @@ comes into being with its first write (a message, or a setting).
 |---------|----------|
 | `backend` | `version` |
 | `llm`, `tools`, `skills` | what a new thread starts with |
-| `threads` | `total_count`, and `working_count`: threads a turn is running on right now |
+| `threads` | `total_count`; `working_count`: threads a turn is running on right now; `active_count`: those plus the threads that ran one within `ACTIVE_THREADS_WINDOW_MINUTES` |
 | `todos`, `triggers` | the same counts and lists as in the thread overview, over all of the caller's threads |
 | `user` | effective authenticated user id/display name/role |
 | `starters` | ways to begin: a list of `{question, prompt}`, the question in the new thread's own voice ("What's my role?") and `prompt` the opening of a message that answers it, for the user to finish |
@@ -1294,6 +1295,7 @@ Get context window usage statistics for a thread.
   "usage_percentage": 22.5,
   "compaction_count": 1,
   "compact_trigger_tokens": 160000,
+  "compact_threshold_mode": "percentage",
   "last_compaction": "2025-01-15T10:30:00Z",
   "context_management": "auto_compact",
   "cost_usd_last": 0.012345,
@@ -1327,6 +1329,14 @@ Token-field semantics (2026-07-04 repair pass):
 threshold overrides applied and, in tokens mode, clamped to the usable window
 (the context window minus the thread's output cap, see the compaction doc);
 it is `null` when `context_management` is not `auto_compact`.
+`compact_threshold_mode` says how that trigger was configured, `tokens` or
+`percentage` (per-thread overrides applied), so a client can word it the same
+way; `null` with it.
+
+With `context_management: "sliding_window"` two more keys give the position in
+turns: `context_cycles` (turns held, never above the limit) and
+`sliding_window_cycles` (the limit). They are absent in every other mode, and
+when the thread's messages could not be read.
 
 ---
 
@@ -1719,7 +1729,7 @@ Returns the callable thread tools actually available from that caller thread aft
 | Type | Description | Fields |
 |------|-------------|--------|
 | `llm_call_started` | Status-only: an LLM call was just dispatched to the provider (fires per call, including post-tool sub-turn calls), before any token arrives. Lets activity indicators label the pre-first-token wait honestly. | `model` (active candidate, fallback-swap-aware), `reasoning` (whether the call's first output will be thinking tokens) |
-| `context_usage` | Status-only: how full the context window is after the model call that just ended (fires per call, so a long tool-using turn reports it many times). Lets a context bar follow the turn instead of jumping at `done`. Not sent for a call that reported no usage. Mirrored to `/autonomous/stream` | `total_tokens` (that call's prompt size: the window's occupancy), `context_limit` (the model's window), `usage_percentage` (of the window), `compact_trigger_tokens` (the resolved auto-compact threshold; `null` when auto-compaction is off), `context_management`, `model`. Same keys and meaning as `context_stats`; a client folds them into the stats it holds, and the turn's `done` carries the same occupancy |
+| `context_usage` | Status-only: how full the context window is after the model call that just ended (fires per call, so a long tool-using turn reports it many times). Lets a context bar follow the turn instead of jumping at `done`. Not sent for a call that reported no usage. Mirrored to `/autonomous/stream` | `total_tokens` (that call's prompt size: the window's occupancy), `context_limit` (the model's window), `usage_percentage` (of the window), `compact_trigger_tokens` (the resolved auto-compact threshold; `null` when auto-compaction is off), `compact_threshold_mode`, `context_management`, `model`. Same keys and meaning as `context_stats`; a client folds them into the stats it holds, and the turn's `done` carries the same occupancy |
 | `thinking` | Agent reasoning / extended-thinking text. Empty `content` means the model is thinking and has no text to show yet: show a status, add nothing to the transcript (sent at most once per thinking block, when its first delta is empty; Claude 5.6 opens every block this way and sends the summary at the end of the block). With `update: true` it is a progress update instead: the API's summary of a note the model wrote for the user between tool calls (thinking display mode `updates`); show it as text marked as a summary, not as reasoning | `content`, optional `update` |
 | `tool_call_delta` | Status-only hint that the model is streaming tool-call argument chunks before the tool starts | none |
 | `tool_call` | Tool being invoked | `name`, `args`, `started_at` (server ISO-8601 UTC), `timeout_seconds` (the budget for THIS call; render elapsed/max: a tool that declares its inline wait (`wait_for_reply`, a callable or template thread with `wait_seconds`, `spawn_thread` with `prompt`) reports that clamped wait, the longest the call blocks; any other call reports the seconds before the backend terminates it, which a tool may derive above the default for a multi-query search or multi-URL fetch; a call dispatched by name through `tool_invoke` never reports more than the dispatching call); on a managed MCP tool also `tool_type` (`mcp_server`), `server_id`, `server_name` (origin server for a provenance badge; the `name` stays the clean `mcp__server__tool`) |

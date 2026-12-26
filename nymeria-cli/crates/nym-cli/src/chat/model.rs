@@ -199,6 +199,12 @@ pub enum Effect {
         thread_id: String,
         context: bool,
     },
+    /// Time `GET /health` and read the overview the bar is drawn from again
+    /// (this thread's, or the account's), and report with [`Chat::polled`].
+    Poll {
+        thread_id: Option<String>,
+        number: u64,
+    },
     /// Read again what is said of the session's thread before it starts
     /// (this id is reserved for it), and report with
     /// [`Chat::unstarted_read`].
@@ -473,6 +479,11 @@ pub struct Chat {
     /// How many times [`Effect::ReadUnstarted`] was asked for; only the last
     /// one's answer counts.
     unstarted_reads: u64,
+    /// When [`Effect::Poll`] is next due; `None` before the first connection.
+    poll_at: Option<Duration>,
+    /// How many polls were asked for, counting connections too; only the
+    /// last one's answer counts.
+    polls: u64,
     /// The commands this session knows; empty (only the client's own) until
     /// one is cached or fetched.
     pub catalog: Catalog,
@@ -490,8 +501,9 @@ pub struct Chat {
     command_out: Option<Pending>,
     /// A thread a command switched to, while it loads.
     switching: Option<Switching>,
-    /// The reasoning label a command's state hint set (`None` inside: off),
-    /// over what the overview said.
+    /// The model and the reasoning label a command's state hint set (`None`
+    /// inside: off), over what the overview says until it is read again.
+    pub model_hint: Option<String>,
     pub reasoning_hint: Option<Option<String>>,
     /// A connection change on its way: nothing is sent until it answers.
     linking: Option<Running>,
@@ -581,6 +593,8 @@ impl Chat {
             new_thread: Some(new_thread),
             new_thread_written: false,
             unstarted_reads: 0,
+            poll_at: None,
+            polls: 0,
             catalog: Catalog::default(),
             catalog_state: CatalogState::default(),
             backend_version: String::new(),
@@ -590,6 +604,7 @@ impl Chat {
             commands: VecDeque::new(),
             command_out: None,
             switching: None,
+            model_hint: None,
             reasoning_hint: None,
             linking: None,
             local: None,
@@ -640,8 +655,15 @@ impl Chat {
 
     /// Time has passed: releases a held Escape, and the keys held to see
     /// whether they are a paste (a paste that went quiet, whole); a prompt
-    /// the screen was freed for opens.
+    /// the screen was freed for opens; what the bar shows is read again when
+    /// that is due.
     pub fn tick(&mut self, now: Duration) -> Vec<Effect> {
+        let mut effects = self.release_keys(now);
+        effects.extend(self.poll(now));
+        effects
+    }
+
+    fn release_keys(&mut self, now: Duration) -> Vec<Effect> {
         if let Some(timed) = &self.notice
             && timed.until.is_some_and(|until| now >= until)
         {
@@ -666,7 +688,7 @@ impl Chat {
 
     /// A key arrived.
     pub fn key(&mut self, key: Key, now: Duration) -> Vec<Effect> {
-        let mut effects = self.tick(now);
+        let mut effects = self.release_keys(now);
         if let Filtered::Key(key) = self.escape.key(key, now) {
             effects.extend(self.through_bursts(key, now, now));
         }

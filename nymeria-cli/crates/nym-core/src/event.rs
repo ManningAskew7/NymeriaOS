@@ -291,13 +291,18 @@ pub mod code {
     pub const TURN_LOST: &str = "turn_lost";
 }
 
+/// Where a sliding window stands: in a `done` payload's `context_stats` and
+/// the overview's `context`, in that mode alone, and never in `context_usage`.
+pub const SLIDING_WINDOW_KEYS: [&str; 2] = ["context_cycles", "sliding_window_cycles"];
+
 /// The occupancy keys a `context_usage` payload can carry: a subset of the
 /// `done` payload's `context_stats` keys, with the same meaning.
-pub const CONTEXT_USAGE_KEYS: [&str; 6] = [
+pub const CONTEXT_USAGE_KEYS: [&str; 7] = [
     "total_tokens",
     "context_limit",
     "usage_percentage",
     "compact_trigger_tokens",
+    "compact_threshold_mode",
     "context_management",
     "model",
 ];

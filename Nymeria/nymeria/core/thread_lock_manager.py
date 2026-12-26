@@ -112,6 +112,11 @@ async def async_event_wait(
         await asyncio.sleep(min(poll_interval, max(deadline - time.monotonic(), 0)))
 
 
+# The holders that run a turn; the others (a compaction, a prune, a delete)
+# only keep one out.
+_TURN_HOLDERS = frozenset({"user", "autonomous"})
+
+
 class ThreadLockManager:
     """Per-thread locking to prevent concurrent access to the same conversation.
 
@@ -125,6 +130,7 @@ class ThreadLockManager:
         self._locks: Dict[str, threading.Lock] = {}
         self._lock_info: Dict[str, Dict[str, Any]] = {}
         self._abort_events: Dict[str, threading.Event] = {}
+        self._turn_ended_at: Dict[str, float] = {}
         self._meta_lock = threading.Lock()
 
     def get_lock(self, thread_id: str) -> threading.Lock:
@@ -144,9 +150,23 @@ class ThreadLockManager:
             }
 
     def clear_lock_info(self, thread_id: str):
-        """Clear lock holder metadata."""
+        """Clear lock holder metadata, noting when a turn ended."""
         with self._meta_lock:
-            self._lock_info.pop(thread_id, None)
+            info = self._lock_info.pop(thread_id, None)
+            if info and info["holder"] in _TURN_HOLDERS:
+                self._turn_ended_at[thread_id] = time.time()
+
+    def turns_ended_since(self, since: float) -> set[str]:
+        """Threads whose last turn, of any source, ended at or after ``since``.
+
+        Epoch seconds, and this process only: a restart forgets.
+        """
+        with self._meta_lock:
+            return {
+                thread_id
+                for thread_id, ended_at in self._turn_ended_at.items()
+                if ended_at >= since
+            }
 
     def get_abort_event(self, thread_id: str) -> threading.Event:
         """Get or create an abort event for a specific thread_id."""

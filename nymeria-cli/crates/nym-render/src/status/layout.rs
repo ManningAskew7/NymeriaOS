@@ -15,23 +15,31 @@ pub enum SegmentKey {
     Activity,
     /// `notice`: a warning or error for a few seconds. Cut, never dropped.
     Notice,
-    /// `context_percent`: `ctx 45%`.
-    ContextPercent,
+    /// `model_effort`: `claude-opus-5-6/medium`; left out while disconnected.
+    ModelEffort,
+    /// `context_usage`: `35k/200k/1M [██░░░░░░░░]`, the tokens in use, where
+    /// compaction starts, and the model's window.
+    ContextUsage,
     /// `queued`: `queued 2`.
     Queued,
-    /// `thread`: the thread title.
-    Thread,
-    /// `model`: the model id; left out while disconnected.
-    Model,
-    /// `reasoning`: the thinking label.
-    Reasoning,
-    /// `context_tokens`: `181k/400k`.
-    ContextTokens,
-    /// `tps`: `45 t/s`.
-    Tps,
+    /// `active_threads`: `Active threads 3`, the user's other threads that
+    /// are working or worked lately.
+    ActiveThreads,
     /// `connection`: `api 249ms`, `api error`, `disconnected`, `local`.
     Connection,
-    /// `cwd`: the working directory, home as `~`, its end kept.
+    /// `thread`: the thread title (extra).
+    Thread,
+    /// `model`: the model id; left out while disconnected (extra).
+    Model,
+    /// `reasoning`: the thinking label (extra).
+    Reasoning,
+    /// `context_percent`: `ctx 45%` (extra).
+    ContextPercent,
+    /// `context_tokens`: `181k/400k` (extra).
+    ContextTokens,
+    /// `tps`: `45 t/s` (extra).
+    Tps,
+    /// `cwd`: the working directory, home as `~`, its end kept (extra).
     Cwd,
     /// `turn_time`: the last turn's length (extra).
     TurnTime,
@@ -47,26 +55,31 @@ pub enum SegmentKey {
 
 /// The default bar above the composer, most important first. A broken
 /// connection moves up to right after the activity.
-pub const DEFAULT_TOP: [SegmentKey; 11] = [
+pub const DEFAULT_TOP: [SegmentKey; 7] = [
     SegmentKey::Activity,
     SegmentKey::Notice,
-    SegmentKey::ContextPercent,
+    SegmentKey::ModelEffort,
+    SegmentKey::ContextUsage,
     SegmentKey::Queued,
-    SegmentKey::Thread,
-    SegmentKey::Model,
-    SegmentKey::Reasoning,
-    SegmentKey::ContextTokens,
-    SegmentKey::Tps,
+    SegmentKey::ActiveThreads,
     SegmentKey::Connection,
-    SegmentKey::Cwd,
 ];
 
 /// The default end-of-turn summary line.
 pub const DEFAULT_TURN: [SegmentKey; 2] = [SegmentKey::TurnTime, SegmentKey::Tps];
 
 /// Segments a pinned layout can name that the default bar never shows: the
-/// summary line's defaults, figures that repeat the default ones, the brand.
-pub const EXTRA_SEGMENTS: [SegmentKey; 5] = [
+/// thread, the directory and the single figures the default ones combine
+/// (the Python client's default bar, so layouts saved with them still work),
+/// the summary line's defaults, the brand.
+pub const EXTRA_SEGMENTS: [SegmentKey; 12] = [
+    SegmentKey::Thread,
+    SegmentKey::Model,
+    SegmentKey::Reasoning,
+    SegmentKey::ContextPercent,
+    SegmentKey::ContextTokens,
+    SegmentKey::Tps,
+    SegmentKey::Cwd,
     SegmentKey::TurnTime,
     SegmentKey::Cost,
     SegmentKey::ContextWindow,
@@ -81,6 +94,9 @@ impl SegmentKey {
         match self {
             Self::Activity => "activity",
             Self::Notice => "notice",
+            Self::ModelEffort => "model_effort",
+            Self::ContextUsage => "context_usage",
+            Self::ActiveThreads => "active_threads",
             Self::ContextPercent => "context_percent",
             Self::Queued => "queued",
             Self::Thread => "thread",
@@ -208,8 +224,7 @@ impl fmt::Display for SegmentRef {
     }
 }
 
-/// Every name a ref may use, in the Python client's order: the default
-/// segments, the extras, the groups.
+/// Every name a ref may use: the default segments, the extras, the groups.
 fn all_ref_names() -> Vec<&'static str> {
     DEFAULT_TOP
         .iter()

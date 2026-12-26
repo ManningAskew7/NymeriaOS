@@ -24,9 +24,10 @@ use crate::welcome::{
 };
 
 /// The overview sections the panel and the bar read, borrowed from the
-/// protocol's `Overview`. A thread's has no `threads` and no `starters`;
-/// the account's has those, and no `thread`, `context`, `config_summary` or
-/// `callable`. What feeds neither the panel nor the bar has no field.
+/// protocol's `Overview`. A thread's has no `starters`, and of `threads` only
+/// the count of the others at work; the account's has both whole, and no
+/// `thread`, `context`, `config_summary` or `callable`. What feeds neither
+/// the panel nor the bar has no field.
 #[derive(Clone, Copy, Debug)]
 pub struct OverviewSections<'a> {
     pub thread: &'a JsonMap,
@@ -197,12 +198,12 @@ impl WelcomeInfo {
 
 impl StatusInput {
     /// The bar's facts that come from the overview: the thread's title, the
-    /// model, the reasoning setting as `/think` labels it, and the context
-    /// figures. Everything the session knows instead (activity, notice,
-    /// queue, connection, working directory, last turn, scripts, what to
-    /// call a thread without a title) is left for the caller, and so are the
-    /// rate and the price: they describe a turn, and the bar shows them only
-    /// for a turn this session saw.
+    /// model, the reasoning setting as `/think` labels it, the context
+    /// figures, and how many other threads are active. Everything the session
+    /// knows instead (activity, notice, queue, connection, working directory,
+    /// last turn, scripts, what to call a thread without a title) is left for
+    /// the caller, and so are the rate and the price: they describe a turn,
+    /// and the bar shows them only for a turn this session saw.
     #[must_use]
     pub fn from_overview(overview: &OverviewSections<'_>) -> Self {
         let context = overview.usable(overview.context, "context");
@@ -215,6 +216,9 @@ impl StatusInput {
                 .usable(overview.llm, "llm")
                 .and_then(|llm| string(llm, "thinking_label"))
                 .and_then(|label| think_label(&label)),
+            active_threads: overview
+                .usable(overview.threads, "threads")
+                .and_then(|threads| count(threads, "active_count")),
             usage: UsageFigures {
                 context: context.map(ContextFigures::from_stats).unwrap_or_default(),
                 ..UsageFigures::default()

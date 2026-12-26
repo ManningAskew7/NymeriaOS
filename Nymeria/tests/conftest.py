@@ -166,6 +166,7 @@ class ApiTestSettings:
     fcm_credentials_json: str | None = None
     context_management: str = "none"
     sliding_window_cycles: int = 20
+    active_threads_window_minutes: int = 60
     global_memory_char_limit: int = 22_000
     thread_memory_char_limit: int = 42_000
     team_memory_char_limit: int = 32_000

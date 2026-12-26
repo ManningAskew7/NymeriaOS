@@ -337,6 +337,7 @@ _ENV_CATEGORIES: dict[str, tuple[str, ...]] = {
         "trigger_failure_alert_cooldown_minutes",
         "trigger_busy_alert_after_minutes",
         "activity_retention_hours",
+        "active_threads_window_minutes",
     ),
     "Voice": (
         "tts_provider",

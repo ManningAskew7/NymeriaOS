@@ -58,7 +58,7 @@ def test_overview_of_an_account_with_no_threads(tmp_path: Path, api_client_build
     assert body["llm"]["provider"] == "openai"
     assert body["tools"]["total_effective_count"] > 0
     assert body["skills"]["active_skill_kit_count"] == 1
-    assert body["threads"] == {"total_count": 0, "working_count": 0}
+    assert body["threads"] == {"total_count": 0, "working_count": 0, "active_count": 0}
     assert body["todos"]["active_count"] == 0
     assert body["triggers"]["enabled_count"] == 0
     assert body["user"] == {"id": "owner", "display_name": "Owner", "role": "user"}
@@ -98,7 +98,7 @@ def test_overview_covers_every_thread_of_the_caller_and_nobody_elses(
 
     body = client.get("/overview", headers=api_client_builder.auth(token)).json()
 
-    assert body["threads"] == {"total_count": 3, "working_count": 1}
+    assert body["threads"] == {"total_count": 3, "working_count": 1, "active_count": 1}
     assert body["todos"]["active_count"] == 3
     assert body["todos"]["done_count"] == 1
     assert body["todos"]["next_scheduled_item"]["task"] == "Soon"

@@ -10,8 +10,8 @@ The thread's status is read only while rejoining a lost stream (`transport/api.p
 
 ## Rust client
 
-The status is read when a thread is opened (beside its history), once when the feed first connects (for what started between that read and the feed listening), when the feed comes back after a loss with nothing on screen, and on the feed's `task_started`, `message_added` (another device's message, looked for again after 0.4, 1 and 2 seconds until its turn shows) and turn output with nothing on screen. A thread opened on a message with no answer and no turn named in its status is read again after 0.4, 1 and 2 seconds, until its turn shows. Never on a timer: an idle session makes no request. What a lost feed hid is found when it comes back.
+The status is read when a thread is opened (beside its history), once when the feed first connects (for what started between that read and the feed listening), when the feed comes back after a loss with nothing on screen, and on the feed's `task_started`, `message_added` (another device's message, looked for again after 0.4, 1 and 2 seconds until its turn shows) and turn output with nothing on screen. A thread opened on a message with no answer and no turn named in its status is read again after 0.4, 1 and 2 seconds, until its turn shows. Never on a timer (what the bar shows is, once a minute: D199). What a lost feed hid is found when it comes back.
 
 ## Why
 
-The status names the turn to attach (D06) and the message it answers, which the feed does not. A terminal at rest stays silent on the wire.
+The status names the turn to attach (D06) and the message it answers, which the feed does not. A terminal at rest does not ask for it.

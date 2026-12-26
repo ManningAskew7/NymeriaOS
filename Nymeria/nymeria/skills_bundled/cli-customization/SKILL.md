@@ -15,8 +15,8 @@ metadata:
 
 # CLI Customization
 
-The Nymeria terminal CLI (the Rich REPL) renders a status bar above the
-composer and can render a second, hidden-by-default bar below it. Both are
+The Nymeria terminal client renders a status bar above the composer and
+can render a second, hidden-by-default bar below it. Both are
 user-configurable, and this kit lets you make those changes for the user:
 the same edits they could make themselves with the local `/statusbar`
 command, applied live in every CLI session they have open and persisted in
@@ -39,10 +39,13 @@ Two bars, each an ordered list of segment refs:
 A segment ref is one of:
 
 - a built-in key (listed below in the default bar's priority order)
-- an extra key, rendered only in a pinned layout: `turn_time` (the last
-  turn's wall time), `cost` (its price), `context_window` (share of the
-  model's window, "5% of 1M"), `context_bar` (the fill graphic), `brand`
-  (the "Nymeria" label)
+- an extra key, rendered only in a pinned layout: `thread` (its title,
+  "Main"), `model`, `reasoning` ("think high"), `context_percent` ("ctx
+  23%", how close compaction is), `context_tokens` ("45k/200k", tokens over
+  the compaction point), `tps` (the last turn's tokens per second, "48
+  t/s"), `cwd` ("~/proj"), `turn_time` (the last turn's wall time), `cost`
+  (its price), `context_window` (share of the model's window, "5% of 1M"),
+  `context_bar` (the fill graphic), `brand` (the "Nymeria" label)
 - the group key `context`: expands in place to `context_percent`,
   `context_window`, `context_tokens`, `context_bar`, in that order (layouts
   saved before the context figures were split into separate segments use
@@ -81,27 +84,28 @@ the cwd 30 (it keeps the END of the path). `text:` labels and `script:`
 output are not capped: keep them short, or put them late in the bar.
 
 The default top bar, most important first (a healthy idle bar reads
-`Ready | ctx 23% | Main | claude-opus-5-5 | think high | 45k/200k | 48 t/s | api 249ms | ~/proj`):
+`Ready | claude-opus-5-5/high | 45k/200k/1M [██░░░░░░░░] | Active threads 2 | api 249ms`):
 
 1. `activity`: Ready, or the working state and its timer
 2. `notice`: transient errors and warnings
-3. `context_percent`: the context figure to watch, how close compaction
-   is ("ctx 23%"); the window share when compaction cannot come first
-4. `queued`: messages waiting to send ("queued 2")
-5. `thread`: the thread's title ("Main")
-6. `model`
-7. `reasoning`: the thinking effort ("think high")
-8. `context_tokens`: tokens used over the compaction point, or over the
-   window when compaction cannot come first ("45k/200k")
-9. `tps`: the last turn's tokens per second ("48 t/s")
-10. `connection`: API health and latency ("api 249ms", "local", or
-    "api error" and "disconnected" when broken)
-11. `cwd`: the working directory ("~/proj")
+3. `model_effort`: the model and its reasoning effort
+4. `context_usage`: what is in use, where compaction starts, the model's
+   window, and a bar that fills toward compaction. It reads as compaction is
+   set: `45k/200k/1M`, `18%/80%/1M` for a percentage, `3/5 turns/1M` for a
+   sliding window, `45k/1M` when compaction is off
+5. `queued`: messages waiting to send ("queued 2")
+6. `active_threads`: the user's other threads that are working or ran a turn
+   in the last hour ("Active threads 2")
+7. `connection`: API health and latency ("api 249ms", or "api error" and
+   "disconnected" when broken)
 
-`context_window`, `context_bar` and `brand` are not in the default bar (the
-first two repeat what `context_percent` and `context_tokens` say). To show
-one, pin the full default list with it added where it should rank (example
-below).
+An older terminal client has a different default bar and refuses
+`model_effort`, `context_usage` and `active_threads`. `cli_statusbar_get`
+returns the keys the connected client knows (`builtin_segments`,
+`extra_segments`): build the list from those.
+
+The extras are not in the default bar. To show one, pin the full default
+list with it added where it should rank (examples below).
 
 While the connection is broken the default bar moves `connection` up to
 right after `activity`: once the disconnect notice expires it is the only
@@ -128,13 +132,13 @@ Examples:
 
 - "only show the essentials" with a pinned minimal top bar (keep
   `notice` and `connection` early, they are the alerts):
-  `cli_statusbar_set(bar="top", segments=["activity", "notice", "connection", "context_percent", "model", "tps"])`
-- "my status bar hides the model on my laptop screen": pin the full default
-  list with `model` moved forward, nothing removed:
-  `cli_statusbar_set(bar="top", segments=["activity", "notice", "model", "context_percent", "queued", "thread", "reasoning", "context_tokens", "tps", "connection", "cwd"])`
-- "bring back the context bar graphic": pin the full default list with
-  `context_bar` added after the token count:
-  `cli_statusbar_set(bar="top", segments=["activity", "notice", "context_percent", "queued", "thread", "model", "reasoning", "context_tokens", "context_bar", "tps", "connection", "cwd"])`
+  `cli_statusbar_set(bar="top", segments=["activity", "notice", "connection", "context_usage"])`
+- "my status bar hides the thread count on my laptop screen": pin the full
+  default list with `active_threads` moved forward, nothing removed:
+  `cli_statusbar_set(bar="top", segments=["activity", "notice", "active_threads", "model_effort", "context_usage", "queued", "connection"])`
+- "show the thread's title and the folder again": pin the full default list
+  with `thread` and `cwd` added:
+  `cli_statusbar_set(bar="top", segments=["activity", "notice", "thread", "model_effort", "context_usage", "queued", "active_threads", "connection", "cwd"])`
 - "show a static label under my prompt":
   `cli_statusbar_set(bar="under", segments=["text:PROD", "context"])`
 - "show the git branch under my prompt": script segments are user-installed

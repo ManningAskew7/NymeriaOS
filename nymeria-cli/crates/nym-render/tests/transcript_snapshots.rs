@@ -450,12 +450,14 @@ fn busy_input() -> StatusInput {
             "total_tokens": 181_234,
             "context_limit": 400_000,
             "compact_trigger_tokens": 200_000,
+            "compact_threshold_mode": "tokens",
             "tokens_per_second": 45.3,
         }))),
         queued: 2,
         thread: Some("Build doctor: the failing tests".to_owned()),
         model: Some("claude-opus-5".to_owned()),
         reasoning: Some("think high".to_owned()),
+        active_threads: Some(3),
         connection: Some(Connection::Ok {
             latency_ms: Some(24),
         }),
@@ -473,6 +475,7 @@ fn status_bars_render_as_reviewed() {
     let idle = StatusInput {
         activity: Some(Activity::Ready),
         thread: Some("New Chat".to_owned()),
+        active_threads: Some(0),
         connection: Some(Connection::Disconnected),
         model: Some("hidden while disconnected".to_owned()),
         ..StatusInput::default()

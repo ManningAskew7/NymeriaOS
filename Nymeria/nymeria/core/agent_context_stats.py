@@ -71,6 +71,8 @@ class ContextStatsHost(Protocol):
         self, thread_id: str, user_id: str, cost_usd: Any, cost_unavailable: bool
     ) -> None: ...
 
+    def get_context_cycle_count(self, thread_id: str) -> int: ...
+
     def _compact_trigger_tokens(
         self,
         model_limit: int,
@@ -316,6 +318,7 @@ def get_context_stats(host: ContextStatsHost, thread_id: str) -> Dict[str, Any]:
     compact_trigger = _resolved_compact_trigger(host, thread_id, llm_config, model_limit)
 
     return {
+        **_sliding_window_position(host, thread_id),
         "thread_id": thread_id,
         "model": effective_model,
         "total_tokens": context_used,
@@ -340,6 +343,7 @@ def get_context_stats(host: ContextStatsHost, thread_id: str) -> Dict[str, Any]:
         "usage_percentage": _usage_percentage(context_used, model_limit),
         "compaction_count": usage.compaction_count,
         "compact_trigger_tokens": compact_trigger,
+        "compact_threshold_mode": _resolved_threshold_mode(host, thread_id),
         "last_compaction": usage.last_compaction_at.isoformat() if usage.last_compaction_at else None,
         "context_management": host.settings.context_management,
         "cost_usd_last": usage.last_cost_usd,
@@ -376,6 +380,34 @@ def _resolved_compact_trigger(
     )
 
 
+def _resolved_threshold_mode(host: ContextStatsHost, thread_id: str) -> Optional[str]:
+    """How the thread states its auto-compact trigger: ``tokens`` or ``percentage``.
+
+    None when auto-compaction is not the strategy. A client words the trigger
+    the way it was configured (``200k`` or ``80%``).
+    """
+    if host.settings.context_management != "auto_compact":
+        return None
+    return host._compaction._resolve_threshold_config(thread_id)[0]
+
+
+def _sliding_window_position(host: ContextStatsHost, thread_id: str) -> Dict[str, int]:
+    """Turns held and the turns kept, in sliding-window mode; else nothing.
+
+    Reads the thread's stored messages, so only ``get_context_stats`` calls
+    it: mid-turn a client keeps the figures it has. The count is capped at the
+    limit, since the trim that enforces it runs after the turn.
+    """
+    if host.settings.context_management != "sliding_window":
+        return {}
+    limit = host.settings.sliding_window_cycles
+    # 0 is also what a failed read gives: claim no position then.
+    cycles = host.get_context_cycle_count(thread_id)
+    if cycles <= 0:
+        return {}
+    return {"context_cycles": min(cycles, limit), "sliding_window_cycles": limit}
+
+
 def live_context_usage(
     host: ContextStatsHost, thread_id: str, context_tokens: int
 ) -> Dict[str, Any]:
@@ -400,6 +432,7 @@ def live_context_usage(
         "compact_trigger_tokens": _resolved_compact_trigger(
             host, thread_id, llm_config, model_limit
         ),
+        "compact_threshold_mode": _resolved_threshold_mode(host, thread_id),
         "context_management": host.settings.context_management,
         "model": llm_config.model,
     }

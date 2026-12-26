@@ -3325,6 +3325,12 @@ class Settings(BaseSettings):
         le=168,
         description="Hours to retain activity log entries (1-168)"
     )
+    active_threads_window_minutes: int = Field(
+        default=60,
+        ge=1,
+        le=1440,
+        description="How recently a thread must have run a turn for a client's 'Active threads' figure to count it (1-1440 minutes); bounded by the activity log's retention"
+    )
 
     # Dreaming defaults. Global fallbacks for the per-thread DreamingConfig
     # gating fields: a thread that leaves a field blank inherits the value here,

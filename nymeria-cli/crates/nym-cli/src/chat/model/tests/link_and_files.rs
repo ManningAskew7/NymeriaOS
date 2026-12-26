@@ -448,6 +448,42 @@ fn a_new_place_brings_its_own_account_for_the_welcome() {
 }
 
 #[test]
+fn a_new_place_forgets_what_a_command_said_of_the_one_before() {
+    let mut chat = signed_in();
+    chat.model_hint = Some("hinted".to_owned());
+    chat.reasoning_hint = Some(None);
+    run(&mut chat, "/account switch robin", at(1));
+    chat.linked(proven("http://backend.test", "robin", "robin", None), at(2));
+    assert_eq!(chat.model_hint, None);
+    assert_eq!(chat.reasoning_hint, None);
+    assert_eq!(chat.session.model, "", "nothing ran here yet");
+}
+
+#[test]
+fn an_answer_asked_for_over_the_connection_before_is_dropped() {
+    let mut chat = signed_in();
+    chat.feed(FeedItem::Up, at(0));
+    let Some(Effect::Poll { thread_id, number }) = chat.tick(at(90_000)).pop() else {
+        panic!("a poll was due");
+    };
+    run(&mut chat, "/reconnect", at(90_001));
+    chat.linked(
+        proven("http://backend.test", "default", "sam", None),
+        at(90_002),
+    );
+    let before = chat.latency_ms;
+    assert!(!chat.polled(thread_id.as_deref(), number, Some(4_321), None));
+    assert_eq!(chat.latency_ms, before);
+    // The next one is a whole interval after the new connection.
+    let due = at(90_002) + super::super::bar::POLL_EVERY;
+    assert!(
+        chat.tick(due)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Poll { .. }))
+    );
+}
+
+#[test]
 fn a_reconnect_with_a_thread_open_keeps_what_was_known_of_the_account() {
     // The thread the first message made has no overview yet: the bar's model
     // is still the account's.

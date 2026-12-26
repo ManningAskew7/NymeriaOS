@@ -550,6 +550,18 @@ fn a_switch_forgets_the_title_heard_on_the_thread_left() {
 }
 
 #[test]
+fn a_switch_forgets_the_model_a_command_set_on_the_thread_left() {
+    let mut chat = admin();
+    run(&mut chat, "/model claude-sonnet-5-5", at(1));
+    answer(&mut chat, &form_fixture("hint-model")["response"], at(2));
+    assert!(chat.model_hint.is_some());
+    run(&mut chat, "/thread switch thread-2", at(3));
+    switch_lands(&mut chat, at(4));
+    assert_eq!(chat.model_hint, None);
+    assert_eq!(chat.session.model, "", "nothing ran here yet");
+}
+
+#[test]
 fn a_submitted_steps_text_leaves_the_composer() {
     let mut chat = admin();
     picker_over(&mut chat, "", at(1));

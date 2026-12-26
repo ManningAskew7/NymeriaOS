@@ -420,6 +420,7 @@ def test_get_stats_returns_dict_with_expected_keys(monkeypatch: pytest.MonkeyPat
         # tokens-mode 200k trigger clamped to the 100k model limit.
         # #115: the 200k default clamps to the usable 80% of the patched 100k window.
         "compact_trigger_tokens": 80_000,
+        "compact_threshold_mode": "tokens",
         "last_compaction": compaction_at.isoformat(),
         "context_management": "auto_compact",
         "cost_usd_last": None,
@@ -820,6 +821,9 @@ class _ProtocolHost:
     ) -> None:
         return None
 
+    def get_context_cycle_count(self, thread_id: str) -> int:
+        return 0
+
     def _compact_trigger_tokens(
         self,
         model_limit: int,
@@ -873,6 +877,7 @@ def test_live_usage_describes_one_call_in_the_end_of_turn_keys(
         "context_limit": 1_000_000,
         "usage_percentage": 18.1,
         "compact_trigger_tokens": 400_000,
+        "compact_threshold_mode": "tokens",
         "context_management": "auto_compact",
         "model": "model-a",
     }
@@ -908,6 +913,69 @@ def test_live_usage_agrees_with_the_end_of_turn_stats(
 
     assert live == {key: final[key] for key in live}
     assert (live["compact_trigger_tokens"] is None) is (context_management == "none")
+
+
+@pytest.mark.parametrize(
+    ("context_management", "threshold_config", "mode"),
+    [
+        ("auto_compact", ("percentage", 0.8, 200_000), "percentage"),
+        ("auto_compact", ("tokens", 0.8, 200_000), "tokens"),
+        # The threshold setting is still there, but nothing compacts by it.
+        ("sliding_window", ("percentage", 0.8, 200_000), None),
+        ("none", ("percentage", 0.8, 200_000), None),
+    ],
+)
+def test_stats_say_how_the_trigger_was_configured(
+    context_management: str, threshold_config: tuple[str, float, int], mode: str | None
+):
+    from nymeria.core.agent_context_stats import live_context_usage
+
+    agent = _fake_agent(
+        usage=_fake_usage(last_input=42_000),
+        context_management=context_management,
+        threshold_config=threshold_config,
+    )
+    agent.settings.sliding_window_cycles = 5
+    agent.get_context_cycle_count = lambda _tid: 3
+
+    final = get_context_stats(cast(Any, agent), "t1")
+    live = live_context_usage(cast(Any, agent), "t1", 42_000)
+
+    assert (final["compact_threshold_mode"], live["compact_threshold_mode"]) == (mode, mode)
+
+
+@pytest.mark.parametrize(
+    ("counted", "shown"),
+    [
+        (3, {"context_cycles": 3, "sliding_window_cycles": 5}),
+        # Read before the trim that follows the turn: never over the limit.
+        (6, {"context_cycles": 5, "sliding_window_cycles": 5}),
+        # What a failed read answers: no position rather than a false zero.
+        (0, {}),
+    ],
+)
+def test_sliding_window_stats_count_turns(counted: int, shown: dict[str, int]):
+    agent = _fake_agent(
+        usage=_fake_usage(last_input=42_000), context_management="sliding_window"
+    )
+    agent.settings.sliding_window_cycles = 5
+    agent.get_context_cycle_count = lambda _tid: counted
+
+    stats = get_context_stats(cast(Any, agent), "t1")
+
+    keys = ("context_cycles", "sliding_window_cycles")
+    assert {key: stats[key] for key in keys if key in stats} == shown
+
+
+def test_turns_are_counted_only_in_sliding_window_mode():
+    """Counting reads the thread's stored messages: no other mode pays for it."""
+    agent = _fake_agent(usage=_fake_usage(last_input=42_000))
+    agent.get_context_cycle_count = MagicMock(return_value=3)
+
+    stats = get_context_stats(cast(Any, agent), "t1")
+
+    agent.get_context_cycle_count.assert_not_called()
+    assert "context_cycles" not in stats
 
 
 def test_live_usage_with_an_unknown_window_claims_no_percentage(

@@ -1202,6 +1202,17 @@ fn a_task_completion_after_an_absorbed_message_opens_a_new_reply() {
 }
 
 #[test]
+fn a_live_context_reading_says_how_the_trigger_is_stated() {
+    let mut session = session("go");
+    let reading = json!({"total_tokens": 10, "context_limit": 1000,
+                         "compact_trigger_tokens": 800, "compact_threshold_mode": "percentage"});
+    let mut payload = reading.clone();
+    payload["type"] = json!("context_usage");
+    feed(&mut session, payload);
+    assert_eq!(project(&session)["context_stats"], reading);
+}
+
+#[test]
 fn a_negative_context_reading_is_ignored() {
     let mut session = session("go");
     feed(

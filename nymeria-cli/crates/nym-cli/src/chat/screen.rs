@@ -465,8 +465,12 @@ fn transcript_ctx<'a>(
     }
 }
 
-/// What the bars show: what the server said about the thread when it was
-/// opened, overruled by what this session has seen since.
+/// What the bars show. The model and how it thinks are the ones the next
+/// message gets: a command's hint, else what the server last said of the
+/// thread. A turn's figures name the model that turn ran on, which a change
+/// made meanwhile has left behind, so its model stands in only for a server
+/// that has not said. The context figures are this session's turns', else
+/// the server's.
 fn status_input(chat: &Chat, cwd: Option<Cwd>, now: Duration) -> StatusInput {
     let mut input = overview_input(chat);
     input.thread = thread_title(chat, input.thread.take())
@@ -475,11 +479,27 @@ fn status_input(chat: &Chat, cwd: Option<Cwd>, now: Duration) -> StatusInput {
         input.reasoning.clone_from(reasoning);
     }
     let session = &chat.session;
-    if !session.model.is_empty() {
+    let told = chat.overview.is_some();
+    if !session.model.is_empty() && (input.model.is_none() || !told) {
         input.model = Some(session.model.clone());
     }
+    if chat.model_hint.is_some() {
+        input.model.clone_from(&chat.model_hint);
+    }
     if !session.context_stats.is_empty() {
+        let turns = input.usage.context.turns;
         input.usage = UsageFigures::from_stats(&session.context_stats);
+        // A turn's figures count its messages only at its end: until this
+        // session has seen one end, the overview's count stands.
+        if session
+            .context_stats
+            .get("context_management")
+            .and_then(serde_json::Value::as_str)
+            == Some("sliding_window")
+        {
+            let context = &mut input.usage.context;
+            context.turns = context.turns.or(turns);
+        }
     }
     if chat.phase != Phase::Ready {
         // Not connected: nothing is known about a model, or how it thinks.
@@ -1437,8 +1457,7 @@ mod tests {
             .into_iter()
             .find(|row| row.contains("Ready"))
             .expect("the bar");
-        assert!(bar.contains("claude-sonnet-5-5"), "{bar}");
-        assert!(bar.contains("think high"), "{bar}");
+        assert!(bar.contains("Ready | claude-sonnet-5-5/high | "), "{bar}");
     }
 
     fn said(text: &str) -> nym_protocol::CommandOutcome {
@@ -2154,6 +2173,100 @@ mod tests {
         chat.session.model.clear();
         assert_eq!(bar(&chat), (named("id"), None, None));
     }
+
+    /// The bar names the model the next message gets: a turn that ran on
+    /// the one before does not bring it back when it ends, and neither does
+    /// a hint outlive what the server says after it.
+    #[test]
+    fn a_model_changed_during_a_turn_stays_in_the_bar_when_the_turn_ends() {
+        let (_, mut chat) = screen_and_chat();
+        connect_to_account(&mut chat, &[], Some(Ok(account())));
+        chat.catalog = admin_catalog();
+        send(&mut chat, "hello", ms(1));
+        chat.turn(TurnUpdate::Claimed, ms(2));
+        let overview = |model: &str, effort: &str| -> Overview {
+            let read = json!({"llm": {"model": model, "thinking_label": effort},
+                              "threads": {"active_count": 2}});
+            serde_json::from_value(read).expect("an overview")
+        };
+        assert!(chat.overview_refreshed("id", false, Ok(overview("old", "low"))));
+        let bar = |chat: &Chat| {
+            let input = status_input(chat, None, Duration::ZERO);
+            (input.model.unwrap_or_default(), input.reasoning)
+        };
+        let think = |effort: &str| Some(format!("think {effort}"));
+        assert_eq!(bar(&chat), ("old".to_owned(), think("low")));
+
+        // Changed while the turn runs: at once, by the command's own word.
+        type_text(&mut chat, "/model claude-sonnet-5-5 thread");
+        chat.key(Key::plain(KeyCode::Enter), ms(3));
+        chat.command_done(Ok(form_response("hint-model")), ms(4));
+        assert_eq!(bar(&chat).0, "claude-sonnet-5-5");
+        // The turn ends naming the model it ran on.
+        chat.turn(event(&json!({"type": "done", "model": "old"})), ms(5));
+        assert_eq!(bar(&chat).0, "claude-sonnet-5-5");
+        // Read again, the server's word stands, its effort included, also
+        // over a hint: here it was changed once more from elsewhere.
+        let Some(Effect::Poll { thread_id, number }) = chat.tick(ms(6)).pop() else {
+            panic!("the command had it read again");
+        };
+        assert!(chat.polled(
+            thread_id.as_deref(),
+            number,
+            None,
+            Some(overview("newest", "max"))
+        ));
+        assert_eq!(bar(&chat), ("newest".to_owned(), think("max")));
+        let input = status_input(&chat, None, Duration::ZERO);
+        assert_eq!(input.active_threads, Some(2));
+
+        // An answer that names no model leaves the last one heard of.
+        type_text(&mut chat, "/model claude-sonnet-5-5 thread");
+        chat.key(Key::plain(KeyCode::Enter), ms(7));
+        chat.command_done(Ok(form_response("hint-model")), ms(8));
+        let Some(Effect::Poll { thread_id, number }) = chat.tick(ms(8)).pop() else {
+            panic!("the command had it read again");
+        };
+        let nothing = Some(Overview::default());
+        assert!(chat.polled(thread_id.as_deref(), number, None, nothing));
+        assert_eq!(bar(&chat), ("claude-sonnet-5-5".to_owned(), None));
+    }
+
+    /// The live figures of a turn do not count its turns: the server's count
+    /// stands until the turn's end gives a new one, and only for a sliding
+    /// window.
+    #[test]
+    fn a_sliding_windows_turns_stay_in_the_bar_while_a_turn_runs() {
+        let (_, mut chat) = screen_and_chat();
+        connect_to_account(&mut chat, &[], Some(Ok(account())));
+        send(&mut chat, "hello", ms(1));
+        chat.turn(TurnUpdate::Claimed, ms(2));
+        let read = json!({"context": {"total_tokens": 10, "context_limit": 1000,
+                                      "context_cycles": 3, "sliding_window_cycles": 5}});
+        let overview: Overview = serde_json::from_value(read).expect("an overview");
+        assert!(chat.overview_refreshed("id", false, Ok(overview)));
+        let held = |chat: &Chat| {
+            let context = status_input(chat, None, Duration::ZERO).usage.context;
+            (context.used, context.turns.map(|turns| turns.held))
+        };
+        assert_eq!(held(&chat), (Some(10.0), Some(3.0)));
+        let usage = |used: u64, mode: &str| {
+            event(&json!({"type": "context_usage", "total_tokens": used,
+                          "context_limit": 1000, "context_management": mode}))
+        };
+        chat.turn(usage(20, "sliding_window"), ms(3));
+        assert_eq!(held(&chat), (Some(20.0), Some(3.0)));
+        chat.turn(usage(30, "auto_compact"), ms(4));
+        assert_eq!(held(&chat), (Some(30.0), None));
+        chat.turn(
+            event(&json!({"type": "done", "context_stats": {
+                "total_tokens": 40, "context_limit": 1000, "context_management": "sliding_window",
+                "context_cycles": 4, "sliding_window_cycles": 5}})),
+            ms(5),
+        );
+        assert_eq!(held(&chat), (Some(40.0), Some(4.0)));
+    }
+
     /// A thread a command wrote to before the first message is what the
     /// panel is about, as it is what leaving offers to resume.
     #[test]

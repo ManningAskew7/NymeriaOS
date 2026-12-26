@@ -68,6 +68,20 @@ class ActivityType(str, Enum):
     EXTERNAL_EDIT = "external_edit"
 
 
+# The entries that mean a turn, or a scheduled workflow, ran on the entry's
+# thread. The others record an edit, a delivery, or a run that did not happen.
+TURN_ACTIVITY_TYPES = frozenset(
+    {
+        ActivityType.USER_MESSAGE,
+        ActivityType.SELF_INVOKE,
+        ActivityType.WATCHDOG_NUDGE,
+        ActivityType.TASK_COMPLETED,
+        ActivityType.TASK_FAILED,
+        ActivityType.TRIGGER_COMPLETED,
+    }
+)
+
+
 class ActivityEntry(BaseModel):
     """A single activity log entry."""
 
@@ -229,6 +243,21 @@ class ActivityLog:
 
         # Return newest first, limited
         return list(reversed(entries[-limit:]))
+
+    def threads_with_turns_since(self, user_id: str, since: datetime) -> set[str]:
+        """Ids of the threads a turn of this user's ran on at or after ``since``.
+
+        Chat, scheduled and trigger turns, whichever process ran them. Bounded
+        by the log's retention, so a cutoff older than that undercounts.
+        """
+        entries = self.get_entries(
+            user_id, limit=self.MAX_ENTRIES_FALLBACK, since=since
+        )
+        return {
+            entry.thread_id
+            for entry in entries
+            if entry.thread_id and entry.type in TURN_ACTIVITY_TYPES
+        }
 
     def _migrate_legacy_locked(self, user_id: str) -> None:
         """Lazily migrate a legacy JSON-array file to JSONL. Caller holds the lock.

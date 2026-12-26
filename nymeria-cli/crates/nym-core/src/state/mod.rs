@@ -30,7 +30,9 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::event::{Event, JsonMap, Parsed, QueueKind, code as error_code};
+use crate::event::{
+    CONTEXT_USAGE_KEYS, Event, JsonMap, Parsed, QueueKind, SLIDING_WINDOW_KEYS, code as error_code,
+};
 use crate::pytext::{self, or, truthy_text};
 use crate::text::Sanitizer;
 pub use transcript::*;
@@ -392,6 +394,28 @@ impl Session {
         self.record_turn_end(matches!(parsed.event, Event::Done { .. }));
         self.settle();
         self.change
+    }
+
+    /// The server's own reading of the context, taken at rest: where it
+    /// stands replaces what the last turn ended with, whose other figures
+    /// (its rate, its price) stay. Nothing to do before a turn has reported.
+    /// True when it differs.
+    pub fn context_read_again(&mut self, context: &JsonMap) -> bool {
+        if self.context_stats.is_empty() || !context.contains_key("total_tokens") {
+            return false;
+        }
+        let mut changed = false;
+        for key in CONTEXT_USAGE_KEYS.into_iter().chain(SLIDING_WINDOW_KEYS) {
+            let read = context.get(key).map(clean_json);
+            if self.context_stats.get(key) != read.as_ref() {
+                changed = true;
+                match read {
+                    Some(value) => self.context_stats.insert(key.to_owned(), value),
+                    None => self.context_stats.remove(key),
+                };
+            }
+        }
+        changed
     }
 
     /// Something the client itself has to say in the transcript (an approval

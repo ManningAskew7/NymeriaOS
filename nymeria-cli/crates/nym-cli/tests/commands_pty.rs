@@ -141,11 +141,9 @@ fn a_typed_command_reaches_the_server_as_typed_and_its_result_is_printed_once() 
     );
     let echo = "› /thread rename \"corpus  two  spaces\"";
     assert_eq!(session.emu().count(echo), 1);
-    // The bar names the thread as the result's hint said.
-    session.wait_for("the new title in the bar", WAIT, |emu| {
-        emu.screen_text()
-            .iter()
-            .any(|row| row.contains("Ready") && row.contains("corpus"))
+    // The window names the thread as the result's hint said.
+    session.wait_for("the new title on the window", WAIT, |emu| {
+        emu.title().is_some_and(|title| title.contains("corpus"))
     });
     // A replay draws the exchange once more, in place of the first.
     let clears = |emu: &Emu| {
@@ -654,10 +652,8 @@ fn a_switch_opens_the_other_thread_and_the_next_message_goes_there() {
     session.send(b"/thread switch thread-2\r");
     session.wait_for_text("Count from one to three hundred", WAIT);
     session.wait_for_text("Switched to thread-2", WAIT);
-    session.wait_for("the bar naming it", WAIT, |emu| {
-        emu.screen_text()
-            .iter()
-            .any(|row| row.contains("Ready") && row.contains("Second thread"))
+    session.wait_for("the window naming it", WAIT, |emu| {
+        emu.title().as_deref() == Some("Second thread")
     });
     // The screen started again from the new thread.
     {

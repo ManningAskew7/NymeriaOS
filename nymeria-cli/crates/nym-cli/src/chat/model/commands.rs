@@ -483,7 +483,7 @@ impl Chat {
                 self.close_form_of(pending.origin);
                 self.submit_message(Message::new(&pending.line.text), Vec::new(), now)
             }
-            Ok(outcome) => self.result(pending, &outcome),
+            Ok(outcome) => self.result(pending, &outcome, now),
         };
         effects.extend(self.next_command());
         self.open_waiting_prompt(now);
@@ -492,7 +492,7 @@ impl Chat {
 
     /// A result the server gave: its state hints, then its form, then its
     /// output as a transcript entry.
-    fn result(&mut self, pending: Pending, outcome: &CommandOutcome) -> Vec<Effect> {
+    fn result(&mut self, pending: Pending, outcome: &CommandOutcome, now: Duration) -> Vec<Effect> {
         let mut effects = Vec::new();
         let mut level = level(&outcome.level);
         if !outcome.success && level == CommandLevel::Info {
@@ -526,11 +526,17 @@ impl Chat {
                 && switch.is_none()
                 && let Some(thread_id) = self.new_thread.clone()
             {
+                // It reads all a poll would but the latency.
+                self.poll_later(now);
                 self.unstarted_reads += 1;
                 effects.push(Effect::ReadUnstarted {
                     thread_id,
                     number: self.unstarted_reads,
                 });
+            } else if switch.is_none() {
+                // Few commands hint at what they changed, and one that ran
+                // during a turn is not in that turn's figures.
+                self.poll_soon(now);
             }
             form = outcome.data.get("form").and_then(Form::from_payload);
             if outcome.command.trim().to_lowercase().starts_with("alias") {
@@ -591,7 +597,7 @@ impl Chat {
         }
         match hint {
             Hint::SwitchThread { .. } => {}
-            Hint::Model(model) => self.session.model = model,
+            Hint::Model(model) => self.model_hint = Some(model),
             Hint::Reasoning { enabled, effort } => {
                 // As `/think` labels the setting in the bar.
                 let effort = effort.trim();
@@ -674,6 +680,9 @@ impl Chat {
         let thread = read.thread.filter(|_| self.new_thread_written);
         let account = read.account.filter(Result::is_ok);
         let changed = thread.is_some() || account.is_some();
+        if changed {
+            self.hints_settled();
+        }
         if let Some(overview) = thread {
             self.overview = Some(Ok(overview));
         } else if let Some(account) = account {
@@ -739,7 +748,7 @@ impl Chat {
                 self.thread = Some(opened.thread);
                 self.overview = Some(opened.overview);
                 self.title = None;
-                self.reasoning_hint = None;
+                self.hints_settled();
                 self.claiming = None;
                 if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
                     self.notice = None;

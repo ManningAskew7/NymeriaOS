@@ -992,6 +992,7 @@ class ServerSettingsUpdate(BaseModel):
         default=None, ge=0, le=10080
     )
     activity_retention_hours: Optional[int] = None
+    active_threads_window_minutes: Optional[int] = Field(default=None, ge=1, le=1440)
     max_concurrent_interactive: Optional[int] = Field(default=None, ge=0)
     interactive_admission_wait_seconds: Optional[float] = Field(
         default=None, ge=0.0, le=120.0

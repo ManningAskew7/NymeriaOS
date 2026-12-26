@@ -806,37 +806,33 @@ proptest! {
     /// every segment with data shows, in the default order.
     #[test]
     fn missing_data_leaves_segments_out(
-        thread in any::<bool>(),
         model in any::<bool>(),
         reasoning in any::<bool>(),
         connection in any::<bool>(),
-        cwd in any::<bool>(),
-        rate in any::<bool>(),
+        context in any::<bool>(),
+        active in prop::option::of(0i64..100),
         queued in 0usize..3,
     ) {
         let theme = theme();
         let ctx = BarCtx { width: 1_000, theme: &theme, caps: UNICODE, spinner: None };
-        let stats = if rate { json!({"tokens_per_second": 45.0}) } else { json!({}) };
+        let stats = if context { json!({"total_tokens": 35_000}) } else { json!({}) };
         let input = StatusInput {
             activity: Some(Activity::Ready),
             usage: UsageFigures::from_stats(stats.as_object().expect("an object")),
             queued,
-            thread: thread.then(|| "THREAD".to_owned()),
             model: model.then(|| "MODEL".to_owned()),
-            reasoning: reasoning.then(|| "REASONING".to_owned()),
+            reasoning: reasoning.then(|| "think EFFORT".to_owned()),
+            active_threads: active,
             connection: connection.then_some(Connection::Local),
-            cwd: cwd.then(|| Cwd { path: "/CWD".to_owned(), home: None }),
             ..StatusInput::default()
         };
         let row = status_bar(&input, None, &ctx).text();
         let mut expected = vec!["Ready".to_owned()];
+        if model { expected.push(if reasoning { "MODEL/EFFORT" } else { "MODEL" }.to_owned()); }
+        if context { expected.push("ctx 35k".to_owned()); }
         if queued > 0 { expected.push(format!("queued {queued}")); }
-        if thread { expected.push("THREAD".to_owned()); }
-        if model { expected.push("MODEL".to_owned()); }
-        if reasoning { expected.push("REASONING".to_owned()); }
-        if rate { expected.push("45 t/s".to_owned()); }
+        if let Some(active) = active { expected.push(format!("Active threads {active}")); }
         if connection { expected.push("local".to_owned()); }
-        if cwd { expected.push("/CWD".to_owned()); }
         prop_assert_eq!(row, expected.join(" | "));
     }
 
@@ -865,6 +861,7 @@ proptest! {
             thread: Some(texts[2].clone()),
             model: Some(texts[3].clone()),
             reasoning: Some(texts[4].clone()),
+            active_threads: Some(i64::MAX),
             connection: Some(Connection::Error),
             cwd: Some(Cwd { path: texts[5].clone(), home: Some(texts[2].clone()) }),
             scripts: vec![("clock".to_owned(), texts[5].clone())],
@@ -875,7 +872,11 @@ proptest! {
             refs.extend(literals.into_iter().map(SegmentRef::Text));
             refs.extend(
                 [SegmentKey::Notice, SegmentKey::Cost, SegmentKey::ContextBar,
-                 SegmentKey::ContextWindow, SegmentKey::Brand, SegmentKey::TurnTime]
+                 SegmentKey::ContextWindow, SegmentKey::Brand, SegmentKey::TurnTime,
+                 SegmentKey::Thread, SegmentKey::Model, SegmentKey::Reasoning,
+                 SegmentKey::ContextPercent, SegmentKey::ContextTokens, SegmentKey::Tps,
+                 SegmentKey::Cwd, SegmentKey::ModelEffort, SegmentKey::ContextUsage,
+                 SegmentKey::ActiveThreads]
                     .map(SegmentRef::Key),
             );
             refs
@@ -1005,6 +1006,9 @@ const OVERVIEW_KEYS: &[&str] = &[
     "compaction_count",
     "compactions",
     "compact_trigger_tokens",
+    "compact_threshold_mode",
+    "context_cycles",
+    "sliding_window_cycles",
     "instructions_present",
     "system_prompt_override_present",
     "inject_todos_in_prompt",

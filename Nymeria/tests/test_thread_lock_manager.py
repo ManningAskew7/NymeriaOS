@@ -6,6 +6,8 @@ import asyncio
 import threading
 import time
 
+import pytest
+
 from nymeria.core.thread_lock_manager import (
     ThreadLockManager,
     async_event_wait,
@@ -275,3 +277,18 @@ def test_admission_claim_cannot_recreate_ownership_after_deletion(tmp_path):
         future.result(timeout=5)
     assert repo.get_thread_owner(thread_id) is None
     assert not lifecycle.thread_epoch_is_current(thread_id, epoch)
+
+
+@pytest.mark.parametrize(
+    ("holder", "noted"),
+    [("user", True), ("autonomous", True), ("pruning", False), ("deleting", False)],
+)
+def test_only_a_turns_end_is_noted(holder: str, noted: bool):
+    mgr = ThreadLockManager()
+    before = time.time()
+    mgr.set_lock_info("t1", holder=holder)
+    assert mgr.turns_ended_since(before) == set(), "still running"
+
+    mgr.clear_lock_info("t1")
+    assert mgr.turns_ended_since(before) == ({"t1"} if noted else set())
+    assert mgr.turns_ended_since(time.time() + 1) == set()

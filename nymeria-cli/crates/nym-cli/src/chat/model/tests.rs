@@ -10,7 +10,7 @@ use nym_protocol::{Delivery, RestoredPrompt, StopOutcome, StopStatus};
 use nym_render::status::{Activity, ActivityPhase, Connection as LinkState, NoticeLevel};
 use serde_json::json;
 
-use super::bar::NOTICE_TTL;
+use super::bar::{NOTICE_TTL, POLL_EVERY};
 use super::*;
 use crate::turn_io::{TurnEnd, TurnUpdate};
 
@@ -1493,14 +1493,15 @@ fn thinking_with_no_text_yet_reads_thinking_until_something_arrives() {
 }
 
 #[test]
-fn a_session_at_rest_has_nothing_to_wake_for() {
+fn a_session_at_rest_wakes_only_to_read_the_bar_again() {
     let mut chat = ready();
-    assert_eq!(chat.deadline(at(0)), None);
+    let poll = Some(at(0) + POLL_EVERY);
+    assert_eq!(chat.deadline(at(0)), poll);
     assert!(!chat.animates());
     // A notice counts down, then nothing again.
     submit(&mut chat, "/verbose loud", at(100));
     assert_eq!(chat.deadline(at(100)), Some(at(100) + NOTICE_TTL));
-    assert_eq!(chat.deadline(at(100) + NOTICE_TTL), None);
+    assert_eq!(chat.deadline(at(100) + NOTICE_TTL), poll);
     assert_eq!(chat.tick(at(100) + NOTICE_TTL), vec![]);
     assert_eq!(chat.notice(at(100) + NOTICE_TTL), None);
     chat.composer.load("");

@@ -24,7 +24,7 @@ Shorthand in the evidence column: "differential" is `nym-core/tests/differential
 | [9. Chat stream event types](#9-chat-stream-event-types) | 43 | 15 | 0 | 0 | 58 |
 | [10. Account feed event types](#10-account-feed-event-types) | 10 | 13 | 0 | 0 | 23 |
 | [11. Rendering](#11-rendering) | 42 | 31 | 0 | 2 | 75 |
-| [12. The status bar](#12-the-status-bar) | 26 | 10 | 0 | 2 | 38 |
+| [12. The status bar](#12-the-status-bar) | 25 | 11 | 0 | 2 | 38 |
 | [13. Messages during a turn](#13-messages-during-a-turn) | 17 | 10 | 0 | 0 | 27 |
 | [14. Attachments](#14-attachments) | 11 | 11 | 0 | 0 | 22 |
 | [15. Background turns and prompts](#15-background-turns-and-prompts) | 5 | 20 | 0 | 0 | 25 |
@@ -32,7 +32,7 @@ Shorthand in the evidence column: "differential" is `nym-core/tests/differential
 | [17. Lifecycle](#17-lifecycle) | 4 | 15 | 0 | 0 | 19 |
 | [18. Terminal handling](#18-terminal-handling) | 6 | 9 | 0 | 3 | 18 |
 | [19. Platforms](#19-platforms) | 2 | 6 | 3 | 1 | 12 |
-| **Total** | **313** | **308** | **4** | **18** | **643** |
+| **Total** | **312** | **309** | **4** | **18** | **643** |
 
 Closing sections: [Gap index](#gap-index), [Differences with no deviation file](#differences-with-no-deviation-file), [Expected behaviors with no test](#expected-behaviors-with-no-test), [Not established](#not-established), [Register notes](#register-notes).
 
@@ -59,7 +59,7 @@ Closing sections: [Gap index](#gap-index), [Differences with no deviation file](
 | LF17 | `--format` without `-m` is accepted (it serves `--export`) | deviation | D65; `nym-cli/src/args.rs::a_format_without_a_message_or_an_export_is_refused` |
 | LF18 | `--export THREAD_ID` writes a thread to a file and exits, 0 or 1 (run.py:700-736) | deviation | D194, D104, D126; `nym-cli/tests/export_flag.rs::an_export_writes_the_thread_under_the_default_name_and_says_where`, `nym-cli/tests/export_flag.rs::a_failure_is_one_line_and_status_1_and_leaves_no_file`, `nym-cli/tests/export_flag.rs::combinations_that_make_no_sense_are_usage_errors_and_ask_nothing`; a signal and a closed standard output: `nym-cli/tests/export_flag.rs::a_signal_ends_it_with_its_own_status_and_leaves_no_file`, `nym-cli/tests/export_flag.rs::a_reader_that_went_away_ends_it_with_the_shells_status_for_it`; `nym-cli/tests/export_flag.rs::what_the_connection_warns_of_is_said_on_standard_error`. Python's own flag fails without `--format` (its default `plain` is no export format: run.py:713, `commands/export.py` `_handle_export`) |
 | LF19 | `--output`/`-o PATH` names the `--export` file | deviation | D194 (the name's extension gives the format, D126; a file that is there is kept, D104; `-` is standard output; what is not a file is never written over); `nym-cli/tests/export_flag.rs::the_file_named_gives_the_format_and_a_format_named_wins`, `nym-cli/tests/export_flag.rs::a_file_that_is_there_is_kept_unless_forced`, `nym-cli/tests/export_flag.rs::a_dash_writes_the_export_to_standard_output_and_the_answer_beside_it`, `nym-cli/tests/export_flag.rs::a_pipe_or_a_device_is_never_written_over`, `nym-cli/tests/export_flag.rs::a_tilde_in_the_file_is_the_home_directory` |
-| LF20 | `--no-animation` stops the spinner | same | `nym-cli/src/chat/model/tests.rs::a_session_at_rest_has_nothing_to_wake_for` |
+| LF20 | `--no-animation` stops the spinner | same | `nym-cli/src/chat/model/tests.rs::a_session_at_rest_wakes_only_to_read_the_bar_again` |
 | LF21 | `--ascii` uses ASCII glyphs only | same | `nym-cli/src/look.rs::the_flags_override_what_the_terminal_announced` |
 | LF22 | `--color auto\|always\|never` | same | `nym-cli/src/look.rs::the_flags_override_what_the_terminal_announced`, `nym-cli/src/args.rs::unknown_values_and_dropped_flags_are_errors` |
 | LF23 | Global `--root DIR` (before `cli` only) names the install: env files, data dir, no discovery | deviation | D26 (no upward search), D21 (no data dir); `nym-cli/src/args.rs::connection_flags_reach_the_resolver_before_or_after_a_subcommand`, `nym-cli/src/config.rs::install_root_order` |
@@ -556,7 +556,7 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 
 | Id | Behavior (Python client) | Status | Evidence |
 | --- | --- | --- | --- |
-| SB01 | Default segments and order | same | `nym-render/tests/status_layout.rs::key_names_are_the_python_clients`, `nym-render/tests/transcript_properties.rs::missing_data_leaves_segments_out` |
+| SB01 | Default segments and order | deviation | D199; `nym-render/tests/status_layout.rs::the_default_bar_and_the_extras_are_these_keys`, `::the_default_bar_reads_model_context_threads_and_latency`, `nym-render/tests/transcript_properties.rs::missing_data_leaves_segments_out` |
 | SB02 | A segment with no data is left out, with its separator | same | `nym-render/tests/transcript_properties.rs::missing_data_leaves_segments_out`, `nym-render/tests/transcript_snapshots.rs::status_bars_render_as_reviewed` (`transcript_snapshots__status_bar_*`) |
 | SB03 | Too narrow: segments drop by priority, the notice stays | same | `nym-render/tests/transcript_properties.rs::the_bar_drops_by_priority_and_keeps_its_notice`, `nym-render/tests/transcript_properties.rs::any_bar_renders_a_clean_row_that_fits` |
 | SB04 | The notice is cut to 60 columns, never below 20 | deviation | D197 (cut the same, and a notice that is cut is also written to the transcript, once: `nym-cli/src/chat/model/tests/notices.rs::a_notice_the_bar_cuts_is_written_to_the_transcript_whole_and_once`); `nym-render/tests/transcript_properties.rs::the_bar_drops_by_priority_and_keeps_its_notice` |
@@ -565,18 +565,18 @@ Python sources: `Nymeria/nymeria/triggers/cli/commands/form_contract.py`, `rende
 | SB07 | Activity detail: a bare `thread lock` or `thread lock: <holder>`, and a compaction's own message (indicator.py:289-304) | deviation | D186 (the time beside it is the turn's in every phase), D60 (the detail is cut at 30 cells: `nym-render/tests/status_layout.rs::a_long_compaction_message_is_cut_and_leaves_an_error_its_place`), D197 (the lock's holder reads `for <holder>`, else `for another turn`). The rest is the same: `nym-cli/src/chat/model/tests.rs::a_message_left_queued_behind_another_turn_says_where_its_reply_will_be`, `::a_turn_waiting_for_a_lock_nobody_is_named_for_says_only_that_it_waits`; `nym-cli/src/chat/model/tests/bar.rs::a_compactions_own_message_shows_and_the_stock_one_does_not_repeat_the_label` |
 | SB08 | Spinner frames advance every 100 ms during a turn | same | `nym-cli/src/chat/screen.rs::the_spinner_moves_while_a_turn_runs` |
 | SB09 | The bar repaints every 100 ms while idle | dropped | Nothing is written at rest; PLAN.md section 5 and m0-results.md; `nym-cli/tests/chat_pty.rs::an_idle_session_writes_nothing_to_the_terminal`, `nym-cli/tests/chat_pty.rs::an_idle_session_writes_nothing_after_a_turn_either` |
-| SB10 | Notices last 6 s and carry a level prefix and color | same | `nym-cli/src/chat/model/tests.rs::a_session_at_rest_has_nothing_to_wake_for` (`NOTICE_TTL`), `transcript_snapshots__status_bar_*` |
+| SB10 | Notices last 6 s and carry a level prefix and color | same | `nym-cli/src/chat/model/tests.rs::a_session_at_rest_wakes_only_to_read_the_bar_again` (`NOTICE_TTL`), `transcript_snapshots__status_bar_*` |
 | SB11 | The latest stream error shows as an `Error:` notice | same | `nym-cli/src/chat/model/tests/bar.rs::a_stream_error_is_also_a_notice_for_as_long_as_one_shows`, `::an_error_of_a_turn_started_elsewhere_is_a_notice_too`, `::a_stop_is_no_error_notice` |
-| SB12 | Context shown as a percentage of the compaction trigger | same | `nym-render/tests/transcript_snapshots.rs::status_bars_render_as_reviewed` (`transcript_snapshots__status_bar_*`, `ctx 91%`) |
-| SB13 | Context turns warning at 80% and error at 95% | same | read in code: `nym-render/src/status.rs` `context_piece` (no test) |
+| SB12 | Context shown as a percentage of the compaction trigger | same | the extra segment `context_percent`: `nym-render/tests/status_layout.rs::a_layout_saved_with_the_old_default_segments_reads_as_it_did`; the default bar shows `context_usage` (D199) |
+| SB13 | Context turns warning at 80% and error at 95% | same | `nym-render/tests/status_layout.rs::the_context_is_colored_by_the_share_of_the_window_and_drawn_for_the_terminal` |
 | SB14 | Token counts are cut, not rounded | same | `nym-render/src/status.rs::token_counts_are_cut_not_rounded` |
 | SB15 | The trigger falls back to local settings | deviation | D30 |
 | SB16 | Queued prompt count | same | `transcript_snapshots__status_bar_*` |
 | SB17 | The thread title is cut to 30 columns | same | `nym-render/src/status.rs::long_titles_and_models_are_cut_to_their_caps` |
 | SB18 | Values shown before the overview arrives | deviation | D60; `nym-cli/src/chat/screen.rs::the_short_id_stands_in_only_where_no_title_is_known`, `nym-cli/tests/session_pty.rs::a_thread_the_overview_has_no_title_for_keeps_the_listed_one` |
 | SB19 | The model is cut to 40 columns | same | `nym-render/src/status.rs::long_titles_and_models_are_cut_to_their_caps` |
-| SB20 | Reasoning reads `think <effort>` or `think on` (app.py:1093) | same | `nym-cli/src/chat/screen.rs::a_hint_from_a_command_is_in_the_bar_at_once` |
-| SB21 | Tokens per second of the last turn | same | `transcript_snapshots__status_bar_*` |
+| SB20 | Reasoning reads `think <effort>` or `think on` (app.py:1093) | same | the extra segment `reasoning`: `nym-render/tests/status_layout.rs::a_layout_saved_with_the_old_default_segments_reads_as_it_did`; the default bar shows it beside the model (D199) |
+| SB21 | Tokens per second of the last turn | same | the extra segment `tps`: `nym-render/tests/status_layout.rs::a_layout_saved_with_the_old_default_segments_reads_as_it_did` |
 | SB22 | Connection reads `api <N>ms` or `disconnected` and ranks right after the activity | same | `transcript_snapshots__status_bar_*`, `nym-cli/src/chat/model/tests.rs::the_feeds_state_is_the_connection_shown` |
 | SB23 | Connection reads `api error` when the probe fails with an answer (header.py:43) | deviation | D191; `nym-cli/src/chat/model/tests/offline.rs::a_launch_reads_api_error_when_the_backend_answers_and_disconnected_when_nothing_does`, `nym-cli/src/chat/model/tests/offline.rs::a_health_check_answered_with_a_failure_reads_api_error_until_something_answers_well`, `nym-cli/tests/offline_pty.rs::a_backend_that_answers_with_a_failure_reads_api_error_until_it_is_up`, `nym-cli/tests/offline_pty.rs::an_address_that_answers_and_is_no_backend_reads_api_error`; the event feed's reconnect: `nym-cli/src/chat/feed.rs::a_reconnect_answered_with_a_failure_is_said_until_it_works`, `nym-cli/src/chat/model/tests/offline.rs::a_lost_feed_reads_as_what_its_reconnect_finds`, `nym-cli/tests/offline_pty.rs::a_session_whose_backend_goes_behind_a_failing_proxy_reads_api_error` |
 | SB24 | Connection reads `local` in-process | dropped | D19 (API only) |

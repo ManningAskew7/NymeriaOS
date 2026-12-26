@@ -17,7 +17,7 @@ mod transcript_support;
 use std::collections::BTreeMap;
 
 use nym_core::event::JsonMap;
-use nym_render::status::{Connection, ContextFigures, Trigger, UsageFigures};
+use nym_render::status::{Connection, ContextFigures, Trigger, TriggerUnit, UsageFigures};
 use nym_render::welcome::{
     CallableInfo, LabelCount, SkillCounts, Starter, ToolCounts, UserInfo, WelcomeContext,
 };
@@ -133,6 +133,8 @@ fn fixture_context() -> ContextFigures {
         limit: Some(400_000.0),
         percent: Some(181_234.0 / 400_000.0 * 100.0),
         trigger: Trigger::Tokens(360_000.0),
+        trigger_unit: TriggerUnit::Percent,
+        turns: None,
     }
 }
 
@@ -243,6 +245,7 @@ fn the_fixture_overview_fills_the_bar_fields_it_knows() {
             thread: Some("Analyst".to_owned()),
             model: Some("claude-opus-5-5".to_owned()),
             reasoning: Some("think high".to_owned()),
+            active_threads: Some(3),
             usage: UsageFigures {
                 context: fixture_context(),
                 tokens_per_second: None,
@@ -337,6 +340,7 @@ fn a_section_the_server_could_not_build_reads_as_missing() {
         StatusInput::from_overview(&overview.sections()),
         StatusInput {
             model: Some("claude-opus-5-5".to_owned()),
+            active_threads: Some(3),
             usage: UsageFigures {
                 context: fixture_context(),
                 ..UsageFigures::default()
@@ -345,7 +349,8 @@ fn a_section_the_server_could_not_build_reads_as_missing() {
         }
     );
 
-    value["section_errors"] = json!({"llm": "resolver failed", "context": "stats failed"});
+    value["section_errors"] =
+        json!({"llm": "resolver failed", "context": "stats failed", "threads": "log failed"});
     let overview = Overview::parse(&value);
     let info = WelcomeInfo::from_overview(&overview.sections(), ID, BACKEND, HEALTHY);
     assert_eq!(

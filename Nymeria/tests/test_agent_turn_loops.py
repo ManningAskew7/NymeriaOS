@@ -1955,6 +1955,7 @@ def test_astream_reports_context_usage_as_each_model_call_ends(monkeypatch):
             "context_limit": 1_000,
             "usage_percentage": percent,
             "compact_trigger_tokens": None,
+            "compact_threshold_mode": None,
             "context_management": "none",
             "model": "model-a",
         }

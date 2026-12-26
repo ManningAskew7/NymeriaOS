@@ -23,6 +23,158 @@ fn error(text: &str) -> StatusNotice {
     }
 }
 
+/// The poll due at `now`: what it is about, and its number.
+fn due_poll(chat: &mut Chat, now: Duration) -> Option<(Option<String>, u64)> {
+    match chat.tick(now).pop() {
+        Some(Effect::Poll { thread_id, number }) => Some((thread_id, number)),
+        None => None,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn overview_counting(active: u64) -> Overview {
+    serde_json::from_value(json!({"threads": {"active_count": active}})).expect("an overview")
+}
+
+fn latency(chat: &Chat) -> Option<u64> {
+    match chat.connection() {
+        LinkState::Ok { latency_ms } => latency_ms,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_idle_session_reads_the_bar_again_once_a_minute() {
+    let mut chat = ready();
+    assert_eq!(due_poll(&mut chat, at(59_999)), None);
+    assert_eq!(chat.deadline(at(59_999)), Some(at(60_000)));
+    let (thread, number) = due_poll(&mut chat, at(60_000)).expect("a poll");
+    assert_eq!(thread.as_deref(), Some(THREAD));
+    assert_eq!(due_poll(&mut chat, at(60_001)), None);
+    assert_eq!(chat.deadline(at(60_001)), Some(at(120_000)));
+
+    let read = Some(overview_counting(4));
+    assert!(chat.polled(Some(THREAD), number, Some(80), read.clone()));
+    assert_eq!(latency(&chat), Some(80));
+    assert_eq!(chat.overview, Some(Ok(overview_counting(4))));
+    // The same again is not worth a repaint.
+    let (_, number) = due_poll(&mut chat, at(120_000)).expect("a poll");
+    assert!(!chat.polled(Some(THREAD), number, Some(80), read));
+    // What could not be read says nothing: the last word stands.
+    let (_, number) = due_poll(&mut chat, at(180_000)).expect("a poll");
+    chat.model_hint = Some("hinted".to_owned());
+    assert!(!chat.polled(Some(THREAD), number, None, None));
+    assert_eq!(latency(&chat), Some(80));
+    assert_eq!(chat.overview, Some(Ok(overview_counting(4))));
+    assert_eq!(chat.model_hint.as_deref(), Some("hinted"));
+}
+
+#[test]
+fn an_answer_asked_for_before_the_last_change_is_dropped() {
+    // Another thread, a later poll, or a turn that ended meanwhile.
+    let mut chat = ready();
+    let (_, number) = due_poll(&mut chat, at(60_000)).expect("a poll");
+    let read = || Some(overview_counting(9));
+    assert!(!chat.polled(Some("other"), number, Some(1), read()));
+    assert!(!chat.polled(None, number, Some(1), read()));
+    let (_, later) = due_poll(&mut chat, at(120_000)).expect("a poll");
+    assert!(!chat.polled(Some(THREAD), number, Some(1), read()));
+    submit(&mut chat, "one", at(121_000));
+    chat.turn(done(), at(122_000));
+    chat.turn(ended(Delivery::Answered), at(122_001));
+    assert!(!chat.polled(Some(THREAD), later, Some(1), read()));
+    assert_eq!(latency(&chat), Some(12), "as at the connection");
+    // The turn's own end had it read again at once.
+    let (_, last) = due_poll(&mut chat, at(122_001)).expect("a poll");
+    assert!(chat.polled(Some(THREAD), last, Some(1), read()));
+}
+
+#[test]
+fn a_turn_run_elsewhere_has_the_bar_read_again_when_it_ends() {
+    // Its tools, or whoever started it, may have changed the thread.
+    let (mut chat, ticket) = watching();
+    chat.watched_update(ticket, reply("Watered."), at(30));
+    assert_eq!(due_poll(&mut chat, at(30)), None);
+    chat.watched_update(ticket, done(), at(40));
+    chat.watched_update(ticket, ended(Delivery::Answered), at(40));
+    assert!(due_poll(&mut chat, at(40)).is_some());
+}
+
+#[test]
+fn nothing_is_asked_without_a_connection_and_at_once_when_it_is_back() {
+    let mut chat = ready();
+    chat.feed(FeedItem::Down(None), at(1_000));
+    assert_eq!(chat.deadline(at(70_000)), None);
+    assert_eq!(due_poll(&mut chat, at(70_000)), None);
+    chat.feed(FeedItem::Up, at(80_000));
+    assert_eq!(chat.deadline(at(80_000)), Some(at(80_000)));
+    assert!(due_poll(&mut chat, at(80_000)).is_some());
+    // A short loss is no different: the backend may have been restarted.
+    chat.feed(FeedItem::Down(None), at(81_000));
+    chat.feed(FeedItem::Up, at(82_000));
+    assert!(due_poll(&mut chat, at(82_000)).is_some());
+    // The feed saying again that it is up is no news.
+    chat.feed(FeedItem::Up, at(83_000));
+    assert_eq!(due_poll(&mut chat, at(83_000)), None);
+}
+
+/// At rest the server's word on the context replaces the last turn's: the
+/// model, the trigger or the context itself may have changed since. The
+/// turn's rate and price are its own, and a running turn's figures newer.
+#[test]
+fn the_context_follows_the_server_at_rest_and_the_turn_while_one_runs() {
+    let mut chat = ready();
+    submit(&mut chat, "one", at(1));
+    let stats = json!({"total_tokens": 35_000, "context_limit": 1_000_000,
+                       "compact_trigger_tokens": 200_000, "context_cycles": 2,
+                       "sliding_window_cycles": 5, "tokens_per_second": 18.0});
+    chat.turn(
+        wire(json!({"type": "done", "thread_id": THREAD, "context_stats": stats})),
+        at(2),
+    );
+    chat.turn(ended(Delivery::Answered), at(2));
+    let context = |used: u64, errors: serde_json::Value| -> Option<Overview> {
+        let read = json!({"section_errors": errors, "context": {
+            "total_tokens": used, "context_limit": 200_000,
+            "compact_trigger_tokens": 160_000, "compact_threshold_mode": "percentage"}});
+        Some(serde_json::from_value(read).expect("an overview"))
+    };
+    let shown = |chat: &Chat| serde_json::Value::Object(chat.session.context_stats.clone());
+
+    // A section the server could not build says nothing.
+    let (_, number) = due_poll(&mut chat, at(2)).expect("a poll");
+    chat.polled(
+        Some(THREAD),
+        number,
+        None,
+        context(1, json!({"context": "no"})),
+    );
+    assert_eq!(shown(&chat), stats);
+
+    let (_, number) = due_poll(&mut chat, at(60_002)).expect("a poll");
+    assert!(chat.polled(Some(THREAD), number, None, context(35_000, json!({}))));
+    let read = json!({"total_tokens": 35_000, "context_limit": 200_000,
+                      "compact_trigger_tokens": 160_000, "compact_threshold_mode": "percentage",
+                      "tokens_per_second": 18.0});
+    assert_eq!(shown(&chat), read);
+
+    let (_, number) = due_poll(&mut chat, at(120_002)).expect("a poll");
+    submit(&mut chat, "two", at(120_003));
+    chat.polled(Some(THREAD), number, None, context(9, json!({})));
+    assert_eq!(shown(&chat), read);
+}
+
+#[test]
+fn with_no_thread_open_the_accounts_word_is_read_again() {
+    let mut chat = chat();
+    chat.connected(connection(None), at(0));
+    let (thread, number) = due_poll(&mut chat, at(60_000)).expect("a poll");
+    assert_eq!(thread, None);
+    assert!(chat.polled(None, number, None, Some(overview_counting(1))));
+    assert_eq!(chat.account, Some(Ok(overview_counting(1))));
+    assert_eq!(chat.overview, None);
+}
+
 #[test]
 fn a_compactions_own_message_shows_and_the_stock_one_does_not_repeat_the_label() {
     for (message, said) in [

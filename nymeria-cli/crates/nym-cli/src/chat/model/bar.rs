@@ -1,6 +1,6 @@
 //! What the status bar says: the notice (and how long one shows), the
-//! connection, what the turn on screen is doing, and when the bar next
-//! changes by itself.
+//! connection, what the turn on screen is doing, the reading again of what
+//! nothing announces, and when the bar next changes by itself.
 
 use std::time::Duration;
 
@@ -10,7 +10,9 @@ use nym_render::status::{
     Activity, ActivityPhase, Connection as LinkState, NoticeLevel, StatusNotice, notice_is_cut,
 };
 
-use super::{Chat, Phase};
+use nym_protocol::Overview;
+
+use super::{Chat, Effect, Phase};
 
 /// How long a status notice shows.
 pub(super) const NOTICE_TTL: Duration = Duration::from_secs(6);
@@ -21,6 +23,11 @@ pub const SPINNER_TICK: Duration = Duration::from_millis(100);
 /// How often a busy bar is repainted with animation off: its elapsed time
 /// shows whole seconds.
 const SECOND_TICK: Duration = Duration::from_secs(1);
+
+/// How often what the server says of the thread is read again while nothing
+/// happens here. No event tells this client that the model was changed
+/// elsewhere, or that another thread last worked an hour ago.
+pub(super) const POLL_EVERY: Duration = Duration::from_secs(60);
 
 /// A reply that has streamed text and then gone quiet this long is
 /// finishing up; one still waiting for its first output this long, on a
@@ -142,10 +149,99 @@ impl Chat {
         self.animation && self.running()
     }
 
-    /// The next moment the screen changes without anything happening: a held
+    /// The next poll is a whole interval away. The answer to one still out
+    /// is dropped: it was asked over the connection before this one, or
+    /// before what made it stale.
+    pub(super) fn poll_later(&mut self, now: Duration) {
+        self.poll_at = Some(now + POLL_EVERY);
+        self.polls += 1;
+    }
+
+    /// Something here may have changed what the bar shows (a command, a
+    /// turn's tools): it is read again at once.
+    pub(super) fn poll_soon(&mut self, now: Duration) {
+        self.poll_at = Some(now);
+        self.polls += 1;
+    }
+
+    /// When the next poll is due; `None` while nothing could answer it.
+    fn poll_due(&self) -> Option<Duration> {
+        self.poll_at
+            .filter(|_| self.phase == Phase::Ready && !self.feed_down)
+    }
+
+    pub(super) fn poll(&mut self, now: Duration) -> Option<Effect> {
+        if self.poll_due().is_none_or(|due| now < due) {
+            return None;
+        }
+        self.poll_later(now);
+        Some(Effect::Poll {
+            thread_id: self.polled_thread(),
+            number: self.polls,
+        })
+    }
+
+    /// The thread the overview on screen is about: the open one, or the one
+    /// a command wrote to before its first message. `None`: the account's.
+    fn polled_thread(&self) -> Option<String> {
+        let started = self.thread.is_some() || self.new_thread_written;
+        self.thread_or_new().filter(|_| started).map(str::to_owned)
+    }
+
+    /// A poll was answered: how long the health check took, and the
+    /// overview, each `None` when it could not be read (what was known then
+    /// stays). The overview is newer than any hint, so it takes their place,
+    /// and at rest its context figures take that of the last turn's: the
+    /// model, the compaction setting or the context itself may have changed
+    /// since. A running turn's own are newer. True when anything changed.
+    pub fn polled(
+        &mut self,
+        thread_id: Option<&str>,
+        number: u64,
+        latency_ms: Option<u64>,
+        overview: Option<Overview>,
+    ) -> bool {
+        // A later poll, another connection or another thread since.
+        if self.polls != number || self.polled_thread().as_deref() != thread_id {
+            return false;
+        }
+        let mut changed = false;
+        if latency_ms.is_some() && self.latency_ms != latency_ms {
+            self.latency_ms = latency_ms;
+            changed = true;
+        }
+        if let Some(overview) = overview {
+            let hinted = self.hints_settled();
+            let failed = overview.section_errors.contains_key("context");
+            if !self.running() && !failed {
+                changed |= self.session.context_read_again(&overview.context);
+            }
+            let shown = match thread_id {
+                Some(_) => &mut self.overview,
+                None => &mut self.account,
+            };
+            let read = Some(Ok(overview));
+            changed |= hinted || *shown != read;
+            *shown = read;
+        }
+        changed
+    }
+
+    /// The server has been asked since: what the hints said is in its
+    /// answer, or was undone. The model stays as the last this session heard
+    /// of, for an answer that names none. True when there was a hint.
+    pub(super) fn hints_settled(&mut self) -> bool {
+        let model = self.model_hint.take();
+        let hinted = model.is_some() | self.reasoning_hint.take().is_some();
+        if let Some(model) = model {
+            self.session.model = model;
+        }
+        hinted
+    }
+
+    /// The next moment something is to do without anything happening: a held
     /// Escape runs out, a paste goes quiet, a notice expires, a busy bar's
-    /// time advances. `None` when the session is at rest, so an idle client
-    /// wakes for nothing.
+    /// time advances, a poll is due. An idle client wakes for the poll alone.
     pub fn deadline(&self, now: Duration) -> Option<Duration> {
         let notice = self
             .notice
@@ -166,6 +262,7 @@ impl Chat {
             notice,
             unseen,
             busy,
+            self.poll_due(),
         ]
         .into_iter()
         .flatten()

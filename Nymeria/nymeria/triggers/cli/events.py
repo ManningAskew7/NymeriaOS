@@ -383,6 +383,7 @@ CONTEXT_USAGE_KEYS = (
     "context_limit",
     "usage_percentage",
     "compact_trigger_tokens",
+    "compact_threshold_mode",
     "context_management",
     "model",
 )

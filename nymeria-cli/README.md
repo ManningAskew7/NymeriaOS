@@ -294,10 +294,34 @@ itself is stuck.
 A bar above the composer shows, most important first: what `nym` is doing
 (`Ready`, or the phase and time of the running turn), a notice (for a few
 seconds, and in the transcript too when it is too long for the bar; an error
-of the running turn is one too), how full the context is,
-queued messages, the thread, the model, the reasoning level, token counts,
-speed, the connection and the working directory. What does not fit is dropped
-from the end. After each turn a summary line shows its time and speed.
+of the running turn is one too), the model and its reasoning effort, how full
+the context is, queued messages, your other active threads, and the
+connection. What does not fit is dropped from the end. After each turn a
+summary line shows its time and speed.
+
+```text
+Ready | claude-opus-5-6/medium | 35k/200k/1M [██░░░░░░░░] | Active threads 3 | api 62ms
+```
+
+The context reads as you set compaction. The last figure is always the
+model's window, and the bar fills toward the point where compaction starts:
+
+| Compaction | Reads |
+| --- | --- |
+| At a token count | `35k/200k/1M`: in use, the trigger, the window |
+| At a percentage | `18%/80%/1M`: in use, the trigger, the window |
+| Sliding window | `12/50 turns/1M`: turns held, turns kept, the window |
+| Off | `35k/1M`: in use, the window |
+
+It turns to a warning color at 80% of the window and an error color at 95%.
+
+`Active threads` counts your other threads that are working now or ran a turn
+in the last 60 minutes (the server's `ACTIVE_THREADS_WINDOW_MINUTES`). The
+thread you are in is not counted.
+
+The model and effort are the ones your next message gets. The bar is read
+again after each command, at the end of each turn, when a lost connection is
+back and once a minute, so a change made in another app shows within a minute.
 
 The connection reads `disconnected` when nothing answers or you are signed
 out, and `api error` when something answers at the address with a failure.
@@ -307,7 +331,7 @@ the Python client uses it too.
 
 ```text
 /statusbar show
-/statusbar set top activity thread model context_percent
+/statusbar set top activity notice thread model_effort context_usage
 /statusbar set under cwd connection
 /statusbar set turn turn_time cost
 /statusbar reset [top|under|turn]
@@ -315,10 +339,11 @@ the Python client uses it too.
 
 `top` is the bar above the composer, `under` an optional bar below it, `turn`
 the line after each turn (`off` in place of the segments hides either of
-these two). The segments are `activity`, `notice`, `context_percent`,
-`queued`, `thread`, `model`, `reasoning`, `context_tokens`, `tps`,
-`connection`, `cwd`, and the extras `turn_time`, `cost`, `context_window`,
-`context_bar`, `brand` (`context` stands for all four context figures).
+these two). The default segments are `activity`, `notice`, `model_effort`,
+`context_usage`, `queued`, `active_threads` and `connection`. The extras are
+`thread`, `model`, `reasoning`, `context_percent`, `context_tokens`, `tps`,
+`cwd`, `turn_time`, `cost`, `context_window`, `context_bar` and `brand`
+(`context` stands for the four single context figures).
 
 `text:<words>` shows words of your own, and `script:<command>` the first line
 a command prints, run again every 5 seconds, for example

@@ -225,6 +225,7 @@ impl Chat {
         if matches!(&self.notice, Some(timed) if timed.until.is_none()) {
             self.notice = None;
         }
+        self.poll_soon(now);
         let left_queued = self.session.turn.status == TurnStatus::Queued;
         if !busy.saw_done {
             // Nothing on the wire ended the turn (the request failed, the

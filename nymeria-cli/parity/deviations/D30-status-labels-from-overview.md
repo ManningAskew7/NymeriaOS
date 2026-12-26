@@ -10,7 +10,7 @@ Falls back to backend configuration for provider, thinking and context labels.
 
 ## Rust client
 
-The welcome panel takes the provider, model, thinking and context labels from the thread overview, and the status bar its model, reasoning and context figures. With no thread open both take them from the account's overview (`GET /overview`), which says what a new thread starts with, and the bar keeps those for the thread the first message makes. The bar then follows the model and context figures this session's turns report. Nothing is read from the backend's configuration. When the overview cannot be read, or a section of it failed, those labels are left out until a turn reports them.
+The welcome panel takes the provider, model, thinking and context labels from the thread overview, and the status bar its model, reasoning and context figures. With no thread open both take them from the account's overview (`GET /overview`), which says what a new thread starts with, and the bar keeps those for the thread the first message makes. The bar's context figures then follow this session's turns while one runs, and the server at rest; its model and effort are the server's (D199). Nothing is read from the backend's configuration. When the overview cannot be read, or a section of it failed, those labels are left out until a turn reports them.
 
 ## Why
 

@@ -1925,6 +1925,7 @@ registry, and REST API.
 | `TRIGGER_FAILURE_ALERT_COOLDOWN_MINUTES` | `180` | Minimum minutes between failure ALERTS for one trigger, on BOTH planes. Action plane: a flapping trigger (fails, succeeds, fails) resets its streak every time and so never reaches the pause threshold, which without this would alert once per episode indefinitely. Source plane: this doubles as the REPEAT interval, so a permanently dead source re-alerts this often instead of going silent forever. The PAUSE alert is never suppressed, and a resume clears the cooldown (0 disables both, restoring one alert per episode; 0-10080) |
 | `TRIGGER_BUSY_ALERT_AFTER_MINUTES` | `30` | Minutes a trigger may keep finding its thread busy (every fire deferred because the thread's lock could not be taken within `LOCK_TIMEOUT`) before the owner gets ONE `[TRIGGER WAITING]` alert naming the busy thread. A deferral is not an action failure: its events are kept unattempted, it counts toward no threshold and never auto-pauses. The run ends, and a later run may alert again, with the next fire that actually runs or a resume (0 disables the alert; 0-10080; read where the fire runs, so in Docker a restart of the worker applies it) |
 | `ACTIVITY_RETENTION_HOURS` | `12` | Hours to retain activity log entries (1-168) |
+| `ACTIVE_THREADS_WINDOW_MINUTES` | `60` | How recently a thread must have run a turn for the terminal clients' `Active threads N` figure to count it (1-1440). Read from the activity log, so a window longer than `ACTIVITY_RETENTION_HOURS` counts no further back than the log does |
 | `DREAM_DEFAULT_MIN_INTERVAL_HOURS` | `6` | Default shortest gap between dreams; a thread inherits this when its `dreaming.min_interval_hours` is blank (1-168) |
 | `DREAM_DEFAULT_MIN_IDLE_MINUTES` | `30` | Default idle time before a dream may start; inherited when `dreaming.min_idle_minutes` is blank (5-10080) |
 | `DREAM_DEFAULT_MIN_TURNS_SINCE_LAST` | `10` | Default new user turns required since the last dream; inherited when `dreaming.min_turns_since_last` is blank (1-10000) |
@@ -2138,6 +2139,7 @@ AUDIT_LOG_ENABLED=true
 
 # Activity Log (optional)
 # ACTIVITY_RETENTION_HOURS=12      # Hours to retain activity log entries
+# ACTIVE_THREADS_WINDOW_MINUTES=60 # How recent a thread's last turn must be to count as active
 
 # Messaging Platforms (optional - for notify tool)
 # TELEGRAM_BOT_TOKEN=
