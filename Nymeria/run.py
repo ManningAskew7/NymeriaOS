@@ -1745,10 +1745,11 @@ Examples:
     # CLI subcommand
     cli_parser = subparsers.add_parser(
         "cli",
-        help="Start the terminal client (unmaintained)",
+        help="Start the old terminal client (retired: use nym)",
         description=(
-            "Start the Python terminal client. It is no longer maintained: it "
-            "still works, but gets no new features or fixes."
+            "Start the Python terminal client. It is retired: it still works, "
+            "but gets no new features or fixes. Use nym, the new Nymeria "
+            "terminal client, instead."
         ),
     )
     cli_parser.add_argument(

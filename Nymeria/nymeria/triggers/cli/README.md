@@ -3,6 +3,7 @@
 > **Retired (2026-12-26): this terminal client is unmaintained.** It still
 > starts and works with the backend it ships with, but it gets no new
 > features and no bug fixes, and new server features may not show in it.
+> `nym`, the new terminal client, replaces it.
 
 Interactive terminal CLI for Nymeria (`nymeria cli`).
 

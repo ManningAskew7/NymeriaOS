@@ -84,6 +84,11 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+RETIRED_NOTICE = (
+    "This terminal client is retired and no longer maintained. "
+    "Use nym, the new Nymeria terminal client, instead."
+)
+
 TransportMode = Literal["api", "local", "auto"]
 RendererMode = Literal["rich", "plain", "auto"]
 ColorMode = Literal["auto", "always", "never"]
@@ -435,6 +440,7 @@ class CLIApp:
                 theme=self.theme,
                 capabilities=capabilities,
             )
+        self._render_retired_notice(capabilities)
         self._render_disconnected_notice(self._client, capabilities)
         self._render_startup_notice(self._client, capabilities)
 
@@ -2088,6 +2094,17 @@ class CLIApp:
         if secret:
             return await asyncio.to_thread(getpass.getpass, prompt)
         return await asyncio.to_thread(self.state.console.input, prompt)
+
+    def _render_retired_notice(self, capabilities: TerminalCapabilities) -> None:
+        """Say at an interactive start that ``nym`` replaces this client.
+
+        One-shot, list and export runs say nothing: scripts read those.
+        """
+        if capabilities.renderer == "plain":
+            sys.stderr.write(f"{RETIRED_NOTICE}\n")
+            sys.stderr.flush()
+            return
+        self.state.console.print(f"[yellow]{RETIRED_NOTICE}[/yellow]")
 
     def _render_startup_notice(
         self,

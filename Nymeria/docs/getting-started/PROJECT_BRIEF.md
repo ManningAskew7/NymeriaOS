@@ -142,8 +142,9 @@ FastAPI service exposes:
 
 ### CLI (`run.py cli`)
 
-Interactive local terminal interface for chat and operations. Unmaintained: it
-still works, but gets no new features or fixes.
+Interactive local terminal interface for chat and operations. Retired: it still
+works, but gets no new features or fixes. `nym`, the new terminal client,
+replaces it.
 
 ### Worker (`run.py worker`)
 

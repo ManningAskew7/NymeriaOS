@@ -771,3 +771,25 @@ def test_a_start_that_never_reaches_the_repl_leaves_the_title_alone(
     assert repl.during == []
     assert repl.titles.events == []
     assert repl.title_controls_made == 0
+
+
+def test_an_interactive_start_says_the_client_is_retired_and_names_nym(
+    capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repl = Repl(monkeypatch)
+    repl.run()
+    captured = capsys.readouterr()
+    assert captured.err.count("retired") == 1
+    assert "Use nym" in captured.err
+    assert "retired" not in captured.out
+
+    # `nymeria cli list` prints and exits: a script may be reading it.
+    listing = Repl(monkeypatch)
+    listing.lists_threads_and_exits = True
+    listing.run()
+    assert "retired" not in capsys.readouterr().err
+
+    repl.app._render_retired_notice(FakeTerminalCapabilities(renderer="rich"))
+    captured = capsys.readouterr()
+    assert "Use nym" in " ".join(captured.out.split())
+    assert captured.err == ""
