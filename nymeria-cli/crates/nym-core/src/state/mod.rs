@@ -1367,10 +1367,17 @@ impl Session {
         for index in (0..self.transcript.len()).rev() {
             match &self.transcript[index] {
                 Entry::User(_) => {
-                    let before = self.transcript[..index]
+                    // A command run between two messages parts nothing.
+                    let first = self.transcript[..=index]
                         .iter()
-                        .rposition(|entry| !matches!(entry, Entry::User(_)));
-                    run = Some(before.map_or(0, |at| at + 1)..index + 1);
+                        .enumerate()
+                        .rev()
+                        .take_while(|(_, entry)| {
+                            matches!(entry, Entry::User(_) | Entry::Command(_))
+                        })
+                        .filter(|(_, entry)| matches!(entry, Entry::User(_)))
+                        .last();
+                    run = first.map(|(first, _)| first..index + 1);
                     break;
                 }
                 Entry::Notice(Notice {

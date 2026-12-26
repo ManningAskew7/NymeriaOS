@@ -296,6 +296,29 @@ fn a_rewind_drops_a_command_above_a_notice_that_split_the_refused_reply() {
 }
 
 #[test]
+fn a_command_between_two_refused_messages_does_not_part_them() {
+    // Found by the property test: the first message stayed when a command
+    // had run after it, and went when none had.
+    let run = |command: bool| {
+        let mut session = Session::new(Some("thread-1".to_owned()));
+        took_in(
+            &mut session,
+            json!([{"prompt_id": "a", "text": "first", "source": "user"}]),
+        );
+        if command {
+            session.command(exchange("/model show", "Model: x"));
+        }
+        session.start_turn("second", Vec::new(), Duration::ZERO);
+        let refused = refused(&mut session, false);
+        (kinds(&session), project(&session), refused)
+    };
+    let (kinds, projection, refused) = run(true);
+    assert_eq!(kinds, ["notice"]);
+    assert_eq!(refused, ["first", "second"]);
+    assert_eq!((kinds, projection, refused), run(false));
+}
+
+#[test]
 fn a_command_changes_nothing_the_projection_shows() {
     let mut with = finished_turn();
     let without = finished_turn();

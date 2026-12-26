@@ -630,13 +630,14 @@ fn stdin_is_closed() -> bool {
 
 /// Whether `input` is a terminal that was closed. On Linux its settings
 /// cannot be read any more; of anything but a terminal they never can
-/// (`NOTTY`). macOS goes on answering with them, and says it was hung up only
-/// when polled.
+/// (`NOTTY`, and on macOS `NODEV` for `/dev/null`). macOS goes on answering
+/// with them, and says it was hung up only when polled.
 #[cfg(unix)]
 fn is_closed(input: impl std::os::fd::AsFd) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::Errno;
     match rustix::termios::tcgetattr(&input) {
-        Err(error) => error != rustix::io::Errno::NOTTY,
+        Err(error) => !matches!(error, Errno::NOTTY | Errno::NODEV),
         Ok(_) => {
             let mut polled = [PollFd::new(&input, PollFlags::IN)];
             poll(&mut polled, Some(&Timespec::default())).is_ok()

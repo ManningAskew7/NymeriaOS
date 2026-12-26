@@ -368,6 +368,7 @@ fn down_takes_a_message_sent_into_the_turn_back_and_the_turn_goes_on() {
 fn escape_stops_a_turn_and_an_arrow_key_that_arrived_in_pieces_does_not() {
     // A busy machine can hold the pieces apart for longer than an Escape is
     // held, which is an Escape then: such a try says nothing.
+    let mut gaps = Vec::new();
     let told_apart = (0..4).any(|_| {
         let backend = MockBackend::start();
         let _feed = serve(&backend);
@@ -387,10 +388,15 @@ fn escape_stops_a_turn_and_an_arrow_key_that_arrived_in_pieces_does_not() {
         stream.send(text(2, "working on it"));
         session.wait_for_text("working on it", WAIT);
 
-        // Up, its bytes split by a slow link.
+        // Up, its bytes split by a slow link. Not slept: macOS lets a short
+        // sleep run long.
+        let sent = Instant::now();
         session.send(b"\x1b");
-        std::thread::sleep(Duration::from_millis(15));
+        while sent.elapsed() < Duration::from_millis(15) {
+            std::hint::spin_loop();
+        }
         session.send(b"[A");
+        gaps.push(sent.elapsed());
         std::thread::sleep(Duration::from_millis(500));
         if !requests(&backend, "POST", STOP).is_empty() {
             return false;
@@ -407,7 +413,7 @@ fn escape_stops_a_turn_and_an_arrow_key_that_arrived_in_pieces_does_not() {
         leave(session);
         true
     });
-    assert!(told_apart, "an arrow key stopped the turn");
+    assert!(told_apart, "an arrow key stopped the turn: {gaps:?} apart");
 }
 
 #[test]
